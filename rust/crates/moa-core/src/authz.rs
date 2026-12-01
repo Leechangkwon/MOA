@@ -9,6 +9,27 @@ pub const LEVEL_TEAM: &str = "team";
 pub const LEVEL_ADMIN_ONLY: &str = "admin-only";
 pub const LEVEL_PRIVATE: &str = "private";
 
+pub const LEVEL_ORDER: [&str; 5] = [
+    LEVEL_PUBLIC,
+    LEVEL_INTERNAL,
+    LEVEL_TEAM,
+    LEVEL_ADMIN_ONLY,
+    LEVEL_PRIVATE,
+];
+
+pub const TOKEN_SCOPE_ATOMS: [&str; 10] = [
+    "read",
+    "upload",
+    "delete",
+    "community.read",
+    "community.write",
+    "session.open",
+    "assistant.run",
+    "travel.read",
+    "travel.write",
+    "diagnostics.write",
+];
+
 #[derive(Debug, Clone)]
 pub struct PermissionSpec {
     pub access_level: String,
@@ -333,6 +354,107 @@ pub fn folder_fits_under(
     true
 }
 
+pub fn can_fetch(role: &str) -> bool {
+    matches!(role, ROLE_ADMIN | ROLE_MANAGER)
+}
+
+pub fn uploadable_levels(perms: &[PermissionSpec]) -> Vec<&'static str> {
+    LEVEL_ORDER
+        .iter()
+        .copied()
+        .filter(|lvl| perms.iter().any(|p| p.access_level == *lvl && p.can_upload))
+        .collect()
+}
+
+pub fn token_scopes_for(perms: &[PermissionSpec], mfa_enabled: bool) -> Vec<&'static str> {
+    let can_upload = !uploadable_levels(perms).is_empty();
+    let mut allowed = vec!["read"];
+    if can_upload {
+        allowed.extend([
+            "upload",
+            "delete",
+            "community.read",
+            "community.write",
+            "travel.read",
+            "travel.write",
+            "diagnostics.write",
+        ]);
+        if mfa_enabled {
+            allowed.push("session.open");
+        }
+    }
+    TOKEN_SCOPE_ATOMS
+        .iter()
+        .copied()
+        .filter(|atom| allowed.contains(atom))
+        .collect()
+}
+
+pub fn scope_atoms(scope: &str) -> Vec<&str> {
+    scope.split('+').filter(|s| !s.is_empty()).collect()
+}
+
+pub fn scope_has_session_open(scope: &str) -> bool {
+    scope_atoms(scope).contains(&"session.open")
+}
+
+pub fn token_scope_allows(scope: &str, required_atom: &str) -> bool {
+    scope_atoms(scope).contains(&required_atom)
+}
+
+pub fn normalize_scope(raw_atoms: &[String]) -> Result<String, &'static str> {
+    if raw_atoms.is_empty() {
+        return Err("토큰 범위를 하나 이상 선택해야 합니다");
+    }
+    let mut selected: Vec<&'static str> = Vec::new();
+    for raw in raw_atoms {
+        let trimmed = raw.trim();
+        let Some(&atom) = TOKEN_SCOPE_ATOMS.iter().find(|&&a| a == trimmed) else {
+            return Err("허용되지 않은 토큰 범위가 포함되어 있습니다");
+        };
+        if !selected.contains(&atom) {
+            selected.push(atom);
+        }
+    }
+    if selected.contains(&"assistant.run") {
+        if selected.len() > 1 {
+            return Err("assistant.run 범위는 다른 범위와 함께 사용할 수 없습니다");
+        }
+        return Ok("assistant.run".to_string());
+    }
+
+    // Expand dependencies matching Authz::normalizeScope
+    let has_delete = selected.contains(&"delete");
+    let has_upload = selected.contains(&"upload");
+    let has_comm_write = selected.contains(&"community.write");
+    let has_travel_write = selected.contains(&"travel.write");
+    let mut add = |atom: &'static str| {
+        if !selected.contains(&atom) {
+            selected.push(atom);
+        }
+    };
+    if has_delete {
+        add("read");
+        add("upload");
+    }
+    if has_upload {
+        add("read");
+    }
+    if has_comm_write {
+        add("community.read");
+    }
+    if has_travel_write {
+        add("travel.read");
+    }
+
+    let ordered: Vec<&'static str> = TOKEN_SCOPE_ATOMS
+        .iter()
+        .copied()
+        .filter(|a| selected.contains(a))
+        .collect();
+    Ok(ordered.join("+"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -509,5 +631,33 @@ mod tests {
         .expect("monotonic upload toggle should succeed");
         assert_eq!(ok.len(), 1);
         assert!(ok[0].after_upload);
+    }
+
+    #[test]
+    fn token_scope_helpers_match_contract() {
+        let perms = admin_perms();
+        let scopes_no_mfa = token_scopes_for(&perms, false);
+        assert!(scopes_no_mfa.contains(&"read"));
+        assert!(scopes_no_mfa.contains(&"upload"));
+        assert!(!scopes_no_mfa.contains(&"session.open"));
+
+        let scopes_mfa = token_scopes_for(&perms, true);
+        assert!(scopes_mfa.contains(&"session.open"));
+
+        assert_eq!(
+            normalize_scope(&["delete".into(), "community.write".into()]).unwrap(),
+            "read+upload+delete+community.read+community.write"
+        );
+        assert_eq!(
+            normalize_scope(&["assistant.run".into()]).unwrap(),
+            "assistant.run"
+        );
+        assert!(normalize_scope(&["assistant.run".into(), "read".into()]).is_err());
+        assert!(token_scope_allows("read+upload", "upload"));
+        assert!(!token_scope_allows("read+upload", "delete"));
+        assert!(scope_has_session_open("read+session.open"));
+        assert!(can_fetch(ROLE_ADMIN));
+        assert!(can_fetch(ROLE_MANAGER));
+        assert!(!can_fetch(ROLE_EMPLOYEE));
     }
 }

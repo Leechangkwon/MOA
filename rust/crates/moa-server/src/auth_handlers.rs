@@ -2,7 +2,10 @@ use axum::extract::{Extension, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
 use chrono::{Duration, Utc};
-use moa_core::authz::{can_admin, can_manage_org, can_manage_users, can_view_audit, next_forced_step};
+use moa_core::authz::{
+    can_admin, can_fetch, can_manage_org, can_manage_users, can_view_audit, next_forced_step,
+    token_scopes_for, uploadable_levels, PermissionSpec, ROLE_ADMIN, ROLE_GUEST,
+};
 use moa_core::security::{
     csrf_token, hash_argon2id_password, random_hex_token, sha256_hex, validate_new_password,
     validate_username, verify_argon2id_or_dummy, verify_argon2id_password, MAX_PASSWORD_BYTES,
@@ -15,7 +18,7 @@ use std::collections::HashMap;
 
 use crate::middleware::{
     append_clear_session_cookies, append_session_cookies, check_forced_gate, resolve_session,
-    verify_csrf_header, RequestContext,
+    resolve_session_with_ip, verify_csrf_header, RequestContext,
 };
 use crate::router::AppState;
 
@@ -448,8 +451,12 @@ pub async fn post_logout(
     res
 }
 
-pub async fn get_me(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let Some(sess) = resolve_session(&state, &headers).await else {
+pub async fn get_me(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(sess) = resolve_session_with_ip(&state, &headers, ctx.client_ip.as_deref()).await else {
         return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
     };
     let csrf = csrf_token(&sess.session_id, &state.config.app_secret);
@@ -458,6 +465,14 @@ pub async fn get_me(State(state): State<AppState>, headers: HeaderMap) -> Respon
         .list_permissions(&sess.user.role)
         .await
         .unwrap_or_default();
+    let perm_specs: Vec<PermissionSpec> = perms
+        .iter()
+        .map(|p| PermissionSpec {
+            access_level: p.access_level.clone(),
+            can_read: p.can_read,
+            can_upload: p.can_upload,
+        })
+        .collect();
 
     let next_step = next_forced_step(
         &sess.user.role,
@@ -466,17 +481,91 @@ pub async fn get_me(State(state): State<AppState>, headers: HeaderMap) -> Respon
         sess.user.mfa_recovery_required,
     );
 
-    (
-        StatusCode::OK,
-        Json(serde_json::json!({
-            "user": user_public(&sess.user),
-            "csrf_token": csrf,
-            "permissions": perms,
-            "next": next_step,
-            "reauth_fresh": sess.reauth_fresh,
-        })),
-    )
-        .into_response()
+    let team_name = match sess.user.team_id {
+        Some(tid) => state.db.get_team_name(tid).await.ok().flatten(),
+        None => None,
+    };
+
+    let upload_levels = uploadable_levels(&perm_specs);
+    let can_fetch_flag = can_fetch(&sess.user.role);
+    let fetch_hosts_raw = state.db.list_active_fetch_hosts().await.unwrap_or_default();
+    let fetch_enabled = !fetch_hosts_raw.is_empty();
+    let token_scopes = token_scopes_for(&perm_specs, sess.user.mfa_enabled);
+    let can_community_write = sess.user.role != ROLE_GUEST && !upload_levels.is_empty();
+    let mfa_required = sess.real_role == ROLE_ADMIN;
+    let mfa_recommended = !mfa_required && !sess.user.mfa_enabled && sess.real_role != ROLE_GUEST;
+    let access_requests_pending = state
+        .db
+        .count_pending_access_requests(sess.user.id)
+        .await
+        .unwrap_or(0);
+    let passkeys_active = state
+        .db
+        .count_active_passkeys(sess.user.id)
+        .await
+        .unwrap_or(0);
+
+    let acting_as = if sess.acting {
+        Some(serde_json::json!({
+            "role": sess.user.role,
+            "team_name": team_name,
+        }))
+    } else {
+        None
+    };
+
+    let mut body = serde_json::json!({
+        "user": user_public(&sess.user),
+        "permissions": perms,
+        "member_id": sess.user.id,
+        "username": sess.user.username,
+        "display_name": sess.user.display_name,
+        "role": sess.user.role,
+        "team_id": sess.user.team_id,
+        "team_name": team_name,
+        "csrf_token": csrf,
+        "upload_levels": upload_levels,
+        "can_fetch": can_fetch_flag,
+        "fetch_enabled": fetch_enabled,
+        "can_view_audit": can_view_audit(&sess.user.role),
+        "can_manage_users": can_manage_users(&sess.user.role),
+        "can_view_trash": can_manage_users(&sess.user.role),
+        "can_manage_org": can_manage_org(&sess.user.role),
+        "can_view_wiki": can_admin(&sess.user.role),
+        "can_admin": can_admin(&sess.user.role),
+        "can_community_write": can_community_write,
+        "mfa_enabled": sess.user.mfa_enabled,
+        "high_contrast": sess.user.high_contrast,
+        "token_scopes": token_scopes,
+        "can_issue_tokens": sess.user.mfa_enabled,
+        "next": next_step,
+        "must_change_password": sess.user.must_change_password,
+        "mfa_setup_required": sess.user.mfa_setup_required,
+        "mfa_required": mfa_required,
+        "mfa_recovery_required": sess.user.mfa_recovery_required,
+        "mfa_recommended": mfa_recommended,
+        "reauth_fresh": sess.reauth_fresh,
+        "access_requests_pending": access_requests_pending,
+        "acting": sess.acting,
+        "acting_as": acting_as,
+        "real_role": sess.real_role,
+        "acting_idle_minutes": 30,
+        "can_stop_acting": sess.acting,
+        "passkey_available": true,
+        "passkeys_active": passkeys_active,
+    });
+
+    if can_fetch_flag {
+        let hosts: Vec<serde_json::Value> = fetch_hosts_raw
+            .into_iter()
+            .map(|(host, note)| serde_json::json!({ "host": host, "note": note }))
+            .collect();
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("fetch_hosts_public".to_string(), serde_json::Value::Array(hosts));
+        }
+    }
+
+    (StatusCode::OK, Json(body)).into_response()
 }
 
 pub async fn post_change_password(

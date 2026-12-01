@@ -7,7 +7,7 @@ use axum::http::header::{
     CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_SECURITY_POLICY, CONTENT_TYPE,
     X_FRAME_OPTIONS,
 };
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -35,6 +35,7 @@ use uuid::Uuid;
 
 use crate::middleware::{require_gated_api_session, RequestContext};
 use crate::router::AppState;
+use crate::token_handlers::{has_api_token_header, require_api_token};
 
 #[derive(Serialize)]
 struct ErrorBody<'a> {
@@ -207,7 +208,9 @@ fn serialize_file_item(
         _ => f.uploader_username.clone(),
     };
     json!({
+        "id": f.public_id,
         "public_id": f.public_id,
+        "name": f.original_name,
         "original_name": f.original_name,
         "ext": f.ext,
         "mime": f.mime,
@@ -683,26 +686,59 @@ pub async fn get_files(
     headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    let sess =
-        match require_gated_api_session(&state, &ctx, &headers, "GET /api/files", false).await {
-            Ok(s) => s,
+    let via_token = has_api_token_header(&headers);
+    let user = if via_token {
+        match require_api_token(&state, &ctx, &headers, "GET /api/files", Some("read")).await {
+            Ok(tok) => tok.user,
             Err(res) => return res,
-        };
-    let Ok(perms) = load_user_perms(&state, &sess.user.role).await else {
+        }
+    } else {
+        match require_gated_api_session(&state, &ctx, &headers, "GET /api/files", false).await {
+            Ok(s) => s.user,
+            Err(res) => return res,
+        }
+    };
+    let Ok(perms) = load_user_perms(&state, &user.role).await else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
     };
 
-    let folder_id = q.get("folder").and_then(|v| v.parse::<i64>().ok());
-    if let Some(fid) = folder_id {
-        match state.db.find_folder(fid).await {
-            Ok(Some(fo)) if can_read_folder_row(&sess.user, &perms, &fo) => {}
-            Ok(Some(_)) => return json_err(StatusCode::FORBIDDEN, "폴더를 볼 권한이 없습니다"),
-            Ok(None) => return json_err(StatusCode::NOT_FOUND, "폴더를 찾을 수 없습니다"),
-            Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
-        }
-    }
+    let raw_folder = q
+        .get("folder")
+        .or_else(|| q.get("folder_id"))
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+    let search_q_trimmed = q.get("q").map(|s| s.trim()).filter(|s| !s.is_empty());
 
-    let search_q = q.get("q").map(String::as_str);
+    let folder_filter: Option<Option<i64>> = match raw_folder {
+        Some(raw) => {
+            let Ok(fid) = raw.parse::<i64>() else {
+                return json_err(StatusCode::NOT_FOUND, "폴더를 찾을 수 없습니다");
+            };
+            if fid < 0 {
+                return json_err(StatusCode::NOT_FOUND, "폴더를 찾을 수 없습니다");
+            }
+            if fid == 0 {
+                Some(None)
+            } else {
+                match state.db.find_folder(fid).await {
+                    Ok(Some(fo)) if can_read_folder_row(&user, &perms, &fo) => Some(Some(fid)),
+                    Ok(Some(_)) => return json_err(StatusCode::FORBIDDEN, "폴더를 볼 권한이 없습니다"),
+                    Ok(None) => return json_err(StatusCode::NOT_FOUND, "폴더를 찾을 수 없습니다"),
+                    Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
+                }
+            }
+        }
+        None => {
+            if search_q_trimmed.is_some() {
+                // Global search across all visible folders when ?q=... is set without folder
+                None
+            } else {
+                Some(None)
+            }
+        }
+    };
+
+    let global_search = folder_filter.is_none();
     let sort_by = q.get("sort").map(String::as_str).unwrap_or("created_at");
     let sort_dir = q.get("dir").map(String::as_str).unwrap_or("desc");
     let page = q
@@ -712,13 +748,43 @@ pub async fn get_files(
         .max(1);
     let per_page = q
         .get("per_page")
+        .or_else(|| q.get("limit"))
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(50)
         .clamp(1, 100);
 
+    if global_search && search_q_trimmed.is_some_and(|s| s.chars().count() < 2) {
+        if via_token {
+            let mut res = (StatusCode::OK, Json(json!([]))).into_response();
+            res.headers_mut().insert(
+                HeaderName::from_static("x-search-status"),
+                HeaderValue::from_static("short"),
+            );
+            return res;
+        }
+        let mut res = (
+            StatusCode::OK,
+            Json(json!({
+                "items": [],
+                "files": [],
+                "total": 0,
+                "total_capped": false,
+                "page": page,
+                "per_page": per_page,
+                "scope": "all",
+            })),
+        )
+            .into_response();
+        res.headers_mut().insert(
+            HeaderName::from_static("x-search-status"),
+            HeaderValue::from_static("short"),
+        );
+        return res;
+    }
+
     let Ok(rows) = state
         .db
-        .list_active_files(folder_id, search_q, sort_by, sort_dir)
+        .list_active_files(folder_filter, search_q_trimmed, sort_by, sort_dir)
         .await
     else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
@@ -726,23 +792,44 @@ pub async fn get_files(
 
     let visible: Vec<FileListItem> = rows
         .into_iter()
-        .filter(|f| can_read_file_row(&sess.user, &perms, f))
+        .filter(|f| can_read_file_row(&user, &perms, f))
         .collect();
     let total = visible.len();
     let start = (page - 1).saturating_mul(per_page).min(total);
     let end = (start + per_page).min(total);
+
+    if via_token {
+        let token_items: Vec<serde_json::Value> = visible[start..end]
+            .iter()
+            .map(|f| {
+                json!({
+                    "id": f.public_id,
+                    "name": f.original_name,
+                    "level": f.access_level,
+                    "size": f.size_bytes,
+                    "uploaded_at": f.created_at,
+                    "exec_content": f.exec_content,
+                })
+            })
+            .collect();
+        return (StatusCode::OK, Json(token_items)).into_response();
+    }
+
     let items: Vec<serde_json::Value> = visible[start..end]
         .iter()
-        .map(|f| serialize_file_item(f, &sess.user))
+        .map(|f| serialize_file_item(f, &user))
         .collect();
 
     (
         StatusCode::OK,
         Json(json!({
             "items": items,
+            "files": items,
             "total": total,
+            "total_capped": false,
             "page": page,
             "per_page": per_page,
+            "scope": if global_search { "all" } else { "folder" },
         })),
     )
         .into_response()
@@ -1079,28 +1166,44 @@ pub async fn get_file_download(
     headers: HeaderMap,
     AxumPath(public_id_str): AxumPath<String>,
 ) -> Response {
-    let sess = match require_gated_api_session(
-        &state,
-        &ctx,
-        &headers,
-        "GET /api/files/{id}/download",
-        false,
-    )
-    .await
-    {
-        Ok(s) => s,
-        Err(res) => return res,
+    let via_token = has_api_token_header(&headers);
+    let user = if via_token {
+        match require_api_token(
+            &state,
+            &ctx,
+            &headers,
+            "GET /api/files/{id}/download",
+            Some("read"),
+        )
+        .await
+        {
+            Ok(tok) => tok.user,
+            Err(res) => return res,
+        }
+    } else {
+        match require_gated_api_session(
+            &state,
+            &ctx,
+            &headers,
+            "GET /api/files/{id}/download",
+            false,
+        )
+        .await
+        {
+            Ok(s) => s.user,
+            Err(res) => return res,
+        }
     };
     let Ok(public_id) = Uuid::parse_str(&public_id_str) else {
         return json_err(StatusCode::NOT_FOUND, "찾을 수 없습니다");
     };
-    let Ok(perms) = load_user_perms(&state, &sess.user.role).await else {
+    let Ok(perms) = load_user_perms(&state, &user.role).await else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
     };
     let Ok(Some(file)) = state.db.find_file_by_public_id(public_id, false).await else {
         return json_err(StatusCode::NOT_FOUND, "찾을 수 없습니다");
     };
-    if !can_read_file_row(&sess.user, &perms, &file) {
+    if !can_read_file_row(&user, &perms, &file) {
         return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
     }
     if file.exec_content || file.scan_status != "clean" {
@@ -1129,9 +1232,9 @@ pub async fn get_file_download(
         .insert_audit_log(
             &AuditInput {
                 request_id: ctx.request_id,
-                actor_id: Some(sess.user.id),
-                actor_name: Some(&sess.user.username),
-                actor_role: Some(&sess.user.role),
+                actor_id: Some(user.id),
+                actor_name: Some(&user.username),
+                actor_role: Some(&user.role),
                 action: "file.download",
                 target_type: Some("file"),
                 target_id: Some(file.id),

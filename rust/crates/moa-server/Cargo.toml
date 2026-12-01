@@ -8,10 +8,12 @@ axum.workspace = true
 base64.workspace = true
 chrono.workspace = true
 hex.workspace = true
+hmac.workspace = true
 moa-core = { path = "../moa-core" }
 moa-db = { path = "../moa-db" }
 moa-web = { path = "../moa-web" }
 rand.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

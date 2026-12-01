@@ -144,7 +144,18 @@ pub fn parse_design_prefs(headers: &HeaderMap, high_contrast: bool) -> DesignPre
     )
 }
 
-pub async fn resolve_session(state: &AppState, headers: &HeaderMap) -> Option<SessionUser> {
+pub fn is_background_request(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-qaredi-background")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == "1")
+}
+
+pub async fn resolve_session_with_ip(
+    state: &AppState,
+    headers: &HeaderMap,
+    client_ip: Option<&str>,
+) -> Option<SessionUser> {
     let cookie_name = if state.config.is_https() {
         SESSION_COOKIE_NAME
     } else {
@@ -155,12 +166,17 @@ pub async fn resolve_session(state: &AppState, headers: &HeaderMap) -> Option<Se
         return None;
     }
     let hash = sha256_hex(token.as_bytes());
+    let touch = !is_background_request(headers);
     state
         .db
-        .lookup_valid_session(&hash, state.config.session_idle_min)
+        .lookup_valid_session(&hash, state.config.session_idle_min, client_ip, touch)
         .await
         .ok()
         .flatten()
+}
+
+pub async fn resolve_session(state: &AppState, headers: &HeaderMap) -> Option<SessionUser> {
+    resolve_session_with_ip(state, headers, None).await
 }
 
 pub fn verify_csrf_header(headers: &HeaderMap, session_hash: &str, app_secret: &str) -> bool {
@@ -274,7 +290,7 @@ pub async fn require_gated_api_session(
     route_pattern: &str,
     check_csrf: bool,
 ) -> Result<SessionUser, Response> {
-    let Some(sess) = resolve_session(state, headers).await else {
+    let Some(sess) = resolve_session_with_ip(state, headers, ctx.client_ip.as_deref()).await else {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "로그인이 필요합니다" })),
@@ -306,7 +322,7 @@ pub async fn require_admin_sudo(
     reauth_to_key: Option<&str>,
     check_csrf: bool,
 ) -> Result<SessionUser, Response> {
-    let Some(sess) = resolve_session(state, headers).await else {
+    let Some(sess) = resolve_session_with_ip(state, headers, ctx.client_ip.as_deref()).await else {
         if is_html {
             let target = match login_redirect_to {
                 Some(to) => format!("/tbox/login?to={to}"),

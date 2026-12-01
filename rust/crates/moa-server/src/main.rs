@@ -1,8 +1,12 @@
 mod admin_handlers;
 mod auth_handlers;
 mod files_handlers;
+mod legal_handlers;
 mod middleware;
 mod router;
+mod token_handlers;
+mod upstream_proxy;
+mod whiteboard_relay;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -56,7 +60,7 @@ async fn main() {
         "moa-server listening"
     );
 
-    let app = build_router(AppState { config, db });
+    let app = build_router(AppState::new(config, db));
     if let Err(err) = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),

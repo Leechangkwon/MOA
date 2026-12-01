@@ -7,6 +7,12 @@ use crate::Database;
 #[derive(Debug, Clone)]
 pub struct SessionUser {
     pub user: UserRow,
+    pub real_role: String,
+    pub real_team_id: Option<i64>,
+    pub acting: bool,
+    pub acting_as: Option<serde_json::Value>,
+    pub origin: String,
+    pub token_id: Option<i64>,
     pub session_id: String,
     pub session_expires_at: DateTime<Utc>,
     pub session_reauth_at: Option<DateTime<Utc>>,
@@ -42,6 +48,13 @@ struct SessionLookupRow {
     pub session_reauth_at: Option<DateTime<Utc>>,
     pub reauth_fresh: bool,
     pub is_invalid: bool,
+    pub act_role: Option<String>,
+    pub act_team_id: Option<i64>,
+    pub act_started_at: Option<DateTime<Utc>>,
+    pub act_role_ok: bool,
+    pub act_fresh: bool,
+    pub origin: String,
+    pub token_id: Option<i64>,
 }
 
 impl Database {
@@ -77,6 +90,8 @@ impl Database {
         &self,
         session_hash: &str,
         idle_min: i64,
+        client_ip: Option<&str>,
+        touch: bool,
     ) -> Result<Option<SessionUser>, sqlx::Error> {
         let row = sqlx::query_as::<_, SessionLookupRow>(
             "SELECT u.id, u.username, u.password_hash, u.role, u.team_id, u.is_active, \
@@ -89,16 +104,24 @@ impl Database {
                     (s.reauth_at IS NOT NULL \
                      AND s.reauth_at > now() - make_interval(mins => $3::int)) AS reauth_fresh, \
                     (s.expires_at <= now() \
-                     OR s.last_seen_at + make_interval(mins => $2::int) <= now() \
+                     OR s.last_seen_at + make_interval(mins => CASE WHEN s.origin = 'token' THEN 10 ELSE $2::int END) <= now() \
                      OR NOT u.is_active \
-                     OR (u.expires_at IS NOT NULL AND u.expires_at <= now())) AS is_invalid \
+                     OR (u.expires_at IS NOT NULL AND u.expires_at <= now()) \
+                     OR (s.origin = 'token' AND (tok.id IS NULL OR tok.revoked_at IS NOT NULL OR tok.expires_at <= now() \
+                         OR (tok.bound_ip IS NOT NULL AND NOT COALESCE(tok.bound_ip = $4::inet, false))))) AS is_invalid, \
+                    s.act_role, s.act_team_id, s.act_started_at, \
+                    (u.role = 'Admin') AS act_role_ok, \
+                    (s.act_last_seen_at IS NOT NULL AND s.act_last_seen_at >= now() - interval '30 minutes') AS act_fresh, \
+                    s.origin, s.token_id \
              FROM sessions s \
              JOIN users u ON u.id = s.user_id \
+             LEFT JOIN api_tokens tok ON tok.id = s.token_id \
              WHERE s.id = $1",
         )
         .bind(session_hash)
         .bind(idle_min as i32)
         .bind(moa_core::security::REAUTH_MINUTES as i32)
+        .bind(client_ip)
         .fetch_optional(&self.pool)
         .await?;
 
@@ -111,17 +134,46 @@ impl Database {
             return Ok(None);
         }
 
-        sqlx::query("UPDATE sessions SET last_seen_at = now() WHERE id = $1")
+        let act_valid = row.act_role.is_some() && row.act_role_ok && row.act_fresh;
+
+        if touch {
+            sqlx::query(
+                "UPDATE sessions \
+                 SET last_seen_at = now(), \
+                     act_last_seen_at = CASE WHEN $2 THEN now() ELSE act_last_seen_at END \
+                 WHERE id = $1",
+            )
             .bind(&row.session_id)
+            .bind(act_valid)
             .execute(&self.pool)
             .await?;
+        }
+
+        let real_role = row.role.clone();
+        let real_team_id = row.team_id;
+        let acting_as = if act_valid {
+            Some(serde_json::json!({
+                "role": row.act_role.as_deref(),
+                "team_id": row.act_team_id,
+                "since": row.act_started_at,
+            }))
+        } else {
+            None
+        };
+
+        let effective_role = if act_valid {
+            row.act_role.unwrap_or_else(|| real_role.clone())
+        } else {
+            real_role.clone()
+        };
+        let effective_team_id = if act_valid { row.act_team_id } else { real_team_id };
 
         let user = UserRow {
             id: row.id,
             username: row.username,
             password_hash: row.password_hash,
-            role: row.role,
-            team_id: row.team_id,
+            role: effective_role,
+            team_id: effective_team_id,
             is_active: row.is_active,
             failed_count: row.failed_count,
             locked_until: row.locked_until,
@@ -143,6 +195,12 @@ impl Database {
 
         Ok(Some(SessionUser {
             user,
+            real_role,
+            real_team_id,
+            acting: act_valid,
+            acting_as,
+            origin: row.origin,
+            token_id: row.token_id,
             session_id: row.session_id,
             session_expires_at: row.session_expires_at,
             session_reauth_at: row.session_reauth_at,
@@ -420,5 +478,49 @@ impl Database {
         .await?;
 
         Ok((created_id, true))
+    }
+
+    pub async fn get_team_name(&self, team_id: i64) -> Result<Option<String>, sqlx::Error> {
+        sqlx::query_scalar("SELECT name FROM teams WHERE id = $1")
+            .bind(team_id)
+            .fetch_optional(&self.pool)
+            .await
+    }
+
+    pub async fn count_active_passkeys(&self, user_id: i64) -> Result<i64, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM passkeys \
+             WHERE user_id = $1 \
+               AND revoked_at IS NULL \
+               AND COALESCE(last_used_at, created_at) >= now() - interval '90 days'",
+        )
+        .bind(user_id)
+        .fetch_one(&self.pool)
+        .await
+    }
+
+    pub async fn count_pending_access_requests(&self, owner_id: i64) -> Result<i64, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT count(*) \
+             FROM access_requests r \
+             LEFT JOIN files f ON f.id = r.file_id \
+             LEFT JOIN folders d ON d.id = r.folder_id \
+             WHERE r.status = 'pending' \
+               AND ( \
+                   (f.id IS NOT NULL AND f.uploaded_by = $1 AND f.deleted_at IS NULL AND f.purged_at IS NULL AND f.access_level = 'private') \
+                   OR (d.id IS NOT NULL AND d.created_by = $1 AND d.access_level = 'private') \
+               )",
+        )
+        .bind(owner_id)
+        .fetch_one(&self.pool)
+        .await
+    }
+
+    pub async fn list_active_fetch_hosts(&self) -> Result<Vec<(String, Option<String>)>, sqlx::Error> {
+        sqlx::query_as::<_, (String, Option<String>)>(
+            "SELECT host, note FROM fetch_hosts WHERE is_active = true ORDER BY host ASC",
+        )
+        .fetch_all(&self.pool)
+        .await
     }
 }

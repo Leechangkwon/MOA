@@ -46,7 +46,11 @@ fn render_signed_nav(user: &PageUser, active: &str) -> String {
   <a class="moa-logo" href="/">{wm}<span class="moa-logo-note">우리 회사의 일과 자료를 한곳에 모아.</span></a>
   <nav aria-label="주 메뉴">
     <a href="/"{c_home}>모아 홈</a>
+    <a href="/community/"{c_work}>업무</a>
     <a href="/tbox/"{c_files}>자료실</a>
+    <a href="/community/cafe"{c_cafe}>우리 공간</a>
+    <a href="/community/memories"{c_memories}>이야기</a>
+    <a href="/tbox/messages"{c_msg}>메신저</a>
     <a href="/tbox/activity"{c_act}>내 활동</a>
     {admin_link}
     <a class="moa-account" href="/tbox/settings"{c_set}>{label} · {role_kr}</a>
@@ -55,7 +59,11 @@ fn render_signed_nav(user: &PageUser, active: &str) -> String {
   </nav>
 </header>"##,
         c_home = cur("home"),
+        c_work = cur("work"),
         c_files = cur("files"),
+        c_cafe = cur("cafe"),
+        c_memories = cur("memories"),
+        c_msg = cur("messages"),
         c_act = cur("activity"),
         c_set = cur("settings"),
     )

@@ -3,6 +3,7 @@ pub mod audit;
 pub mod auth;
 pub mod files;
 pub mod models;
+pub mod tokens;
 
 use std::time::Duration;
 

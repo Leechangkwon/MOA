@@ -1,10 +1,11 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, Extension, Query, State};
 use axum::http::{header::CACHE_CONTROL, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::middleware;
 use axum::response::{Html, IntoResponse, Json, Redirect, Response};
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{any, delete, get, patch, post};
 use axum::Router;
 use chrono::Utc;
 use moa_core::authz::{can_admin, next_forced_step};
@@ -19,12 +20,29 @@ use tower_http::services::ServeDir;
 use crate::admin_handlers;
 use crate::auth_handlers;
 use crate::files_handlers;
+use crate::legal_handlers;
 use crate::middleware::{check_forced_gate, parse_design_prefs, resolve_session, security_headers, RequestContext};
+use crate::token_handlers;
+use crate::upstream_proxy;
+use crate::whiteboard_relay::{self, RelayHub};
 
 #[derive(Clone)]
 pub struct AppState {
     pub config: AppConfig,
     pub db: Database,
+    pub relay_hub: Arc<RelayHub>,
+    pub upstream_client: reqwest::Client,
+}
+
+impl AppState {
+    pub fn new(config: AppConfig, db: Database) -> Self {
+        Self {
+            config,
+            db,
+            relay_hub: Arc::new(RelayHub::new()),
+            upstream_client: upstream_proxy::build_upstream_client(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -57,7 +75,13 @@ pub fn build_router(state: AppState) -> Router {
 
     Router::new()
         .route("/favicon.ico", get(favicon_redirect))
-        .route("/", get(launcher_page))
+        .route("/", get(root_or_launcher))
+        .route("/privacy", get(legal_handlers::redirect_privacy))
+        .route("/terms", get(legal_handlers::redirect_terms))
+        .route("/tbox/privacy", get(legal_handlers::get_privacy))
+        .route("/tbox/terms", get(legal_handlers::get_terms))
+        .route("/app.webmanifest", get(legal_handlers::get_webmanifest))
+        .route("/tbox/app.webmanifest", get(legal_handlers::get_webmanifest))
         .route("/tbox", get(files_page))
         .route("/tbox/", get(files_page))
         .route("/tbox/login", get(login_page))
@@ -125,16 +149,78 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/me/mfa/disable", post(auth_handlers::post_mfa_disable))
         .route("/tbox/api/me/settings", patch(auth_handlers::patch_me_settings))
         .route("/api/me/settings", patch(auth_handlers::patch_me_settings))
+        .route("/tbox/api/whoami", get(token_handlers::get_whoami))
+        .route("/api/whoami", get(token_handlers::get_whoami))
+        .route(
+            "/tbox/api/me/api-tokens",
+            get(token_handlers::get_me_api_tokens).post(token_handlers::post_me_api_token),
+        )
+        .route(
+            "/api/me/api-tokens",
+            get(token_handlers::get_me_api_tokens).post(token_handlers::post_me_api_token),
+        )
+        .route(
+            "/tbox/api/me/api-tokens/{id}",
+            delete(token_handlers::revoke_me_api_token),
+        )
+        .route(
+            "/api/me/api-tokens/{id}",
+            delete(token_handlers::revoke_me_api_token),
+        )
+        .route(
+            "/tbox/api/me/api-tokens/{id}/revoke",
+            post(token_handlers::revoke_me_api_token),
+        )
+        .route(
+            "/api/me/api-tokens/{id}/revoke",
+            post(token_handlers::revoke_me_api_token),
+        )
+        .route(
+            "/tbox/api/users/{id}/api-tokens",
+            get(token_handlers::get_user_api_tokens),
+        )
+        .route(
+            "/api/users/{id}/api-tokens",
+            get(token_handlers::get_user_api_tokens),
+        )
+        .route(
+            "/tbox/api/users/{id}/api-tokens/{tid}",
+            delete(token_handlers::revoke_user_api_token),
+        )
+        .route(
+            "/api/users/{id}/api-tokens/{tid}",
+            delete(token_handlers::revoke_user_api_token),
+        )
+        .route(
+            "/tbox/api/users/{id}/api-tokens/{tid}/revoke",
+            post(token_handlers::revoke_user_api_token),
+        )
+        .route(
+            "/api/users/{id}/api-tokens/{tid}/revoke",
+            post(token_handlers::revoke_user_api_token),
+        )
         .route("/tbox/api/activity", get(auth_handlers::get_activity))
         .route("/api/activity", get(auth_handlers::get_activity))
+        .route("/tbox/api/me/activity", get(auth_handlers::get_activity))
+        .route("/api/me/activity", get(auth_handlers::get_activity))
         .route("/tbox/api/teams", get(files_handlers::get_teams))
         .route("/api/teams", get(files_handlers::get_teams))
         .route("/tbox/api/folders", get(files_handlers::get_folders).post(files_handlers::post_folder))
         .route("/api/folders", get(files_handlers::get_folders).post(files_handlers::post_folder))
+        .route("/tbox/api/folders/favorites", any(upstream_proxy::proxy_to_upstream))
+        .route("/api/folders/favorites", any(upstream_proxy::proxy_to_upstream))
         .route("/tbox/api/folders/{id}", patch(files_handlers::patch_folder).delete(files_handlers::delete_folder))
         .route("/api/folders/{id}", patch(files_handlers::patch_folder).delete(files_handlers::delete_folder))
         .route("/tbox/api/files", get(files_handlers::get_files).post(files_handlers::post_upload_file))
         .route("/api/files", get(files_handlers::get_files).post(files_handlers::post_upload_file))
+        .route("/tbox/api/files/fetch", any(upstream_proxy::proxy_to_upstream))
+        .route("/api/files/fetch", any(upstream_proxy::proxy_to_upstream))
+        .route("/tbox/api/files/favorites", any(upstream_proxy::proxy_to_upstream))
+        .route("/api/files/favorites", any(upstream_proxy::proxy_to_upstream))
+        .route("/tbox/api/files/recent", any(upstream_proxy::proxy_to_upstream))
+        .route("/api/files/recent", any(upstream_proxy::proxy_to_upstream))
+        .route("/tbox/api/files/zip", any(upstream_proxy::proxy_to_upstream))
+        .route("/api/files/zip", any(upstream_proxy::proxy_to_upstream))
         .route("/tbox/api/files/trash", get(files_handlers::get_trash))
         .route("/api/files/trash", get(files_handlers::get_trash))
         .route("/tbox/api/files/{id}", patch(files_handlers::patch_file).delete(files_handlers::delete_file))
@@ -153,16 +239,18 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/files/{id}/shares", get(files_handlers::get_file_shares))
         .route("/tbox/api/shares", get(files_handlers::get_shares))
         .route("/api/shares", get(files_handlers::get_shares))
+        .route("/tbox/api/me/shares", get(files_handlers::get_shares))
+        .route("/api/me/shares", get(files_handlers::get_shares))
         .route("/tbox/api/shares/{id}/revoke", post(files_handlers::post_revoke_share))
         .route("/api/shares/{id}/revoke", post(files_handlers::post_revoke_share))
         .route("/tbox/api/shares/{id}", delete(files_handlers::post_revoke_share))
         .route("/api/shares/{id}", delete(files_handlers::post_revoke_share))
         .route("/s/{token}", get(files_handlers::get_share_download))
         .route("/tbox/s/{token}", get(files_handlers::get_share_download))
-        .route("/community/whiteboard-relay", get(whiteboard_reserved))
+        .route("/community/whiteboard-relay", get(whiteboard_relay::whiteboard_relay_ws))
         .nest_service("/tbox/assets/rust", rust_assets_service)
         .nest_service("/tbox/assets", public_assets_service)
-        .fallback(not_found_fallback)
+        .fallback(upstream_or_not_found)
         .layer(middleware::from_fn_with_state(state.clone(), security_headers))
         .layer(CompressionLayer::new())
         .layer(DefaultBodyLimit::max(101 * 1024 * 1024))
@@ -179,6 +267,18 @@ pub fn to_page_user(u: &moa_db::models::UserRow) -> PageUser {
         high_contrast: u.high_contrast,
         can_admin: can_admin(&u.role),
     }
+}
+
+async fn root_or_launcher(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    req: axum::extract::Request,
+) -> Response {
+    if state.config.upstream_url.is_some() {
+        return upstream_proxy::proxy_to_upstream(State(state), Extension(ctx), req).await;
+    }
+    let headers = req.headers().clone();
+    launcher_page(State(state), Extension(ctx), headers).await
 }
 
 async fn launcher_page(
@@ -332,17 +432,21 @@ async fn time_check() -> Json<TimeResponse> {
     })
 }
 
-async fn whiteboard_reserved() -> (StatusCode, Json<ErrorBody<'static>>) {
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        Json(ErrorBody {
-            error: "회의 그림판 중계기는 M4 단계에서 활성화됩니다",
-        }),
-    )
-}
-
 async fn favicon_redirect() -> Response {
     Redirect::permanent("/tbox/assets/moa-favicon.svg").into_response()
+}
+
+async fn upstream_or_not_found(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    req: axum::extract::Request,
+) -> Response {
+    if state.config.upstream_url.is_some() {
+        return upstream_proxy::proxy_to_upstream(State(state), Extension(ctx), req).await;
+    }
+    let headers = req.headers().clone();
+    let uri = req.uri().clone();
+    not_found_fallback(headers, uri).await
 }
 
 async fn not_found_fallback(headers: HeaderMap, uri: Uri) -> Response {

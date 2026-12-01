@@ -24,11 +24,14 @@ pub struct AppConfig {
     pub app_secret: String,
     pub storage_dir: PathBuf,
     pub audit_log_file: PathBuf,
+    pub repo_root: PathBuf,
     pub assets_dir: PathBuf,
     pub public_assets_dir: PathBuf,
     pub session_idle_min: i64,
     pub session_max_hours: i64,
     pub trusted_proxy_ips: Vec<IpAddr>,
+    pub whiteboard_relay_secret: Option<String>,
+    pub upstream_url: Option<String>,
 }
 
 impl fmt::Debug for AppConfig {
@@ -49,11 +52,17 @@ impl fmt::Debug for AppConfig {
             .field("app_secret", &"[REDACTED]")
             .field("storage_dir", &self.storage_dir)
             .field("audit_log_file", &self.audit_log_file)
+            .field("repo_root", &self.repo_root)
             .field("assets_dir", &self.assets_dir)
             .field("public_assets_dir", &self.public_assets_dir)
             .field("session_idle_min", &self.session_idle_min)
             .field("session_max_hours", &self.session_max_hours)
             .field("trusted_proxy_ips", &self.trusted_proxy_ips)
+            .field(
+                "whiteboard_relay_secret",
+                &self.whiteboard_relay_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("upstream_url", &self.upstream_url)
             .finish()
     }
 }
@@ -112,6 +121,8 @@ impl AppConfig {
 
         let storage_dir = PathBuf::from(require_non_empty(&vars, "STORAGE_DIR")?);
         let audit_log_file = PathBuf::from(require_non_empty(&vars, "AUDIT_LOG_FILE")?);
+        let repo_root =
+            PathBuf::from(get_optional(&vars, "REPO_ROOT").unwrap_or_else(|| "..".to_string()));
         let assets_dir =
             PathBuf::from(get_optional(&vars, "ASSETS_DIR").unwrap_or_else(|| "assets".to_string()));
         let public_assets_dir = PathBuf::from(
@@ -133,6 +144,13 @@ impl AppConfig {
             get_optional(&vars, "TRUSTED_PROXY_IPS").unwrap_or_else(|| "127.0.0.1,::1".to_string());
         let trusted_proxy_ips = parse_ip_list(&trusted_raw)?;
 
+        let whiteboard_relay_secret = get_optional(&vars, "WHITEBOARD_RELAY_SECRET");
+        let upstream_url = match get_optional(&vars, "UPSTREAM_URL") {
+            Some(v) if v.eq_ignore_ascii_case("none") => None,
+            Some(v) => Some(v.trim_end_matches('/').to_string()),
+            None => Some("http://127.0.0.1:8082".to_string()),
+        };
+
         Ok(Self {
             bind_addr,
             app_url: app_url.trim_end_matches('/').to_string(),
@@ -146,11 +164,14 @@ impl AppConfig {
             app_secret,
             storage_dir,
             audit_log_file,
+            repo_root,
             assets_dir,
             public_assets_dir,
             session_idle_min,
             session_max_hours,
             trusted_proxy_ips,
+            whiteboard_relay_secret,
+            upstream_url,
         })
     }
 
@@ -325,5 +346,26 @@ TRUSTED_PROXY_IPS=127.0.0.1,::1
         assert_eq!(cfg.db_perm_user.as_deref(), Some("tbox_perm"));
         let dbg = format!("{cfg:?}");
         assert!(!dbg.contains("perm-secret-value"));
+    }
+
+    #[test]
+    fn parses_relay_secret_and_upstream_url_options() {
+        let with_opts = format!(
+            "{}\nREPO_ROOT=/srv/moa\nWHITEBOARD_RELAY_SECRET=relay-super-secret-value-1234567890\nUPSTREAM_URL=http://127.0.0.1:8082/\n",
+            sample_env()
+        );
+        let cfg = AppConfig::parse_str(&with_opts).expect("options should parse");
+        assert_eq!(cfg.repo_root, PathBuf::from("/srv/moa"));
+        assert_eq!(
+            cfg.upstream_url.as_deref(),
+            Some("http://127.0.0.1:8082")
+        );
+        let dbg = format!("{cfg:?}");
+        assert!(!dbg.contains("relay-super-secret-value-1234567890"));
+        assert!(dbg.contains("[REDACTED]"));
+
+        let disabled_upstream = format!("{}\nUPSTREAM_URL=none\n", sample_env());
+        let cfg_none = AppConfig::parse_str(&disabled_upstream).expect("UPSTREAM_URL=none parses");
+        assert!(cfg_none.upstream_url.is_none());
     }
 }

@@ -216,7 +216,7 @@ impl Database {
 
     pub async fn list_active_files(
         &self,
-        folder_id: Option<i64>,
+        folder_filter: Option<Option<i64>>,
         search_q: Option<&str>,
         sort_by: &str,
         sort_dir: &str,
@@ -246,17 +246,24 @@ impl Database {
              WHERE f.deleted_at IS NULL AND f.purged_at IS NULL ",
         );
 
+        let specific_folder = match folder_filter {
+            Some(Some(fid)) => Some(fid),
+            Some(None) => {
+                sql.push_str("AND f.folder_id IS NULL ");
+                None
+            }
+            None => None,
+        };
+
         if like_pattern.is_some() {
             sql.push_str(
                 "AND (f.original_name ILIKE $1 ESCAPE '\\' OR f.description ILIKE $1 ESCAPE '\\') ",
             );
-            if folder_id.is_some() {
+            if specific_folder.is_some() {
                 sql.push_str("AND f.folder_id = $2 ");
             }
-        } else if folder_id.is_some() {
+        } else if specific_folder.is_some() {
             sql.push_str("AND f.folder_id = $1 ");
-        } else {
-            sql.push_str("AND f.folder_id IS NULL ");
         }
 
         sql.push_str(&format!("ORDER BY {order_col} {order_dir}, f.id DESC LIMIT 500"));
@@ -264,10 +271,10 @@ impl Database {
         let mut q = sqlx::query_as::<_, FileListItem>(&sql);
         if let Some(pat) = like_pattern {
             q = q.bind(pat);
-            if let Some(fid) = folder_id {
+            if let Some(fid) = specific_folder {
                 q = q.bind(fid);
             }
-        } else if let Some(fid) = folder_id {
+        } else if let Some(fid) = specific_folder {
             q = q.bind(fid);
         }
 
