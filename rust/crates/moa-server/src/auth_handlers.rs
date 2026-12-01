@@ -1,11 +1,12 @@
 use axum::extract::{Extension, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
-use chrono::Utc;
-use moa_core::authz::{can_admin, can_manage_org, can_manage_users, can_view_audit};
+use chrono::{Duration, Utc};
+use moa_core::authz::{can_admin, can_manage_org, can_manage_users, can_view_audit, next_forced_step};
 use moa_core::security::{
     csrf_token, hash_argon2id_password, random_hex_token, sha256_hex, validate_new_password,
     validate_username, verify_argon2id_or_dummy, verify_argon2id_password, MAX_PASSWORD_BYTES,
+    TEMP_PASSWORD_HOURS,
 };
 use moa_core::totp;
 use moa_db::audit::AuditInput;
@@ -13,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 use crate::middleware::{
-    append_clear_session_cookies, append_session_cookies, resolve_session, verify_csrf_header,
-    RequestContext,
+    append_clear_session_cookies, append_session_cookies, check_forced_gate, resolve_session,
+    verify_csrf_header, RequestContext,
 };
 use crate::router::AppState;
 
@@ -256,6 +257,40 @@ pub async fn post_login(
         return json_err(StatusCode::UNAUTHORIZED, "아이디 또는 비밀번호가 올바르지 않습니다");
     }
 
+    if user.must_change_password
+        && user
+            .temp_password_issued_at
+            .is_some_and(|issued| issued + Duration::hours(TEMP_PASSWORD_HOURS) < Utc::now())
+    {
+        let _ = state
+            .db
+            .insert_audit_log(
+                &AuditInput {
+                    request_id: ctx.request_id,
+                    actor_id: Some(user.id),
+                    actor_name: Some(&user.username),
+                    actor_role: Some(&user.role),
+                    action: "auth.login",
+                    target_type: Some("user"),
+                    target_id: Some(user.id),
+                    target_name: Some(&user.username),
+                    access_level: None,
+                    result: "deny",
+                    reason: Some("temp_expired"),
+                    ip: ctx.client_ip.as_deref(),
+                    user_agent: ctx.user_agent.as_deref(),
+                    detail: None,
+                    summary: "로그인 거부 (만료된 임시 비밀번호)",
+                },
+                &state.config.audit_log_file,
+            )
+            .await;
+        return json_err(
+            StatusCode::UNAUTHORIZED,
+            "임시 비밀번호가 만료되었습니다(발급 뒤 72시간). 관리자에게 다시 발급을 요청하세요",
+        );
+    }
+
     let mut matched_mfa_step: Option<i64> = None;
     if user.mfa_enabled {
         if otp.is_empty() {
@@ -351,12 +386,19 @@ pub async fn post_login(
         .await;
 
     let csrf = csrf_token(&session_hash, &state.config.app_secret);
+    let next_step = next_forced_step(
+        &user.role,
+        user.must_change_password,
+        user.mfa_enabled,
+        user.mfa_recovery_required,
+    );
     let mut res = (
         StatusCode::OK,
         Json(serde_json::json!({
             "ok": true,
             "user": user_public(&user),
             "csrf_token": csrf,
+            "next": next_step,
         })),
     )
         .into_response();
@@ -417,12 +459,21 @@ pub async fn get_me(State(state): State<AppState>, headers: HeaderMap) -> Respon
         .await
         .unwrap_or_default();
 
+    let next_step = next_forced_step(
+        &sess.user.role,
+        sess.user.must_change_password,
+        sess.user.mfa_enabled,
+        sess.user.mfa_recovery_required,
+    );
+
     (
         StatusCode::OK,
         Json(serde_json::json!({
             "user": user_public(&sess.user),
             "csrf_token": csrf,
             "permissions": perms,
+            "next": next_step,
+            "reauth_fresh": sess.reauth_fresh,
         })),
     )
         .into_response()
@@ -466,6 +517,15 @@ pub async fn post_change_password(
     if state.db.update_password(sess.user.id, &new_hash).await.is_err() {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
     }
+    let sessions_revoked = state
+        .db
+        .delete_other_user_sessions(sess.user.id, &sess.session_id)
+        .await
+        .unwrap_or(0);
+    let detail = serde_json::json!({
+        "sessions_revoked": sessions_revoked,
+        "forced": sess.user.must_change_password,
+    });
 
     let _ = state
         .db
@@ -475,7 +535,7 @@ pub async fn post_change_password(
                 actor_id: Some(sess.user.id),
                 actor_name: Some(&sess.user.username),
                 actor_role: Some(&sess.user.role),
-                action: "user.password_change",
+                action: "auth.password_change",
                 target_type: Some("user"),
                 target_id: Some(sess.user.id),
                 target_name: Some(&sess.user.username),
@@ -484,18 +544,23 @@ pub async fn post_change_password(
                 reason: None,
                 ip: ctx.client_ip.as_deref(),
                 user_agent: ctx.user_agent.as_deref(),
-                detail: None,
+                detail: Some(&detail),
                 summary: "비밀번호 변경",
             },
             &state.config.audit_log_file,
         )
         .await;
 
-    (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "ok": true, "sessions_revoked": sessions_revoked })),
+    )
+        .into_response()
 }
 
 pub async fn post_mfa_enroll(
     State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
     headers: HeaderMap,
 ) -> Response {
     let Some(sess) = resolve_session(&state, &headers).await else {
@@ -503,6 +568,11 @@ pub async fn post_mfa_enroll(
     };
     if !verify_csrf_header(&headers, &sess.session_id, &state.config.app_secret) {
         return json_err(StatusCode::FORBIDDEN, "요청 검증에 실패했습니다");
+    }
+    if let Some(blocked) =
+        check_forced_gate(&state, &ctx, &sess, "POST /api/me/mfa/enroll", false, true).await
+    {
+        return blocked;
     }
     if sess.user.mfa_enabled {
         return json_err(StatusCode::BAD_REQUEST, "이미 2단계 인증이 켜져 있습니다");
@@ -543,6 +613,11 @@ pub async fn post_mfa_confirm(
     };
     if !verify_csrf_header(&headers, &sess.session_id, &state.config.app_secret) {
         return json_err(StatusCode::FORBIDDEN, "요청 검증에 실패했습니다");
+    }
+    if let Some(blocked) =
+        check_forced_gate(&state, &ctx, &sess, "POST /api/me/mfa/confirm", false, true).await
+    {
+        return blocked;
     }
     let Some(secret) = sess.user.mfa_secret.as_deref() else {
         return json_err(StatusCode::BAD_REQUEST, "먼저 2단계 인증 비밀키를 발급하세요");
@@ -594,6 +669,11 @@ pub async fn post_mfa_disable(
     if !verify_csrf_header(&headers, &sess.session_id, &state.config.app_secret) {
         return json_err(StatusCode::FORBIDDEN, "요청 검증에 실패했습니다");
     }
+    if let Some(blocked) =
+        check_forced_gate(&state, &ctx, &sess, "POST /api/me/mfa/disable", false, false).await
+    {
+        return blocked;
+    }
     if sess.user.role == "Admin" {
         return json_err(StatusCode::FORBIDDEN, "관리자 계정은 2단계 인증을 해제할 수 없습니다");
     }
@@ -643,6 +723,7 @@ pub async fn post_mfa_disable(
 
 pub async fn patch_me_settings(
     State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
     headers: HeaderMap,
     Json(payload): Json<SettingsPatchRequest>,
 ) -> Response {
@@ -651,6 +732,11 @@ pub async fn patch_me_settings(
     };
     if !verify_csrf_header(&headers, &sess.session_id, &state.config.app_secret) {
         return json_err(StatusCode::FORBIDDEN, "요청 검증에 실패했습니다");
+    }
+    if let Some(blocked) =
+        check_forced_gate(&state, &ctx, &sess, "PATCH /api/me/settings", false, false).await
+    {
+        return blocked;
     }
     if state
         .db
@@ -669,12 +755,18 @@ pub async fn patch_me_settings(
 
 pub async fn get_activity(
     State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
     headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let Some(sess) = resolve_session(&state, &headers).await else {
         return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
     };
+    if let Some(blocked) =
+        check_forced_gate(&state, &ctx, &sess, "GET /api/me/activity", false, false).await
+    {
+        return blocked;
+    }
     let page = q
         .get("page")
         .and_then(|s| s.parse::<i64>().ok())

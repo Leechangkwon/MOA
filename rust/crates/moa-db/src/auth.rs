@@ -10,6 +10,7 @@ pub struct SessionUser {
     pub session_id: String,
     pub session_expires_at: DateTime<Utc>,
     pub session_reauth_at: Option<DateTime<Utc>>,
+    pub reauth_fresh: bool,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -39,6 +40,7 @@ struct SessionLookupRow {
     pub session_id: String,
     pub session_expires_at: DateTime<Utc>,
     pub session_reauth_at: Option<DateTime<Utc>>,
+    pub reauth_fresh: bool,
     pub is_invalid: bool,
 }
 
@@ -84,6 +86,8 @@ impl Database {
                     u.temp_password_issued_at, u.display_name, u.high_contrast, u.invited_account, \
                     s.id AS session_id, s.expires_at AS session_expires_at, \
                     s.reauth_at AS session_reauth_at, \
+                    (s.reauth_at IS NOT NULL \
+                     AND s.reauth_at > now() - make_interval(mins => $3::int)) AS reauth_fresh, \
                     (s.expires_at <= now() \
                      OR s.last_seen_at + make_interval(mins => $2::int) <= now() \
                      OR NOT u.is_active \
@@ -94,6 +98,7 @@ impl Database {
         )
         .bind(session_hash)
         .bind(idle_min as i32)
+        .bind(moa_core::security::REAUTH_MINUTES as i32)
         .fetch_optional(&self.pool)
         .await?;
 
@@ -141,6 +146,7 @@ impl Database {
             session_id: row.session_id,
             session_expires_at: row.session_expires_at,
             session_reauth_at: row.session_reauth_at,
+            reauth_fresh: row.reauth_fresh,
         }))
     }
 
@@ -186,6 +192,55 @@ impl Database {
     pub async fn delete_user_sessions(&self, user_id: i64) -> Result<(), sqlx::Error> {
         sqlx::query("DELETE FROM sessions WHERE user_id = $1")
             .bind(user_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn delete_other_user_sessions(
+        &self,
+        user_id: i64,
+        keep_session_hash: &str,
+    ) -> Result<u64, sqlx::Error> {
+        let res = sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND id <> $2")
+            .bind(user_id)
+            .bind(keep_session_hash)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected())
+    }
+
+    pub async fn set_session_reauth(
+        &self,
+        session_hash: &str,
+        user_id: i64,
+        reauth_minutes: i64,
+    ) -> Result<DateTime<Utc>, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let reauth_until: DateTime<Utc> = sqlx::query_scalar(
+            "UPDATE sessions \
+             SET reauth_at = now() \
+             WHERE id = $1 \
+             RETURNING reauth_at + make_interval(mins => $2::int)",
+        )
+        .bind(session_hash)
+        .bind(reauth_minutes as i32)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        sqlx::query("UPDATE users SET failed_count = 0, locked_until = NULL WHERE id = $1")
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
+
+        tx.commit().await?;
+        Ok(reauth_until)
+    }
+
+    pub async fn mark_mfa_step(&self, user_id: i64, step: i64) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE users SET mfa_last_step = $2, updated_at = now() WHERE id = $1")
+            .bind(user_id)
+            .bind(step)
             .execute(&self.pool)
             .await?;
         Ok(())

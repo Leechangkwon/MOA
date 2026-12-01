@@ -178,6 +178,10 @@ async function handleLoginSubmit(form) {
   }
 
   cachedCsrfToken = data.csrf_token || null;
+  if (data.next === 'password_change' || data.next === 'mfa_setup') {
+    window.location.assign('/tbox/settings');
+    return;
+  }
   const nextVal = form.elements.next ? form.elements.next.value : '/';
   window.location.assign(safeNextPath(nextVal));
 }
@@ -1379,5 +1383,1192 @@ document.addEventListener('DOMContentLoaded', () => {
     void loadActivity(1);
   } else if (document.body.dataset.page === 'files') {
     initFilesWorkspace();
+  } else if (document.body.dataset.page === 'reauth') {
+    initReauthPage();
+  } else if (document.body.dataset.page === 'admin') {
+    initAdminHubPage();
+  } else if (document.body.dataset.page === 'users') {
+    initUsersPage();
+  } else if (document.body.dataset.page === 'org') {
+    initOrgPage();
+  } else if (document.body.dataset.page === 'permissions') {
+    initAdminPermissionsPage();
+  } else if (document.body.dataset.page === 'audit') {
+    initAuditPage();
   }
 });
+
+const ROLE_LABELS = {
+  Admin: '관리자',
+  Manager: '팀장',
+  Employee: '직원',
+  Guest: '손님',
+};
+
+const LEVEL_LABELS = {
+  public: '공개',
+  internal: '사내',
+  team: '팀',
+  'admin-only': '관리자',
+  private: '개인',
+};
+
+function personLabel(displayName, username) {
+  const n = typeof displayName === 'string' ? displayName.trim() : '';
+  return n ? `${n} (${username || ''})` : String(username || '');
+}
+
+function roleLabel(role) {
+  return ROLE_LABELS[role] ? `${ROLE_LABELS[role]} (${role})` : String(role || '');
+}
+
+function formatDateTime(iso) {
+  if (!iso) return '-';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return d.toLocaleString('ko-KR');
+}
+
+function formatDateOnly(iso) {
+  if (!iso) return '-';
+  const m = String(iso).match(/^([0-9]{4}-[0-9]{2}-[0-9]{2})/);
+  return m ? m[1] : formatDateTime(iso);
+}
+
+function bindDialogDismiss(dialogId, closeIds) {
+  const dlg = document.getElementById(dialogId);
+  if (!dlg) return null;
+  dlg.addEventListener('click', (e) => {
+    if (e.target === dlg) dlg.close();
+  });
+  for (const cid of closeIds) {
+    document.getElementById(cid)?.addEventListener('click', () => dlg.close());
+  }
+  return dlg;
+}
+
+function redirectIfReauth(resp, data, toKey) {
+  if (resp.status === 403 && data && data.next === 'reauth') {
+    window.location.assign(`/tbox/reauth?to=${encodeURIComponent(toKey || '')}`);
+    return true;
+  }
+  return false;
+}
+
+function showInlineMsg(elId, text, isError = true) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  el.textContent = text || '';
+  el.dataset.kind = isError ? 'err' : 'ok';
+}
+
+function initReauthPage() {
+  const form = document.getElementById('reauth-form');
+  if (!form) return;
+  attachImeGuard(form);
+  const toMap = {
+    users: '/tbox/users',
+    org: '/tbox/org',
+    audit: '/tbox/audit',
+    admin: '/tbox/admin',
+    admin_permissions: '/tbox/admin/permissions',
+  };
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    void withSubmitting(form, async () => {
+      showInlineMsg('reauth-msg', '', false);
+      const pw = document.getElementById('reauth-password')?.value || '';
+      const csrf = await ensureCsrfToken();
+      if (!csrf) {
+        window.location.assign('/tbox/login');
+        return;
+      }
+      const resp = await fetch('/tbox/api/me/reauth', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+        body: JSON.stringify({ password: pw }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        showInlineMsg('reauth-msg', data.error || '비밀번호 확인에 실패했습니다.', true);
+        return;
+      }
+      const key = form.dataset.to || '';
+      window.location.assign(toMap[key] || '/tbox/admin');
+    });
+  });
+}
+
+function initAdminHubPage() {
+  const badge = document.getElementById('admin-reauth');
+  const tbody = document.getElementById('admin-shares');
+  const empty = document.getElementById('admin-shares-empty');
+
+  void (async () => {
+    const meResp = await fetch('/tbox/api/me', { credentials: 'same-origin' });
+    if (meResp.ok) {
+      const me = await meResp.json().catch(() => ({}));
+      if (badge) {
+        badge.textContent = me.reauth_fresh ? '재인증 유효 (15분)' : '재인증 필요';
+      }
+    }
+
+    const resp = await fetch('/tbox/api/admin/shares', { credentials: 'same-origin' });
+    const data = await resp.json().catch(() => ({}));
+    if (redirectIfReauth(resp, data, 'admin')) return;
+    if (!resp.ok) {
+      setMsg(data.error || '공유 링크 목록을 불러오지 못했습니다.', true);
+      return;
+    }
+    const links = Array.isArray(data.links) ? data.links : [];
+    if (!tbody) return;
+    tbody.textContent = '';
+    if (empty) empty.hidden = links.length > 0;
+    const statusMap = {
+      active: '활성',
+      revoked: '회수됨',
+      expired: '만료됨',
+      exhausted: '횟수 소진',
+    };
+    for (const row of links) {
+      const tr = document.createElement('tr');
+      const c1 = document.createElement('td');
+      const c2 = document.createElement('td');
+      const c3 = document.createElement('td');
+      const c4 = document.createElement('td');
+      const c5 = document.createElement('td');
+      c1.textContent = row.file_name || '';
+      c2.textContent = row.issued_by || '';
+      c3.textContent = statusMap[row.status] || row.status || '';
+      c4.textContent = `${row.download_count} / ${row.max_downloads}`;
+      c5.textContent = formatDateTime(row.expires_at);
+      tr.append(c1, c2, c3, c4, c5);
+      tbody.appendChild(tr);
+    }
+  })();
+}
+
+function initUsersPage() {
+  const state = { page: 1, teams: [], selectedUser: null, reasonMode: null };
+
+  const createDlg = bindDialogDismiss('user-create-dialog', ['user-create-dialog-x', 'user-create-dialog-close']);
+  const manageDlg = bindDialogDismiss('user-manage-dialog', ['um-x', 'um-close']);
+  const editDlg = bindDialogDismiss('user-edit', ['ue-x', 'ue-cancel']);
+  const renameDlg = bindDialogDismiss('user-rename', ['ur-x', 'ur-cancel']);
+  const reasonDlg = bindDialogDismiss('reason-dialog', ['rd-x', 'rd-cancel']);
+  const tempPwDlg = bindDialogDismiss('temp-pw-dialog', ['tp-x', 'tp-close']);
+
+  function showTempPasswordModal(val, msg) {
+    const valEl = document.getElementById('tp-value');
+    if (valEl) valEl.textContent = val || '';
+    if (msg) setMsg(msg, false);
+    tempPwDlg?.showModal();
+  }
+
+  document.getElementById('tp-copy')?.addEventListener('click', async () => {
+    const txt = document.getElementById('tp-value')?.textContent?.trim() || '';
+    if (!txt || !navigator.clipboard?.writeText) return;
+    try {
+      await navigator.clipboard.writeText(txt);
+      setMsg('임시 비밀번호를 클립보드에 복사했습니다.', false);
+    } catch {
+      setMsg('복사에 실패했습니다. 직접 선택해 복사하세요.', true);
+    }
+  });
+
+  function fillTeamSelect(selId, selectedVal) {
+    const sel = document.getElementById(selId);
+    if (!sel) return;
+    sel.textContent = '';
+    const none = document.createElement('option');
+    none.value = '';
+    none.textContent = '— 팀 없음 —';
+    sel.appendChild(none);
+    for (const t of state.teams) {
+      if (t.is_active === false) continue;
+      const opt = document.createElement('option');
+      opt.value = String(t.id);
+      opt.textContent = t.name;
+      sel.appendChild(opt);
+    }
+    sel.value = selectedVal ? String(selectedVal) : '';
+  }
+
+  async function loadTeamsAndUsers() {
+    const tResp = await fetch('/tbox/api/teams', { credentials: 'same-origin' });
+    if (tResp.ok) {
+      const tData = await tResp.json().catch(() => ({}));
+      state.teams = Array.isArray(tData.teams) ? tData.teams : [];
+    }
+    const uResp = await fetch(`/tbox/api/users?page=${state.page}`, { credentials: 'same-origin' });
+    const uData = await uResp.json().catch(() => ({}));
+    if (redirectIfReauth(uResp, uData, 'users')) return;
+    if (!uResp.ok) {
+      setMsg(uData.error || '계정 목록을 불러오지 못했습니다.', true);
+      return;
+    }
+
+    const users = Array.isArray(uData.users) ? uData.users : [];
+    const tbody = document.getElementById('users-body');
+    const empty = document.getElementById('users-empty');
+    if (tbody) {
+      tbody.textContent = '';
+      if (empty) empty.hidden = users.length > 0;
+      for (const u of users) {
+        const tr = document.createElement('tr');
+        const tdId = document.createElement('td');
+        const tdName = document.createElement('td');
+        const tdRole = document.createElement('td');
+        const tdTeam = document.createElement('td');
+        const tdActive = document.createElement('td');
+        const tdExp = document.createElement('td');
+        const tdMfa = document.createElement('td');
+        const tdCreated = document.createElement('td');
+        const tdAct = document.createElement('td');
+
+        tdId.textContent = String(u.id);
+        tdName.textContent = personLabel(u.display_name, u.username) + (u.is_self ? ' (나)' : '');
+        tdRole.textContent = roleLabel(u.role);
+        tdTeam.textContent = u.team_name || '-';
+        tdActive.textContent = u.is_active ? (u.is_locked ? '잠금됨' : '활성') : '비활성';
+        tdExp.textContent = u.expires_at ? `${formatDateOnly(u.expires_at)}${u.is_expired ? ' (만료)' : ''}` : '-';
+        tdMfa.textContent = u.mfa_enabled ? '켜짐' : '꺼짐';
+        tdCreated.textContent = formatDateOnly(u.created_at);
+
+        const manageBtn = document.createElement('button');
+        manageBtn.type = 'button';
+        manageBtn.className = 'btn btn--quiet btn--small';
+        manageBtn.textContent = '관리';
+        manageBtn.addEventListener('click', () => openManageDialog(u));
+        tdAct.appendChild(manageBtn);
+
+        tr.append(tdId, tdName, tdRole, tdTeam, tdActive, tdExp, tdMfa, tdCreated, tdAct);
+        tbody.appendChild(tr);
+      }
+    }
+
+    const totalPages = Math.max(1, Math.ceil((uData.total || 0) / (uData.per_page || 50)));
+    const info = document.getElementById('page-info');
+    if (info) info.textContent = `${state.page} / ${totalPages} 페이지 (총 ${uData.total || 0}명)`;
+    const prev = document.getElementById('page-prev');
+    const next = document.getElementById('page-next');
+    if (prev) prev.disabled = state.page <= 1;
+    if (next) next.disabled = state.page >= totalPages;
+  }
+
+  document.getElementById('page-prev')?.addEventListener('click', () => {
+    if (state.page > 1) {
+      state.page -= 1;
+      void loadTeamsAndUsers();
+    }
+  });
+  document.getElementById('page-next')?.addEventListener('click', () => {
+    state.page += 1;
+    void loadTeamsAndUsers();
+  });
+
+  document.getElementById('user-create-open')?.addEventListener('click', () => {
+    document.getElementById('user-create-form')?.reset();
+    fillTeamSelect('u-team', '');
+    showInlineMsg('user-create-msg', '', false);
+    createDlg?.showModal();
+  });
+
+  const createForm = document.getElementById('user-create-form');
+  if (createForm) {
+    attachImeGuard(createForm);
+    createForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      void withSubmitting(createForm, async () => {
+        showInlineMsg('user-create-msg', '', false);
+        const csrf = await ensureCsrfToken();
+        if (!csrf) return;
+        const username = document.getElementById('u-username')?.value?.trim() || '';
+        const displayNameRaw = document.getElementById('u-name')?.value || '';
+        const role = document.getElementById('u-role')?.value || 'Employee';
+        const teamRaw = document.getElementById('u-team')?.value || '';
+        const expRaw = document.getElementById('u-expires')?.value || '';
+        const reason = document.getElementById('u-reason')?.value?.trim() || '';
+
+        const payload = {
+          username,
+          display_name: displayNameRaw.trim() ? displayNameRaw.trim() : null,
+          role,
+          team_id: teamRaw ? Number(teamRaw) : null,
+          expires_at: expRaw || null,
+          reason_text: reason,
+        };
+        const resp = await fetch('/tbox/api/users', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+          body: JSON.stringify(payload),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (redirectIfReauth(resp, data, 'users')) return;
+        if (!resp.ok) {
+          showInlineMsg('user-create-msg', data.error || '계정 생성에 실패했습니다.', true);
+          return;
+        }
+        createDlg?.close();
+        await loadTeamsAndUsers();
+        showTempPasswordModal(data.temp_password, `${data.username} 계정을 생성했습니다.`);
+      });
+    });
+  }
+
+  function openManageDialog(u) {
+    state.selectedUser = u;
+    const sub = document.getElementById('um-sub');
+    if (sub) sub.textContent = `${personLabel(u.display_name, u.username)} · ${roleLabel(u.role)}`;
+    const facts = document.getElementById('user-manage-facts');
+    if (facts) {
+      facts.textContent = '';
+      const pairs = [
+        ['아이디', u.username],
+        ['역할', roleLabel(u.role)],
+        ['팀', u.team_name || '없음'],
+        ['상태', u.is_active ? '활성' : '비활성'],
+        ['만료일', u.expires_at ? formatDateOnly(u.expires_at) : '없음'],
+        ['2단계 인증', u.mfa_enabled ? '켜짐' : '꺼짐'],
+      ];
+      for (const [k, v] of pairs) {
+        const box = document.createElement('div');
+        const dt = document.createElement('span');
+        dt.className = 'field__label';
+        dt.textContent = k;
+        const dd = document.createElement('strong');
+        dd.textContent = v;
+        box.append(dt, dd);
+        facts.appendChild(box);
+      }
+    }
+    const selfNote = document.getElementById('um-self');
+    if (selfNote) selfNote.hidden = !u.is_self;
+    for (const btn of document.querySelectorAll('[data-user-action]')) {
+      btn.hidden = Boolean(u.is_self);
+    }
+    const activeTitle = document.getElementById('um-active-title');
+    const activeDesc = document.getElementById('um-active-desc');
+    if (activeTitle) activeTitle.textContent = u.is_active ? '비활성화' : '다시 활성화';
+    if (activeDesc) {
+      activeDesc.textContent = u.is_active
+        ? '그 사람은 바로 로그인할 수 없게 됩니다. 사유가 필요하고, 다시 활성화할 수 있습니다.'
+        : '계정을 다시 활성화해 로그인을 허용합니다. 사유가 필요합니다.';
+    }
+    manageDlg?.showModal();
+  }
+
+  for (const btn of document.querySelectorAll('[data-user-action]')) {
+    btn.addEventListener('click', () => {
+      const u = state.selectedUser;
+      if (!u) return;
+      manageDlg?.close();
+      const action = btn.dataset.userAction;
+      if (action === 'edit') {
+        document.getElementById('ue-name').value = u.display_name || '';
+        document.getElementById('ue-role').value = u.role;
+        fillTeamSelect('ue-team', u.team_id);
+        document.getElementById('ue-expires').value = u.expires_at ? formatDateOnly(u.expires_at) : '';
+        document.getElementById('ue-reason').value = '';
+        showInlineMsg('ue-msg', '', false);
+        editDlg?.showModal();
+      } else if (action === 'username') {
+        document.getElementById('ur-username').value = u.username;
+        document.getElementById('ur-reason').value = '';
+        showInlineMsg('ur-msg', '', false);
+        renameDlg?.showModal();
+      } else if (action === 'password' || action === 'mfa' || action === 'active') {
+        state.reasonMode = action;
+        const title = document.getElementById('rd-title');
+        const lead = document.getElementById('rd-lead');
+        const submit = document.getElementById('rd-submit');
+        if (action === 'password') {
+          if (title) title.textContent = '임시 비밀번호 재발급';
+          if (lead) lead.textContent = `${u.username} 의 새 임시 비밀번호를 만들고 기존 세션을 모두 끊습니다.`;
+          if (submit) submit.textContent = '재발급하기';
+        } else if (action === 'mfa') {
+          if (title) title.textContent = '2단계 인증 초기화';
+          if (lead) lead.textContent = `${u.username} 의 2단계 인증을 초기화하고 다음 로그인에서 다시 등록하게 합니다.`;
+          if (submit) submit.textContent = '초기화하기';
+        } else {
+          if (title) title.textContent = u.is_active ? '계정 비활성화' : '계정 활성화';
+          if (lead) lead.textContent = u.is_active ? `${u.username} 계정을 비활성화합니다.` : `${u.username} 계정을 다시 활성화합니다.`;
+          if (submit) submit.textContent = u.is_active ? '비활성화하기' : '활성화하기';
+        }
+        document.getElementById('rd-reason').value = '';
+        showInlineMsg('rd-msg', '', false);
+        reasonDlg?.showModal();
+      }
+    });
+  }
+
+  const editForm = document.getElementById('user-edit-form');
+  if (editForm) {
+    attachImeGuard(editForm);
+    editForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      void withSubmitting(editForm, async () => {
+        const u = state.selectedUser;
+        if (!u) return;
+        showInlineMsg('ue-msg', '', false);
+        const reason = document.getElementById('ue-reason')?.value?.trim() || '';
+        if (!reason) {
+          showInlineMsg('ue-msg', '사유를 입력하세요.', true);
+          return;
+        }
+        const nextName = document.getElementById('ue-name')?.value?.trim() || null;
+        const nextRole = document.getElementById('ue-role')?.value || u.role;
+        const teamRaw = document.getElementById('ue-team')?.value || '';
+        const nextTeam = teamRaw ? Number(teamRaw) : null;
+        const expRaw = document.getElementById('ue-expires')?.value || '';
+        const payload = { reason_text: reason };
+        if ((nextName || null) !== (u.display_name || null)) payload.display_name = nextName;
+        if (nextRole !== u.role) payload.role = nextRole;
+        if (nextTeam !== (u.team_id || null)) payload.team_id = nextTeam;
+        const origExp = u.expires_at ? formatDateOnly(u.expires_at) : '';
+        if (expRaw !== origExp) payload.expires_at = expRaw || null;
+        if (Object.keys(payload).length <= 1) {
+          showInlineMsg('ue-msg', '바뀐 칸이 없습니다.', true);
+          return;
+        }
+        const csrf = await ensureCsrfToken();
+        if (!csrf) return;
+        const resp = await fetch(`/tbox/api/users/${u.id}`, {
+          method: 'PATCH',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+          body: JSON.stringify(payload),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (redirectIfReauth(resp, data, 'users')) return;
+        if (!resp.ok) {
+          showInlineMsg('ue-msg', data.error || '계정 변경에 실패했습니다.', true);
+          return;
+        }
+        editDlg?.close();
+        setMsg(`${data.username} 계정을 변경했습니다.`, false);
+        await loadTeamsAndUsers();
+      });
+    });
+  }
+
+  const renameForm = document.getElementById('user-rename-form');
+  if (renameForm) {
+    attachImeGuard(renameForm);
+    renameForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      void withSubmitting(renameForm, async () => {
+        const u = state.selectedUser;
+        if (!u) return;
+        showInlineMsg('ur-msg', '', false);
+        const newUsername = document.getElementById('ur-username')?.value?.trim() || '';
+        const reason = document.getElementById('ur-reason')?.value?.trim() || '';
+        if (!newUsername || !reason) {
+          showInlineMsg('ur-msg', '새 아이디와 사유를 입력하세요.', true);
+          return;
+        }
+        const csrf = await ensureCsrfToken();
+        if (!csrf) return;
+        const resp = await fetch(`/tbox/api/users/${u.id}`, {
+          method: 'PATCH',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+          body: JSON.stringify({ username: newUsername, reason_text: reason }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (redirectIfReauth(resp, data, 'users')) return;
+        if (!resp.ok) {
+          showInlineMsg('ur-msg', data.error || '아이디 변경에 실패했습니다.', true);
+          return;
+        }
+        renameDlg?.close();
+        setMsg(`아이디를 ${data.username} 로 변경했습니다.`, false);
+        await loadTeamsAndUsers();
+      });
+    });
+  }
+
+  const reasonForm = document.getElementById('reason-form');
+  if (reasonForm) {
+    attachImeGuard(reasonForm);
+    reasonForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      void withSubmitting(reasonForm, async () => {
+        const u = state.selectedUser;
+        const mode = state.reasonMode;
+        if (!u || !mode) return;
+        showInlineMsg('rd-msg', '', false);
+        const reason = document.getElementById('rd-reason')?.value?.trim() || '';
+        if (!reason) {
+          showInlineMsg('rd-msg', '사유를 입력하세요.', true);
+          return;
+        }
+        const csrf = await ensureCsrfToken();
+        if (!csrf) return;
+
+        let url = `/tbox/api/users/${u.id}`;
+        let method = 'PATCH';
+        let body = { is_active: !u.is_active, reason_text: reason };
+        if (mode === 'password') {
+          url = `/tbox/api/users/${u.id}/password/reset`;
+          method = 'POST';
+          body = { reason_text: reason };
+        } else if (mode === 'mfa') {
+          url = `/tbox/api/users/${u.id}/mfa/reset`;
+          method = 'POST';
+          body = { reason_text: reason };
+        }
+
+        const resp = await fetch(url, {
+          method,
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+          body: JSON.stringify(body),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (redirectIfReauth(resp, data, 'users')) return;
+        if (!resp.ok) {
+          showInlineMsg('rd-msg', data.error || '요청을 처리하지 못했습니다.', true);
+          return;
+        }
+        reasonDlg?.close();
+        await loadTeamsAndUsers();
+        if (mode === 'password') {
+          showTempPasswordModal(data.temp_password, `${u.username} 의 임시 비밀번호를 재발급했습니다.`);
+        } else if (mode === 'mfa') {
+          setMsg(`${u.username} 의 2단계 인증을 초기화했습니다.`, false);
+        } else {
+          setMsg(`${u.username} 계정을 ${u.is_active ? '비활성화' : '활성화'}했습니다.`, false);
+        }
+      });
+    });
+  }
+
+  void loadTeamsAndUsers();
+}
+
+function initOrgPage() {
+  const state = { teams: [], selectedTeamId: null, users: [] };
+  const tcDlg = bindDialogDismiss('team-create-dialog', ['tc-x', 'tc-cancel']);
+  const trDlg = bindDialogDismiss('team-rename-dialog', ['tr-x', 'tr-cancel']);
+  const taDlg = bindDialogDismiss('team-assign-dialog', ['ta-x', 'ta-cancel']);
+  const tdDlg = bindDialogDismiss('team-active-dialog', ['td-x', 'td-cancel']);
+
+  function selectedTeam() {
+    return state.teams.find((t) => t.id === state.selectedTeamId) || null;
+  }
+
+  async function loadOrgData() {
+    const [teamsResp, permsResp, usersResp] = await Promise.all([
+      fetch('/tbox/api/org/teams', { credentials: 'same-origin' }),
+      fetch('/tbox/api/org/permissions', { credentials: 'same-origin' }),
+      fetch('/tbox/api/users?page=1', { credentials: 'same-origin' }),
+    ]);
+
+    const tData = await teamsResp.json().catch(() => ({}));
+    if (redirectIfReauth(teamsResp, tData, 'org')) return;
+    if (!teamsResp.ok) {
+      setMsg(tData.error || '팀 목록을 불러오지 못했습니다.', true);
+      return;
+    }
+    state.teams = Array.isArray(tData.teams) ? tData.teams : [];
+
+    if (usersResp.ok) {
+      const uData = await usersResp.json().catch(() => ({}));
+      state.users = Array.isArray(uData.users) ? uData.users : [];
+    }
+
+    renderTeamCards();
+    if (state.selectedTeamId && selectedTeam()) {
+      await loadTeamDetail(state.selectedTeamId);
+    } else if (state.teams.length > 0) {
+      await loadTeamDetail(state.teams[0].id);
+    }
+
+    if (permsResp.ok) {
+      const pData = await permsResp.json().catch(() => ({}));
+      renderReadonlyMatrix(pData.permissions || [], pData.rules || []);
+    }
+  }
+
+  function renderTeamCards() {
+    const wrap = document.getElementById('org-teams');
+    const empty = document.getElementById('org-teams-empty');
+    if (!wrap) return;
+    wrap.textContent = '';
+    if (empty) empty.hidden = state.teams.length > 0;
+    for (const t of state.teams) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'card card--link';
+      if (t.id === state.selectedTeamId) btn.classList.add('moa-team-card-active');
+      const body = document.createElement('span');
+      body.className = 'card__body';
+      const title = document.createElement('strong');
+      title.className = 'card__title';
+      title.textContent = `${t.name} ${t.is_active ? '(활성)' : '(비활성)'}`;
+      const desc = document.createElement('span');
+      desc.className = 'card__desc';
+      desc.textContent = `구성원 ${t.member_count}명 · 팀장 ${t.manager_count}명 · 파일 ${t.file_count}개`;
+      body.append(title, desc);
+      btn.appendChild(body);
+      btn.addEventListener('click', () => {
+        void loadTeamDetail(t.id);
+      });
+      wrap.appendChild(btn);
+    }
+  }
+
+  async function loadTeamDetail(teamId) {
+    state.selectedTeamId = teamId;
+    renderTeamCards();
+    const resp = await fetch(`/tbox/api/org/teams/${teamId}/members`, { credentials: 'same-origin' });
+    const data = await resp.json().catch(() => ({}));
+    if (redirectIfReauth(resp, data, 'org')) return;
+    if (!resp.ok) {
+      setMsg(data.error || '팀 상세를 불러오지 못했습니다.', true);
+      return;
+    }
+    const t = data.team;
+    const none = document.getElementById('org-detail-none');
+    const detail = document.getElementById('org-detail');
+    if (none) none.hidden = true;
+    if (detail) detail.hidden = false;
+
+    const nameEl = document.getElementById('org-detail-name');
+    const badgeEl = document.getElementById('org-detail-badge');
+    const metaEl = document.getElementById('org-detail-meta');
+    const toggleBtn = document.getElementById('org-toggle');
+    if (nameEl) nameEl.textContent = t.name;
+    if (badgeEl) badgeEl.textContent = t.is_active ? '활성' : '비활성';
+    const full = selectedTeam();
+    if (metaEl && full) metaEl.textContent = `생성 ${formatDateOnly(full.created_at)} · 변경 ${formatDateOnly(full.updated_at)}`;
+    if (toggleBtn) toggleBtn.textContent = t.is_active ? '비활성화' : '재활성화';
+
+    const tbody = document.getElementById('org-members');
+    const empty = document.getElementById('org-members-empty');
+    const members = Array.isArray(data.members) ? data.members : [];
+    if (tbody) {
+      tbody.textContent = '';
+      if (empty) empty.hidden = members.length > 0;
+      for (const m of members) {
+        const tr = document.createElement('tr');
+        const tdUser = document.createElement('td');
+        const tdRole = document.createElement('td');
+        const tdStat = document.createElement('td');
+        const tdMove = document.createElement('td');
+        tdUser.textContent = personLabel(m.display_name, m.username);
+        tdRole.textContent = roleLabel(m.role);
+        tdStat.textContent = m.is_active ? '활성' : '비활성';
+
+        const moveBtn = document.createElement('button');
+        moveBtn.type = 'button';
+        moveBtn.className = 'btn btn--quiet btn--small';
+        moveBtn.textContent = '다른 팀으로…';
+        moveBtn.addEventListener('click', () => openAssignModal(m.id));
+        tdMove.appendChild(moveBtn);
+
+        tr.append(tdUser, tdRole, tdStat, tdMove);
+        tbody.appendChild(tr);
+      }
+    }
+  }
+
+  function renderReadonlyMatrix(perms, rules) {
+    const readBody = document.getElementById('org-matrix-read');
+    const upBody = document.getElementById('org-matrix-upload');
+    const rulesEl = document.getElementById('org-matrix-rules');
+    const roles = ['Admin', 'Manager', 'Employee', 'Guest'];
+    const levels = ['public', 'internal', 'team', 'admin-only'];
+    const map = new Map();
+    for (const p of perms) map.set(`${p.role}|${p.access_level}`, p);
+
+    const fill = (tbody, flag) => {
+      if (!tbody) return;
+      tbody.textContent = '';
+      for (const r of roles) {
+        const tr = document.createElement('tr');
+        const th = document.createElement('th');
+        th.scope = 'row';
+        th.textContent = roleLabel(r);
+        tr.appendChild(th);
+        for (const l of levels) {
+          const td = document.createElement('td');
+          const cell = map.get(`${r}|${l}`);
+          td.textContent = cell && cell[flag] ? '✓' : '—';
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+    };
+    fill(readBody, 'can_read');
+    fill(upBody, 'can_upload');
+    if (rulesEl) {
+      rulesEl.textContent = '';
+      for (const line of rules) {
+        const li = document.createElement('li');
+        li.textContent = line;
+        rulesEl.appendChild(li);
+      }
+    }
+  }
+
+  function openAssignModal(preselectUserId) {
+    const uSel = document.getElementById('ta-user');
+    const tSel = document.getElementById('ta-team');
+    if (uSel) {
+      uSel.textContent = '';
+      for (const u of state.users) {
+        if (!u.is_active || u.role === 'Guest') continue;
+        const opt = document.createElement('option');
+        opt.value = String(u.id);
+        opt.textContent = `${personLabel(u.display_name, u.username)} (${u.team_name || '팀 없음'})`;
+        uSel.appendChild(opt);
+      }
+      if (preselectUserId) uSel.value = String(preselectUserId);
+    }
+    if (tSel) {
+      tSel.textContent = '';
+      const noneOpt = document.createElement('option');
+      noneOpt.value = '';
+      noneOpt.textContent = '— 팀 없음 —';
+      tSel.appendChild(noneOpt);
+      for (const t of state.teams) {
+        if (!t.is_active) continue;
+        const opt = document.createElement('option');
+        opt.value = String(t.id);
+        opt.textContent = t.name;
+        tSel.appendChild(opt);
+      }
+      if (state.selectedTeamId && selectedTeam()?.is_active) {
+        tSel.value = String(state.selectedTeamId);
+      }
+    }
+    document.getElementById('ta-reason').value = '';
+    showInlineMsg('ta-msg', '', false);
+    taDlg?.showModal();
+  }
+
+  document.getElementById('org-team-new')?.addEventListener('click', () => {
+    document.getElementById('team-create-form')?.reset();
+    showInlineMsg('tc-msg', '', false);
+    tcDlg?.showModal();
+  });
+
+  document.getElementById('org-rename')?.addEventListener('click', () => {
+    const t = selectedTeam();
+    if (!t) return;
+    document.getElementById('tr-target').textContent = `현재 이름: ${t.name}`;
+    document.getElementById('tr-name').value = t.name;
+    document.getElementById('tr-reason').value = '';
+    showInlineMsg('tr-msg', '', false);
+    trDlg?.showModal();
+  });
+
+  document.getElementById('org-assign')?.addEventListener('click', () => openAssignModal(null));
+
+  document.getElementById('org-toggle')?.addEventListener('click', () => {
+    const t = selectedTeam();
+    if (!t) return;
+    document.getElementById('td-title').textContent = t.is_active ? '팀 비활성화' : '팀 재활성화';
+    document.getElementById('td-note').textContent = t.is_active
+      ? `${t.name} 을 비활성화합니다 (활성 구성원이 0명이어야 합니다).`
+      : `${t.name} 을 다시 활성화합니다.`;
+    document.getElementById('td-submit').textContent = t.is_active ? '비활성화' : '재활성화';
+    document.getElementById('td-reason').value = '';
+    showInlineMsg('td-msg', '', false);
+    tdDlg?.showModal();
+  });
+
+  const tcForm = document.getElementById('team-create-form');
+  if (tcForm) {
+    attachImeGuard(tcForm);
+    tcForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      void withSubmitting(tcForm, async () => {
+        showInlineMsg('tc-msg', '', false);
+        const csrf = await ensureCsrfToken();
+        if (!csrf) return;
+        const name = document.getElementById('tc-name')?.value?.trim() || '';
+        const reason = document.getElementById('tc-reason')?.value?.trim() || '';
+        const resp = await fetch('/tbox/api/org/teams', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+          body: JSON.stringify({ name, reason_text: reason }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (redirectIfReauth(resp, data, 'org')) return;
+        if (!resp.ok) {
+          showInlineMsg('tc-msg', data.error || '팀 생성에 실패했습니다.', true);
+          return;
+        }
+        tcDlg?.close();
+        state.selectedTeamId = data.team?.id || state.selectedTeamId;
+        setMsg(`팀 "${data.team?.name || name}" 을 만들었습니다.`, false);
+        await loadOrgData();
+      });
+    });
+  }
+
+  const trForm = document.getElementById('team-rename-form');
+  if (trForm) {
+    attachImeGuard(trForm);
+    trForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      void withSubmitting(trForm, async () => {
+        const t = selectedTeam();
+        if (!t) return;
+        showInlineMsg('tr-msg', '', false);
+        const csrf = await ensureCsrfToken();
+        if (!csrf) return;
+        const name = document.getElementById('tr-name')?.value?.trim() || '';
+        const reason = document.getElementById('tr-reason')?.value?.trim() || '';
+        const resp = await fetch(`/tbox/api/org/teams/${t.id}`, {
+          method: 'PATCH',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+          body: JSON.stringify({ name, reason_text: reason }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (redirectIfReauth(resp, data, 'org')) return;
+        if (!resp.ok) {
+          showInlineMsg('tr-msg', data.error || '팀 이름 변경에 실패했습니다.', true);
+          return;
+        }
+        trDlg?.close();
+        setMsg(`팀 이름을 "${data.team?.name || name}" 로 변경했습니다.`, false);
+        await loadOrgData();
+      });
+    });
+  }
+
+  const taForm = document.getElementById('team-assign-form');
+  if (taForm) {
+    attachImeGuard(taForm);
+    taForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      void withSubmitting(taForm, async () => {
+        showInlineMsg('ta-msg', '', false);
+        const csrf = await ensureCsrfToken();
+        if (!csrf) return;
+        const uid = document.getElementById('ta-user')?.value || '';
+        const teamVal = document.getElementById('ta-team')?.value || '';
+        const reason = document.getElementById('ta-reason')?.value?.trim() || '';
+        if (!uid) return;
+        const resp = await fetch(`/tbox/api/users/${uid}`, {
+          method: 'PATCH',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+          body: JSON.stringify({ team_id: teamVal ? Number(teamVal) : null, reason_text: reason }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (redirectIfReauth(resp, data, 'org')) return;
+        if (!resp.ok) {
+          showInlineMsg('ta-msg', data.error || '구성원 배정에 실패했습니다.', true);
+          return;
+        }
+        taDlg?.close();
+        setMsg('구성원 팀 배정을 변경했습니다.', false);
+        await loadOrgData();
+      });
+    });
+  }
+
+  const tdForm = document.getElementById('team-active-form');
+  if (tdForm) {
+    attachImeGuard(tdForm);
+    tdForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      void withSubmitting(tdForm, async () => {
+        const t = selectedTeam();
+        if (!t) return;
+        showInlineMsg('td-msg', '', false);
+        const csrf = await ensureCsrfToken();
+        if (!csrf) return;
+        const reason = document.getElementById('td-reason')?.value?.trim() || '';
+        const resp = await fetch(`/tbox/api/org/teams/${t.id}`, {
+          method: 'PATCH',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+          body: JSON.stringify({ is_active: !t.is_active, reason_text: reason }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (redirectIfReauth(resp, data, 'org')) return;
+        if (!resp.ok) {
+          showInlineMsg('td-msg', data.error || '팀 상태 변경에 실패했습니다.', true);
+          return;
+        }
+        tdDlg?.close();
+        setMsg(`팀 "${t.name}" 상태를 변경했습니다.`, false);
+        await loadOrgData();
+      });
+    });
+  }
+
+  void loadOrgData();
+}
+
+function initAdminPermissionsPage() {
+  const state = { original: [], current: new Map() };
+  const dlg = bindDialogDismiss('perm-dialog', ['perm-dialog-x', 'perm-dialog-close']);
+
+  function cellKey(r, l) {
+    return `${r}|${l}`;
+  }
+
+  function computeDiffs() {
+    const diffs = [];
+    for (const orig of state.original) {
+      const k = cellKey(orig.role, orig.access_level);
+      const cur = state.current.get(k);
+      if (!cur) continue;
+      if (cur.can_read !== orig.can_read || cur.can_upload !== orig.can_upload) {
+        diffs.push({ orig, cur });
+      }
+    }
+    return diffs;
+  }
+
+  function renderPreviewAndActions() {
+    const diffs = computeDiffs();
+    const list = document.getElementById('perm-preview');
+    const empty = document.getElementById('perm-preview-empty');
+    const applyBtn = document.getElementById('perm-apply-open');
+    if (list) {
+      list.textContent = '';
+      for (const { orig, cur } of diffs) {
+        const li = document.createElement('li');
+        li.textContent = `${roleLabel(orig.role)} · ${LEVEL_LABELS[orig.access_level] || orig.access_level}: 읽기 ${orig.can_read ? 'O' : 'X'}→${cur.can_read ? 'O' : 'X'}, 올리기 ${orig.can_upload ? 'O' : 'X'}→${cur.can_upload ? 'O' : 'X'}`;
+        list.appendChild(li);
+      }
+    }
+    if (empty) empty.hidden = diffs.length > 0;
+    if (applyBtn) applyBtn.disabled = diffs.length === 0;
+  }
+
+  function renderTable() {
+    const tbody = document.getElementById('perm-table');
+    if (!tbody) return;
+    tbody.textContent = '';
+    const roles = ['Admin', 'Manager', 'Employee', 'Guest'];
+    const levels = ['public', 'internal', 'team', 'admin-only'];
+
+    for (const role of roles) {
+      const tr = document.createElement('tr');
+      const th = document.createElement('th');
+      th.scope = 'row';
+      th.textContent = roleLabel(role);
+      tr.appendChild(th);
+
+      for (const lvl of levels) {
+        const td = document.createElement('td');
+        const cell = state.current.get(cellKey(role, lvl));
+        if (cell) {
+          const box = document.createElement('div');
+          box.className = 'moa-perm-checks';
+
+          const mkCheck = (labelTxt, checked, field) => {
+            const lbl = document.createElement('label');
+            lbl.className = 'moa-perm-check';
+            if (cell.locked_reason) lbl.title = cell.locked_reason;
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.checked = checked;
+            cb.disabled = Boolean(cell.locked);
+            cb.addEventListener('change', () => {
+              cell[field] = cb.checked;
+              renderPreviewAndActions();
+            });
+            const sp = document.createElement('span');
+            sp.textContent = labelTxt;
+            lbl.append(cb, sp);
+            return lbl;
+          };
+
+          box.append(mkCheck('읽기', cell.can_read, 'can_read'), mkCheck('올리기', cell.can_upload, 'can_upload'));
+          td.appendChild(box);
+        }
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+    renderPreviewAndActions();
+  }
+
+  async function loadMatrix() {
+    const resp = await fetch('/tbox/api/admin/permissions', { credentials: 'same-origin' });
+    const data = await resp.json().catch(() => ({}));
+    if (redirectIfReauth(resp, data, 'admin_permissions')) return;
+    if (!resp.ok) {
+      setMsg(data.error || '권한 표를 불러오지 못했습니다.', true);
+      return;
+    }
+    const matrix = Array.isArray(data.matrix) ? data.matrix : [];
+    state.original = matrix.map((c) => ({ ...c }));
+    state.current = new Map(matrix.map((c) => [cellKey(c.role, c.access_level), { ...c }]));
+    const rulesEl = document.getElementById('perm-rules');
+    if (rulesEl) {
+      rulesEl.textContent = '';
+      for (const line of data.rules || []) {
+        const li = document.createElement('li');
+        li.textContent = line;
+        rulesEl.appendChild(li);
+      }
+    }
+    renderTable();
+  }
+
+  document.getElementById('perm-reset')?.addEventListener('click', () => {
+    state.current = new Map(state.original.map((c) => [cellKey(c.role, c.access_level), { ...c }]));
+    renderTable();
+  });
+
+  document.getElementById('perm-apply-open')?.addEventListener('click', () => {
+    const diffs = computeDiffs();
+    document.getElementById('perm-dialog-count').textContent = `변경할 칸 ${diffs.length}개`;
+    document.getElementById('perm-form')?.reset();
+    showInlineMsg('perm-msg', '', false);
+    dlg?.showModal();
+  });
+
+  const form = document.getElementById('perm-form');
+  if (form) {
+    attachImeGuard(form);
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      void withSubmitting(form, async () => {
+        showInlineMsg('perm-msg', '', false);
+        const diffs = computeDiffs();
+        if (diffs.length === 0) return;
+        const csrf = await ensureCsrfToken();
+        if (!csrf) return;
+        const reason = document.getElementById('perm-reason')?.value?.trim() || '';
+        const otp = document.getElementById('perm-otp')?.value?.trim() || '';
+        const changes = diffs.map(({ cur }) => ({
+          role: cur.role,
+          access_level: cur.access_level,
+          can_read: cur.can_read,
+          can_upload: cur.can_upload,
+        }));
+        const resp = await fetch('/tbox/api/admin/permissions', {
+          method: 'PATCH',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+          body: JSON.stringify({ changes, reason_text: reason, otp }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (redirectIfReauth(resp, data, 'admin_permissions')) return;
+        if (!resp.ok) {
+          showInlineMsg('perm-msg', data.error || '권한 매트릭스 저장에 실패했습니다.', true);
+          return;
+        }
+        dlg?.close();
+        setMsg(`권한 매트릭스 ${Array.isArray(data.changed) ? data.changed.length : diffs.length}칸을 변경했습니다.`, false);
+        await loadMatrix();
+      });
+    });
+  }
+
+  void loadMatrix();
+}
+
+function initAuditPage() {
+  let page = 1;
+  const form = document.getElementById('audit-filter');
+  if (form) attachImeGuard(form);
+
+  function buildQueryParams(targetPage) {
+    const params = new URLSearchParams();
+    params.set('page', String(targetPage));
+    const map = [
+      ['actor', 'f-actor'],
+      ['from', 'f-from'],
+      ['to', 'f-to'],
+      ['ip', 'f-ip'],
+      ['target', 'f-target'],
+      ['level', 'f-level'],
+      ['action', 'f-action'],
+      ['result', 'f-result'],
+      ['reason', 'f-reason'],
+      ['granted_by', 'f-granted'],
+    ];
+    for (const [k, id] of map) {
+      const val = document.getElementById(id)?.value?.trim();
+      if (val) params.set(k, val);
+    }
+    return params.toString();
+  }
+
+  async function loadAudit(targetPage) {
+    page = Math.max(1, targetPage);
+    const resp = await fetch(`/tbox/api/audit?${buildQueryParams(page)}`, {
+      credentials: 'same-origin',
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (redirectIfReauth(resp, data, 'audit')) return;
+    if (!resp.ok) {
+      setMsg(data.error || '감사 로그를 불러오지 못했습니다.', true);
+      return;
+    }
+
+    const rows = Array.isArray(data.rows) ? data.rows : [];
+    const tbody = document.getElementById('audit-body');
+    const empty = document.getElementById('audit-empty');
+    if (tbody) {
+      tbody.textContent = '';
+      if (empty) empty.hidden = rows.length > 0;
+      for (const r of rows) {
+        const tr = document.createElement('tr');
+        const cells = [
+          formatDateTime(r.happened_at),
+          (r.actor_name || '-') + (r.origin === 'claude-review' ? ' [Claude]' : r.origin_hint === 'partial' ? ' [확인 필요]' : ''),
+          r.actor_role || '-',
+          r.action || '-',
+          r.target_name ? `${r.target_name}${r.target_type ? ` (${r.target_type})` : ''}` : r.target_type || '-',
+          r.access_level ? LEVEL_LABELS[r.access_level] || r.access_level : '-',
+          r.result === 'allow' ? '허용' : r.result === 'deny' ? '거부' : r.result || '-',
+          r.reason || r.detail?.granted_by || '-',
+          r.ip || '-',
+          r.summary || '-',
+          r.detail ? JSON.stringify(r.detail) : '-',
+        ];
+        for (const txt of cells) {
+          const td = document.createElement('td');
+          td.textContent = txt;
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+    }
+
+    const totalPages = Math.max(1, Math.ceil((data.total || 0) / (data.per_page || 20)));
+    const info = document.getElementById('page-info');
+    if (info) info.textContent = `${page} / ${totalPages} 페이지 (총 ${data.total || 0}건)`;
+    const prev = document.getElementById('page-prev');
+    const next = document.getElementById('page-next');
+    if (prev) prev.disabled = page <= 1;
+    if (next) next.disabled = page >= totalPages;
+  }
+
+  form?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    void loadAudit(1);
+  });
+
+  document.getElementById('audit-reset')?.addEventListener('click', () => {
+    form?.reset();
+    void loadAudit(1);
+  });
+
+  document.getElementById('page-prev')?.addEventListener('click', () => {
+    if (page > 1) void loadAudit(page - 1);
+  });
+  document.getElementById('page-next')?.addEventListener('click', () => {
+    void loadAudit(page + 1);
+  });
+
+  void loadAudit(1);
+}

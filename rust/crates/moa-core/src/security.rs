@@ -2,7 +2,7 @@ use argon2::password_hash::SaltString;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use hmac::{Hmac, Mac};
 use rand::rngs::OsRng;
-use rand::RngCore;
+use rand::{Rng, RngCore};
 use sha2::{Digest, Sha256};
 
 use crate::AppError;
@@ -18,6 +18,8 @@ pub const MIN_PASSWORD_CHARS: usize = 10;
 pub const MAX_PASSWORD_BYTES: usize = 1024;
 pub const MAX_FAILED_LOGINS: i32 = 5;
 pub const LOCKOUT_MINUTES: i64 = 10;
+pub const TEMP_PASSWORD_HOURS: i64 = 72;
+pub const REAUTH_MINUTES: i64 = 15;
 
 /// Valid dummy Argon2id PHC hash used to equalize timing when a username does not exist.
 const DUMMY_ARGON2ID_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHRzYWx0c2FsdA$K5xR2w/oO8xZ2yK1S9H+2w1v4xY2zA3bC4dE5fG6hI8";
@@ -120,6 +122,102 @@ pub fn verify_argon2id_or_dummy(password: &str, opt_hash: Option<&str>) -> bool 
     }
 }
 
+/// Generates a 16-character temporary password excluding ambiguous glyphs (`0 O 1 l I`),
+/// matching `Auth::generateTempPassword()` in `src/Auth.php`.
+pub fn generate_temp_password() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+    let mut out = String::with_capacity(16);
+    for _ in 0..16 {
+        let idx = OsRng.gen_range(0..ALPHABET.len());
+        out.push(ALPHABET[idx] as char);
+    }
+    out
+}
+
+fn is_disallowed_format_or_control(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202F}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{FEFF}'
+        )
+}
+
+/// Mirrors `tbox_clean_display_name()` in `src/bootstrap.php` (trimmed, 1..=40 chars, no control/bidi/format chars).
+pub fn clean_display_name(raw: Option<&str>) -> Result<Option<String>, &'static str> {
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().any(is_disallowed_format_or_control) {
+        return Err("이름에 제어 문자나 서식 문자를 쓸 수 없습니다");
+    }
+    if trimmed.chars().count() > 40 {
+        return Err("이름은 40자까지입니다");
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+/// Validates mandatory admin reason (`1..=500` chars, no NUL byte).
+pub fn validate_reason_text(raw: &str) -> Option<String> {
+    if raw.contains('\0') {
+        return None;
+    }
+    let trimmed = raw.trim();
+    let count = trimmed.chars().count();
+    if count == 0 || count > 500 {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Validates team name (`1..=50` chars, trimmed, no control/format chars).
+pub fn validate_team_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let count = trimmed.chars().count();
+    if count == 0 || count > 50 || trimmed.chars().any(is_disallowed_format_or_control) {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Review/test account prefixes reserved by `Origin::REVIEW_ACCOUNT_PREFIXES` (`qa_`, `claude_`).
+pub fn is_review_account(username: &str) -> bool {
+    username.starts_with("qa_") || username.starts_with("claude_")
+}
+
+/// Withdrawn user anonymization prefix (`deleted-`).
+pub fn is_deleted_prefix(username: &str) -> bool {
+    username.starts_with("deleted-")
+}
+
+/// Mirrors `Origin::ofAuditRow()` (`src/Origin.php`) for display-only audit badge classification.
+pub fn classify_audit_origin(
+    actor_name: Option<&str>,
+    user_agent: Option<&str>,
+    action: &str,
+    result: Option<&str>,
+    target_name: Option<&str>,
+) -> (&'static str, Option<&'static str>) {
+    let candidate_actor = if actor_name.is_none() && action == "auth.login" && result == Some("allow") {
+        target_name
+    } else {
+        actor_name
+    };
+    let acct_match = candidate_actor.is_some_and(is_review_account);
+    let ua_match = user_agent.is_some_and(|u| u.starts_with("tbox-review/"));
+    match (acct_match, ua_match) {
+        (true, true) => ("claude-review", None),
+        (true, false) | (false, true) => ("human", Some("partial")),
+        (false, false) => ("human", None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,5 +270,34 @@ mod tests {
         assert!(!validate_username("bad/user"));
         let tok = random_hex_token(32);
         assert_eq!(tok.len(), 64);
+    }
+
+    #[test]
+    fn generates_readable_temp_password_and_validates_names() {
+        let temp = generate_temp_password();
+        assert_eq!(temp.len(), 16);
+        assert!(temp
+            .bytes()
+            .all(|b| !matches!(b, b'0' | b'O' | b'1' | b'l' | b'I')));
+
+        assert_eq!(clean_display_name(Some("  홍길동  ")), Ok(Some("홍길동".to_string())));
+        assert_eq!(clean_display_name(Some("   ")), Ok(None));
+        assert!(clean_display_name(Some("bad\u{202E}name")).is_err());
+
+        assert_eq!(validate_reason_text("  사유  "), Some("사유".to_string()));
+        assert_eq!(validate_reason_text("   "), None);
+        assert_eq!(validate_team_name(" 개발팀 "), Some("개발팀".to_string()));
+        assert_eq!(validate_team_name("bad\nname"), None);
+        assert!(is_review_account("qa_emp01"));
+        assert!(is_review_account("claude_tester"));
+        assert!(is_deleted_prefix("deleted-42"));
+        assert_eq!(
+            classify_audit_origin(Some("qa_01"), Some("tbox-review/1.0"), "file.upload", Some("allow"), None),
+            ("claude-review", None)
+        );
+        assert_eq!(
+            classify_audit_origin(Some("qa_01"), Some("Mozilla/5.0"), "auth.login", Some("allow"), Some("qa_01")),
+            ("human", Some("partial"))
+        );
     }
 }

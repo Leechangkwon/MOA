@@ -1,3 +1,4 @@
+mod admin_handlers;
 mod auth_handlers;
 mod files_handlers;
 mod middleware;

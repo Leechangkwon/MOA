@@ -6,8 +6,11 @@ use axum::http::header::{
     REFERRER_POLICY, SET_COOKIE, USER_AGENT, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
 };
 use axum::middleware::Next;
-use axum::response::Response;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Json, Redirect, Response};
+use moa_core::authz::{can_admin, next_forced_step};
 use moa_core::security::{constant_time_eq, csrf_token, sha256_hex, LEGACY_COOKIE_NAME, SESSION_COOKIE_NAME};
+use moa_db::audit::AuditInput;
 use moa_db::auth::SessionUser;
 use moa_web::html::DesignPrefs;
 use uuid::Uuid;
@@ -198,4 +201,214 @@ pub fn append_clear_session_cookies(headers: &mut HeaderMap, is_https: bool) {
             headers.append(SET_COOKIE, hv);
         }
     }
+}
+
+/// Checks Gate `[3-1]` (forced password change -> forced MFA setup).
+/// Returns `Some(Response)` when blocked (`302 /tbox/settings` for HTML, `403` JSON for API).
+pub async fn check_forced_gate(
+    state: &AppState,
+    ctx: &RequestContext,
+    sess: &SessionUser,
+    route_pattern: &str,
+    is_html: bool,
+    allow_on_mfa_step: bool,
+) -> Option<Response> {
+    let step = next_forced_step(
+        &sess.user.role,
+        sess.user.must_change_password,
+        sess.user.mfa_enabled,
+        sess.user.mfa_recovery_required,
+    )?;
+    if allow_on_mfa_step && step == "mfa_setup" {
+        return None;
+    }
+
+    let (reason, msg) = if step == "password_change" {
+        ("password_change_required", "비밀번호를 먼저 변경해야 합니다")
+    } else {
+        ("mfa_setup_required", "2단계 인증을 먼저 설정해야 합니다")
+    };
+    let detail = serde_json::json!({ "next": step, "route": route_pattern });
+    let _ = state
+        .db
+        .insert_audit_log(
+            &AuditInput {
+                request_id: ctx.request_id,
+                actor_id: Some(sess.user.id),
+                actor_name: Some(&sess.user.username),
+                actor_role: Some(&sess.user.role),
+                action: "auth.gate",
+                target_type: Some("user"),
+                target_id: Some(sess.user.id),
+                target_name: Some(&sess.user.username),
+                access_level: None,
+                result: "deny",
+                reason: Some(reason),
+                ip: ctx.client_ip.as_deref(),
+                user_agent: ctx.user_agent.as_deref(),
+                detail: Some(&detail),
+                summary: "최초 로그인 절차 미완료 차단",
+            },
+            &state.config.audit_log_file,
+        )
+        .await;
+
+    if is_html {
+        Some(Redirect::to("/tbox/settings").into_response())
+    } else {
+        Some(
+            (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "error": msg, "next": step })),
+            )
+                .into_response(),
+        )
+    }
+}
+
+/// Enforces `[2] Session -> [3] CSRF -> [3-1] Forced Gate` for authenticated API routes.
+pub async fn require_gated_api_session(
+    state: &AppState,
+    ctx: &RequestContext,
+    headers: &HeaderMap,
+    route_pattern: &str,
+    check_csrf: bool,
+) -> Result<SessionUser, Response> {
+    let Some(sess) = resolve_session(state, headers).await else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "로그인이 필요합니다" })),
+        )
+            .into_response());
+    };
+    if check_csrf && !verify_csrf_header(headers, &sess.session_id, &state.config.app_secret) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "요청 검증에 실패했습니다" })),
+        )
+            .into_response());
+    }
+    if let Some(blocked) = check_forced_gate(state, ctx, &sess, route_pattern, false, false).await {
+        return Err(blocked);
+    }
+    Ok(sess)
+}
+
+/// Enforces `[2] Session -> [3] CSRF -> [3-1] Forced Gate -> [4] Admin Authz -> [3-2] 15-min Sudo Reauth`.
+pub async fn require_admin_sudo(
+    state: &AppState,
+    ctx: &RequestContext,
+    headers: &HeaderMap,
+    policy: &str,
+    route_pattern: &str,
+    is_html: bool,
+    login_redirect_to: Option<&str>,
+    reauth_to_key: Option<&str>,
+    check_csrf: bool,
+) -> Result<SessionUser, Response> {
+    let Some(sess) = resolve_session(state, headers).await else {
+        if is_html {
+            let target = match login_redirect_to {
+                Some(to) => format!("/tbox/login?to={to}"),
+                None => "/tbox/login".to_string(),
+            };
+            return Err(Redirect::to(&target).into_response());
+        }
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "로그인이 필요합니다" })),
+        )
+            .into_response());
+    };
+
+    if check_csrf && !verify_csrf_header(headers, &sess.session_id, &state.config.app_secret) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "요청 검증에 실패했습니다" })),
+        )
+            .into_response());
+    }
+
+    if let Some(blocked) = check_forced_gate(state, ctx, &sess, route_pattern, is_html, false).await
+    {
+        return Err(blocked);
+    }
+
+    if !can_admin(&sess.user.role) {
+        let detail = serde_json::json!({ "policy": policy, "route": route_pattern });
+        let _ = state
+            .db
+            .insert_audit_log(
+                &AuditInput {
+                    request_id: ctx.request_id,
+                    actor_id: Some(sess.user.id),
+                    actor_name: Some(&sess.user.username),
+                    actor_role: Some(&sess.user.role),
+                    action: "authz.route",
+                    target_type: Some("system"),
+                    target_id: None,
+                    target_name: Some(route_pattern),
+                    access_level: None,
+                    result: "deny",
+                    reason: Some("role_not_permitted"),
+                    ip: ctx.client_ip.as_deref(),
+                    user_agent: ctx.user_agent.as_deref(),
+                    detail: Some(&detail),
+                    summary: "관리자 라우트 접근 거부",
+                },
+                &state.config.audit_log_file,
+            )
+            .await;
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "권한이 없습니다" })),
+        )
+            .into_response());
+    }
+
+    if !sess.reauth_fresh {
+        let detail = serde_json::json!({ "next": "reauth", "policy": policy, "route": route_pattern });
+        let _ = state
+            .db
+            .insert_audit_log(
+                &AuditInput {
+                    request_id: ctx.request_id,
+                    actor_id: Some(sess.user.id),
+                    actor_name: Some(&sess.user.username),
+                    actor_role: Some(&sess.user.role),
+                    action: "auth.gate",
+                    target_type: Some("user"),
+                    target_id: Some(sess.user.id),
+                    target_name: Some(&sess.user.username),
+                    access_level: None,
+                    result: "deny",
+                    reason: Some("reauth_required"),
+                    ip: ctx.client_ip.as_deref(),
+                    user_agent: ctx.user_agent.as_deref(),
+                    detail: Some(&detail),
+                    summary: "관리 기능 비밀번호 재인증 필요",
+                },
+                &state.config.audit_log_file,
+            )
+            .await;
+
+        if is_html {
+            let dest = match reauth_to_key {
+                Some(key) if !key.is_empty() => format!("/tbox/reauth?to={key}"),
+                _ => "/tbox/reauth".to_string(),
+            };
+            return Err(Redirect::to(&dest).into_response());
+        }
+
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": "관리 기능을 쓰려면 비밀번호를 다시 확인해야 합니다",
+                "next": "reauth",
+            })),
+        )
+            .into_response());
+    }
+
+    Ok(sess)
 }

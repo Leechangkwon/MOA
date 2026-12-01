@@ -19,6 +19,8 @@ pub struct AppConfig {
     pub db_name: String,
     pub db_user: String,
     pub db_pass: String,
+    pub db_perm_user: Option<String>,
+    pub db_perm_pass: Option<String>,
     pub app_secret: String,
     pub storage_dir: PathBuf,
     pub audit_log_file: PathBuf,
@@ -39,6 +41,11 @@ impl fmt::Debug for AppConfig {
             .field("db_name", &self.db_name)
             .field("db_user", &self.db_user)
             .field("db_pass", &"[REDACTED]")
+            .field("db_perm_user", &self.db_perm_user)
+            .field(
+                "db_perm_pass",
+                &self.db_perm_pass.as_ref().map(|_| "[REDACTED]"),
+            )
             .field("app_secret", &"[REDACTED]")
             .field("storage_dir", &self.storage_dir)
             .field("audit_log_file", &self.audit_log_file)
@@ -88,6 +95,13 @@ impl AppConfig {
         let db_name = require_non_empty(&vars, "DB_NAME")?;
         let db_user = require_non_empty(&vars, "DB_USER")?;
         let db_pass = require_non_empty(&vars, "DB_PASS")?;
+        let db_perm_user = get_optional(&vars, "DB_PERM_USER");
+        let db_perm_pass = get_optional(&vars, "DB_PERM_PASS");
+        if db_perm_user.is_some() ^ db_perm_pass.is_some() {
+            return Err(ConfigError::InvalidValue(
+                "DB_PERM_USER와 DB_PERM_PASS는 함께 설정해야 합니다".to_string(),
+            ));
+        }
 
         let app_secret = require_non_empty(&vars, "APP_SECRET")?;
         if app_secret.len() < 32 {
@@ -127,6 +141,8 @@ impl AppConfig {
             db_name,
             db_user,
             db_pass,
+            db_perm_user,
+            db_perm_pass,
             app_secret,
             storage_dir,
             audit_log_file,
@@ -291,5 +307,23 @@ TRUSTED_PROXY_IPS=127.0.0.1,::1
         );
         let err = AppConfig::parse_str(&env).expect_err("short secret must fail");
         assert!(matches!(err, ConfigError::InvalidValue(_)));
+    }
+
+    #[test]
+    fn validates_paired_perm_credentials() {
+        let one_only = format!("{}\nDB_PERM_USER=tbox_perm\n", sample_env());
+        assert!(matches!(
+            AppConfig::parse_str(&one_only),
+            Err(ConfigError::InvalidValue(_))
+        ));
+
+        let paired = format!(
+            "{}\nDB_PERM_USER=tbox_perm\nDB_PERM_PASS=perm-secret-value\n",
+            sample_env()
+        );
+        let cfg = AppConfig::parse_str(&paired).expect("paired perm credentials should parse");
+        assert_eq!(cfg.db_perm_user.as_deref(), Some("tbox_perm"));
+        let dbg = format!("{cfg:?}");
+        assert!(!dbg.contains("perm-secret-value"));
     }
 }

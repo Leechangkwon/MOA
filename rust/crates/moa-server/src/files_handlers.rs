@@ -33,7 +33,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
-use crate::middleware::{resolve_session, verify_csrf_header, RequestContext};
+use crate::middleware::{require_gated_api_session, RequestContext};
 use crate::router::AppState;
 
 #[derive(Serialize)]
@@ -323,9 +323,15 @@ async fn stream_stored_file_response(
     Ok(res)
 }
 
-pub async fn get_teams(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if resolve_session(&state, &headers).await.is_none() {
-        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
+pub async fn get_teams(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(res) =
+        require_gated_api_session(&state, &ctx, &headers, "GET /api/teams", false).await
+    {
+        return res;
     }
     let Ok(teams) = state.db.list_active_teams().await else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
@@ -333,9 +339,15 @@ pub async fn get_teams(State(state): State<AppState>, headers: HeaderMap) -> Res
     (StatusCode::OK, Json(json!({ "teams": teams }))).into_response()
 }
 
-pub async fn get_folders(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let Some(sess) = resolve_session(&state, &headers).await else {
-        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
+pub async fn get_folders(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+) -> Response {
+    let sess = match require_gated_api_session(&state, &ctx, &headers, "GET /api/folders", false).await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
     };
     let Ok(perms) = load_user_perms(&state, &sess.user.role).await else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
@@ -380,12 +392,11 @@ pub async fn post_folder(
     headers: HeaderMap,
     Json(payload): Json<FolderCreateRequest>,
 ) -> Response {
-    let Some(sess) = resolve_session(&state, &headers).await else {
-        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
-    };
-    if !verify_csrf_header(&headers, &sess.session_id, &state.config.app_secret) {
-        return json_err(StatusCode::FORBIDDEN, "요청 검증에 실패했습니다");
-    }
+    let sess =
+        match require_gated_api_session(&state, &ctx, &headers, "POST /api/folders", true).await {
+            Ok(s) => s,
+            Err(res) => return res,
+        };
     let name = match validate_folder_name(&payload.name) {
         Ok(n) => n,
         Err(msg) => return json_err(StatusCode::BAD_REQUEST, msg),
@@ -485,12 +496,18 @@ pub async fn patch_folder(
     AxumPath(folder_id): AxumPath<i64>,
     Json(payload): Json<FolderUpdateRequest>,
 ) -> Response {
-    let Some(sess) = resolve_session(&state, &headers).await else {
-        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "PATCH /api/folders/{num}",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
     };
-    if !verify_csrf_header(&headers, &sess.session_id, &state.config.app_secret) {
-        return json_err(StatusCode::FORBIDDEN, "요청 검증에 실패했습니다");
-    }
     let Ok(perms) = load_user_perms(&state, &sess.user.role).await else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
     };
@@ -587,12 +604,18 @@ pub async fn delete_folder(
     headers: HeaderMap,
     AxumPath(folder_id): AxumPath<i64>,
 ) -> Response {
-    let Some(sess) = resolve_session(&state, &headers).await else {
-        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "DELETE /api/folders/{num}",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
     };
-    if !verify_csrf_header(&headers, &sess.session_id, &state.config.app_secret) {
-        return json_err(StatusCode::FORBIDDEN, "요청 검증에 실패했습니다");
-    }
     let Ok(perms) = load_user_perms(&state, &sess.user.role).await else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
     };
@@ -656,12 +679,15 @@ pub async fn delete_folder(
 
 pub async fn get_files(
     State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
     headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    let Some(sess) = resolve_session(&state, &headers).await else {
-        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
-    };
+    let sess =
+        match require_gated_api_session(&state, &ctx, &headers, "GET /api/files", false).await {
+            Ok(s) => s,
+            Err(res) => return res,
+        };
     let Ok(perms) = load_user_perms(&state, &sess.user.role).await else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
     };
@@ -728,12 +754,11 @@ pub async fn post_upload_file(
     headers: HeaderMap,
     mut multipart: Multipart,
 ) -> Response {
-    let Some(sess) = resolve_session(&state, &headers).await else {
-        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
-    };
-    if !verify_csrf_header(&headers, &sess.session_id, &state.config.app_secret) {
-        return json_err(StatusCode::FORBIDDEN, "요청 검증에 실패했습니다");
-    }
+    let sess =
+        match require_gated_api_session(&state, &ctx, &headers, "POST /api/files", true).await {
+            Ok(s) => s,
+            Err(res) => return res,
+        };
     let Ok(perms) = load_user_perms(&state, &sess.user.role).await else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
     };
@@ -1054,8 +1079,17 @@ pub async fn get_file_download(
     headers: HeaderMap,
     AxumPath(public_id_str): AxumPath<String>,
 ) -> Response {
-    let Some(sess) = resolve_session(&state, &headers).await else {
-        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "GET /api/files/{id}/download",
+        false,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
     };
     let Ok(public_id) = Uuid::parse_str(&public_id_str) else {
         return json_err(StatusCode::NOT_FOUND, "찾을 수 없습니다");
@@ -1119,11 +1153,21 @@ pub async fn get_file_download(
 
 pub async fn get_file_preview(
     State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
     headers: HeaderMap,
     AxumPath(public_id_str): AxumPath<String>,
 ) -> Response {
-    let Some(sess) = resolve_session(&state, &headers).await else {
-        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "GET /api/files/{id}/preview",
+        false,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
     };
     let Ok(public_id) = Uuid::parse_str(&public_id_str) else {
         return json_err(StatusCode::NOT_FOUND, "찾을 수 없습니다");
@@ -1239,11 +1283,21 @@ pub async fn get_file_preview(
 
 pub async fn get_file_preview_raw(
     State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
     headers: HeaderMap,
     AxumPath(public_id_str): AxumPath<String>,
 ) -> Response {
-    let Some(sess) = resolve_session(&state, &headers).await else {
-        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "GET /api/files/{id}/preview/raw",
+        false,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
     };
     let Ok(public_id) = Uuid::parse_str(&public_id_str) else {
         return json_err(StatusCode::NOT_FOUND, "찾을 수 없습니다");
@@ -1291,12 +1345,18 @@ pub async fn patch_file(
     AxumPath(public_id_str): AxumPath<String>,
     Json(payload): Json<FileUpdateRequest>,
 ) -> Response {
-    let Some(sess) = resolve_session(&state, &headers).await else {
-        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "PATCH /api/files/{id}",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
     };
-    if !verify_csrf_header(&headers, &sess.session_id, &state.config.app_secret) {
-        return json_err(StatusCode::FORBIDDEN, "요청 검증에 실패했습니다");
-    }
     let Ok(public_id) = Uuid::parse_str(&public_id_str) else {
         return json_err(StatusCode::NOT_FOUND, "찾을 수 없습니다");
     };
@@ -1452,12 +1512,18 @@ pub async fn delete_file(
     headers: HeaderMap,
     AxumPath(public_id_str): AxumPath<String>,
 ) -> Response {
-    let Some(sess) = resolve_session(&state, &headers).await else {
-        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "DELETE /api/files/{id}",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
     };
-    if !verify_csrf_header(&headers, &sess.session_id, &state.config.app_secret) {
-        return json_err(StatusCode::FORBIDDEN, "요청 검증에 실패했습니다");
-    }
     let Ok(public_id) = Uuid::parse_str(&public_id_str) else {
         return json_err(StatusCode::NOT_FOUND, "찾을 수 없습니다");
     };
@@ -1511,9 +1577,16 @@ pub async fn delete_file(
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
 
-pub async fn get_trash(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let Some(sess) = resolve_session(&state, &headers).await else {
-        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
+pub async fn get_trash(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+) -> Response {
+    let sess = match require_gated_api_session(&state, &ctx, &headers, "GET /api/files/trash", false)
+        .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
     };
     let Ok(all) = state.db.list_trash_files().await else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
@@ -1541,12 +1614,18 @@ pub async fn post_restore_file(
     headers: HeaderMap,
     AxumPath(public_id_str): AxumPath<String>,
 ) -> Response {
-    let Some(sess) = resolve_session(&state, &headers).await else {
-        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "POST /api/files/{id}/restore",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
     };
-    if !verify_csrf_header(&headers, &sess.session_id, &state.config.app_secret) {
-        return json_err(StatusCode::FORBIDDEN, "요청 검증에 실패했습니다");
-    }
     let Ok(public_id) = Uuid::parse_str(&public_id_str) else {
         return json_err(StatusCode::NOT_FOUND, "찾을 수 없습니다");
     };
@@ -1603,12 +1682,18 @@ pub async fn post_create_share(
     AxumPath(public_id_str): AxumPath<String>,
     Json(payload): Json<ShareCreateRequest>,
 ) -> Response {
-    let Some(sess) = resolve_session(&state, &headers).await else {
-        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "POST /api/files/{id}/share",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
     };
-    if !verify_csrf_header(&headers, &sess.session_id, &state.config.app_secret) {
-        return json_err(StatusCode::FORBIDDEN, "요청 검증에 실패했습니다");
-    }
     let Ok(public_id) = Uuid::parse_str(&public_id_str) else {
         return json_err(StatusCode::NOT_FOUND, "찾을 수 없습니다");
     };
@@ -1718,11 +1803,21 @@ pub async fn post_create_share(
 
 pub async fn get_file_shares(
     State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
     headers: HeaderMap,
     AxumPath(public_id_str): AxumPath<String>,
 ) -> Response {
-    let Some(sess) = resolve_session(&state, &headers).await else {
-        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "GET /api/files/{id}/shares",
+        false,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
     };
     let Ok(public_id) = Uuid::parse_str(&public_id_str) else {
         return json_err(StatusCode::NOT_FOUND, "찾을 수 없습니다");
@@ -1748,9 +1843,16 @@ pub async fn get_file_shares(
     (StatusCode::OK, Json(json!({ "shares": visible }))).into_response()
 }
 
-pub async fn get_shares(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let Some(sess) = resolve_session(&state, &headers).await else {
-        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
+pub async fn get_shares(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+) -> Response {
+    let sess = match require_gated_api_session(&state, &ctx, &headers, "GET /api/shares", false)
+        .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
     };
     let is_adm = can_admin(&sess.user.role);
     let Ok(rows) = state
@@ -1769,12 +1871,18 @@ pub async fn post_revoke_share(
     headers: HeaderMap,
     AxumPath(share_id): AxumPath<i64>,
 ) -> Response {
-    let Some(sess) = resolve_session(&state, &headers).await else {
-        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "DELETE /api/shares/{num}",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
     };
-    if !verify_csrf_header(&headers, &sess.session_id, &state.config.app_secret) {
-        return json_err(StatusCode::FORBIDDEN, "요청 검증에 실패했습니다");
-    }
 
     let Ok(Some((share, file))) = state.db.find_share_link_with_file(share_id).await else {
         return json_err(StatusCode::NOT_FOUND, "찾을 수 없습니다");

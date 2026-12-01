@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 
-use axum::extract::{DefaultBodyLimit, Query, State};
+use axum::extract::{DefaultBodyLimit, Extension, Query, State};
 use axum::http::{header::CACHE_CONTROL, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::middleware;
 use axum::response::{Html, IntoResponse, Json, Redirect, Response};
 use axum::routing::{delete, get, patch, post};
 use axum::Router;
 use chrono::Utc;
-use moa_core::authz::can_admin;
+use moa_core::authz::{can_admin, next_forced_step};
 use moa_core::AppConfig;
 use moa_db::{Database, HealthState};
 use moa_web::pages::{self, PageUser};
@@ -16,9 +16,10 @@ use tower_http::compression::CompressionLayer;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::services::ServeDir;
 
+use crate::admin_handlers;
 use crate::auth_handlers;
 use crate::files_handlers;
-use crate::middleware::{parse_design_prefs, resolve_session, security_headers};
+use crate::middleware::{check_forced_gate, parse_design_prefs, resolve_session, security_headers, RequestContext};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -62,6 +63,48 @@ pub fn build_router(state: AppState) -> Router {
         .route("/tbox/login", get(login_page))
         .route("/tbox/settings", get(settings_page))
         .route("/tbox/activity", get(activity_page))
+        .route("/tbox/reauth", get(admin_handlers::reauth_page))
+        .route("/reauth", get(admin_handlers::reauth_page))
+        .route("/tbox/admin", get(admin_handlers::admin_page))
+        .route("/admin", get(admin_handlers::admin_page))
+        .route("/tbox/users", get(admin_handlers::users_page))
+        .route("/users", get(admin_handlers::users_page))
+        .route("/tbox/org", get(admin_handlers::org_page))
+        .route("/org", get(admin_handlers::org_page))
+        .route("/tbox/admin/permissions", get(admin_handlers::admin_permissions_page))
+        .route("/admin/permissions", get(admin_handlers::admin_permissions_page))
+        .route("/tbox/audit", get(admin_handlers::audit_page))
+        .route("/audit", get(admin_handlers::audit_page))
+        .route("/tbox/api/me/reauth", post(admin_handlers::post_reauth))
+        .route("/api/me/reauth", post(admin_handlers::post_reauth))
+        .route("/tbox/api/admin/shares", get(admin_handlers::get_admin_shares))
+        .route("/api/admin/shares", get(admin_handlers::get_admin_shares))
+        .route("/tbox/api/users", get(admin_handlers::get_users).post(admin_handlers::post_create_user))
+        .route("/api/users", get(admin_handlers::get_users).post(admin_handlers::post_create_user))
+        .route("/tbox/api/users/{id}", patch(admin_handlers::patch_user))
+        .route("/api/users/{id}", patch(admin_handlers::patch_user))
+        .route("/tbox/api/users/{id}/password/reset", post(admin_handlers::post_reset_user_password))
+        .route("/api/users/{id}/password/reset", post(admin_handlers::post_reset_user_password))
+        .route("/tbox/api/users/{id}/mfa/reset", post(admin_handlers::post_reset_user_mfa))
+        .route("/api/users/{id}/mfa/reset", post(admin_handlers::post_reset_user_mfa))
+        .route("/tbox/api/org/teams", get(admin_handlers::get_org_teams).post(admin_handlers::post_create_team))
+        .route("/api/org/teams", get(admin_handlers::get_org_teams).post(admin_handlers::post_create_team))
+        .route("/tbox/api/org/teams/{id}", patch(admin_handlers::patch_team))
+        .route("/api/org/teams/{id}", patch(admin_handlers::patch_team))
+        .route("/tbox/api/org/teams/{id}/members", get(admin_handlers::get_team_members))
+        .route("/api/org/teams/{id}/members", get(admin_handlers::get_team_members))
+        .route("/tbox/api/org/permissions", get(admin_handlers::get_org_permissions))
+        .route("/api/org/permissions", get(admin_handlers::get_org_permissions))
+        .route(
+            "/tbox/api/admin/permissions",
+            get(admin_handlers::get_admin_permissions).patch(admin_handlers::patch_admin_permissions),
+        )
+        .route(
+            "/api/admin/permissions",
+            get(admin_handlers::get_admin_permissions).patch(admin_handlers::patch_admin_permissions),
+        )
+        .route("/tbox/api/audit", get(admin_handlers::get_audit))
+        .route("/api/audit", get(admin_handlers::get_audit))
         .route("/tbox/api/health", get(health_check))
         .route("/api/health", get(health_check))
         .route("/tbox/api/time", get(time_check))
@@ -127,7 +170,7 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state)
 }
 
-fn to_page_user(u: &moa_db::models::UserRow) -> PageUser {
+pub fn to_page_user(u: &moa_db::models::UserRow) -> PageUser {
     PageUser {
         username: u.username.clone(),
         display_name: u.display_name.clone(),
@@ -138,8 +181,15 @@ fn to_page_user(u: &moa_db::models::UserRow) -> PageUser {
     }
 }
 
-async fn launcher_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+async fn launcher_page(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+) -> Response {
     if let Some(sess) = resolve_session(&state, &headers).await {
+        if let Some(blocked) = check_forced_gate(&state, &ctx, &sess, "GET /", true, false).await {
+            return blocked;
+        }
         let prefs = parse_design_prefs(&headers, sess.user.high_contrast);
         let (file_count, folder_count) = state
             .db
@@ -179,10 +229,17 @@ async fn login_page(
     no_store_html(StatusCode::OK, pages::render_login_page(&prefs, next_path))
 }
 
-async fn files_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+async fn files_page(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+) -> Response {
     let Some(sess) = resolve_session(&state, &headers).await else {
         return Redirect::to("/tbox/login?to=tbox").into_response();
     };
+    if let Some(blocked) = check_forced_gate(&state, &ctx, &sess, "GET /tbox/", true, false).await {
+        return blocked;
+    }
     let prefs = parse_design_prefs(&headers, sess.user.high_contrast);
     let can_upload = state
         .db
@@ -200,17 +257,32 @@ async fn settings_page(State(state): State<AppState>, headers: HeaderMap) -> Res
     let Some(sess) = resolve_session(&state, &headers).await else {
         return Redirect::to("/tbox/login?to=/tbox/settings").into_response();
     };
+    let forced_step = next_forced_step(
+        &sess.user.role,
+        sess.user.must_change_password,
+        sess.user.mfa_enabled,
+        sess.user.mfa_recovery_required,
+    );
     let prefs = parse_design_prefs(&headers, sess.user.high_contrast);
     no_store_html(
         StatusCode::OK,
-        pages::render_settings_page(&prefs, &to_page_user(&sess.user)),
+        pages::render_settings_page(&prefs, &to_page_user(&sess.user), forced_step),
     )
 }
 
-async fn activity_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+async fn activity_page(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+) -> Response {
     let Some(sess) = resolve_session(&state, &headers).await else {
         return Redirect::to("/tbox/login?to=/tbox/activity").into_response();
     };
+    if let Some(blocked) =
+        check_forced_gate(&state, &ctx, &sess, "GET /tbox/activity", true, false).await
+    {
+        return blocked;
+    }
     let prefs = parse_design_prefs(&headers, sess.user.high_contrast);
     no_store_html(
         StatusCode::OK,
@@ -288,7 +360,7 @@ async fn not_found_fallback(headers: HeaderMap, uri: Uri) -> Response {
     no_store_html(StatusCode::NOT_FOUND, pages::render_not_found_page(&prefs))
 }
 
-fn no_store_html(status: StatusCode, body: String) -> Response {
+pub fn no_store_html(status: StatusCode, body: String) -> Response {
     let mut res = (status, Html(body)).into_response();
     res.headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));

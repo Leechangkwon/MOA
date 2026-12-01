@@ -380,6 +380,45 @@ dialog.moa-dialog::backdrop {
   font-size: 0.9rem;
 }
 
+.moa-admin-subnav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+}
+
+.moa-admin-subnav a[aria-current="page"] {
+  border-color: var(--primary, #28624e);
+  font-weight: 600;
+}
+
+dialog.modal {
+  margin: auto;
+}
+
+.moa-perm-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.moa-perm-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 32px;
+  cursor: pointer;
+}
+
+.moa-perm-check:has(input:disabled) {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.moa-team-card-active {
+  border-color: var(--primary, #28624e);
+  background: var(--surface-2, #f3f5ef);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
