@@ -1,5 +1,5 @@
 [Unit]
-Description=MOA Rust Web Server (qaredi.com)
+Description=MOA Rust Web Server (moa.qaredi.com)
 After=network-online.target postgresql.service
 Wants=network-online.target
 

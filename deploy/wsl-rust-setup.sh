@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# deploy/wsl-rust-setup.sh — WSL2 Ubuntu에서 Rust 기반 MOA(qaredi.com) 구축 점검·안내 스크립트
+# deploy/wsl-rust-setup.sh — WSL2 Ubuntu에서 Rust 기반 MOA(moa.qaredi.com) 구축 점검·안내 스크립트
 # 기본 실행(--check)은 읽기 전용 점검만 수행하며 DB나 시스템을 변경하지 않습니다.
 set -euo pipefail
 
@@ -15,7 +15,7 @@ EOF
 
 print_guide() {
   cat <<'EOF'
-=== MOA Rust (qaredi.com) WSL2 구축 가이드 ===
+=== MOA Rust (moa.qaredi.com) WSL2 구축 가이드 ===
 
 1) F: 드라이브 권장 배치 (Windows 관리자 PowerShell):
    - Git 저장소: F:\MOA  (OneDrive 동기화 폴더 바깥)
@@ -41,10 +41,10 @@ print_guide() {
    # (cd /mnt/f/MOA-Backups && sha256sum -c *.sha256)
    # 복원은 리허설 DB(tbox_re_restore)에 먼저 시험한 뒤 운영 DB(tbox_re)에 적용하세요.
 
-6) Cloudflare Tunnel (qaredi.com -> http://127.0.0.1:8080):
+6) Cloudflare Tunnel (moa.qaredi.com -> http://127.0.0.1:8080):
    cloudflared tunnel login
    cloudflared tunnel create moa-qaredi
-   cloudflared tunnel route dns moa-qaredi qaredi.com
+   cloudflared tunnel route dns moa-qaredi moa.qaredi.com
    cloudflared tunnel run --url http://127.0.0.1:8080 moa-qaredi
 EOF
 }

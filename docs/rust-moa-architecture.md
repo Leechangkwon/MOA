@@ -1,8 +1,8 @@
-# Rust 기반 MOA (`moa-rs`) 아키텍처 및 `qaredi.com` 재구축 가이드
+# Rust 기반 MOA (`moa-rs`) 아키텍처 및 `moa.qaredi.com` 재구축 가이드
 
 - 기준 저장소: `Leechangkwon/MOA` (`main` `64cc21c3c1d1`, 기존 PHP 운영 스냅샷 `v2.80.0`)
 - 작업 브랜치: `cloud/rust-moa`
-- 대상 도메인: `https://qaredi.com` (Cloudflare Tunnel 경유)
+- 대상 도메인: `https://moa.qaredi.com` (Cloudflare Tunnel 경유)
 - 목표: 기존 `tbox_re` DB(109개 업무 테이블)·원본 파일 스토리지·보안 계약을 100% 보존하면서, PHP + nginx + Node 중계기 3중 스택을 **단일 Rust 서버(`moa-server`, Axum + Tokio + SQLx)** 로 재구축하고, Google 오픈소스 Modern Web Guidance(`docs/reports/2026-11-19/guidance-252-implementation.csv`)의 적용 대상 규칙을 설계 단계부터 기본 내장한다.
 
 ---
@@ -11,12 +11,12 @@
 
 | 단계 | 목표 | 핵심 구현 범위 | 완료 기준 |
 |---|---|---|---|
-| **M0 (현재)** | 기반 · 공통 셸 · `qaredi.com` 연결 골격 | Cargo Workspace(`moa-core`, `moa-db`, `moa-web`, `moa-server`), 엄격 `.env` 로더, 지연 DB 풀, `/`, `/tbox/login`, `/tbox/api/health`, `/tbox/api/time`, Modern Web Guidance CSS/JS, WSL2·Cloudflare 설정 | `cargo test` 통과, `/tbox/api/health` 200/503 계약 확인, `https://qaredi.com` 첫 화면 응답 |
-| **M1** | 인증 · 권한 · 감사 로그 | `users`/`sessions`/`permissions`/`audit_logs` 호환, Argon2id 로그인, `__Host-tbox_session` 쿠키, HMAC-SHA256 CSRF, TOTP(2단계), Passkey(`qaredi.com`), 재인증(sudo 15분) | 기존 백업 계정 로그인·권한 거부 403·감사 로그 이중 기록 통과 |
+| **M0 (현재)** | 기반 · 공통 셸 · `moa.qaredi.com` 연결 골격 | Cargo Workspace(`moa-core`, `moa-db`, `moa-web`, `moa-server`), 엄격 `.env` 로더, 지연 DB 풀, `/`, `/tbox/login`, `/tbox/api/health`, `/tbox/api/time`, Modern Web Guidance CSS/JS, WSL2·Cloudflare 설정 | `cargo test` 통과, `/tbox/api/health` 200/503 계약 확인, `https://moa.qaredi.com` 첫 화면 응답 |
+| **M1** | 인증 · 권한 · 감사 로그 | `users`/`sessions`/`permissions`/`audit_logs` 호환, Argon2id 로그인, `__Host-tbox_session` 쿠키, HMAC-SHA256 CSRF, TOTP(2단계), Passkey(`moa.qaredi.com`), 재인증(sudo 15분) | 기존 백업 계정 로그인·권한 거부 403·감사 로그 이중 기록 통과 |
 | **M2** | 자료실 (`t-box`) | 권한 폴더 트리(`folders`), 스트리밍 100MB 업로드(MIME·SHA-256·민감정보 패턴), 미리보기·다운로드·공유 링크(`/s/{token}`)·휴지통 | 기존 `storage/` 파일 무결성 대조(`consistency_check`) 및 업로드/다운로드 회귀 통과 |
 | **M3** | 업무 · 블록 문서 · 이야기 | `product_spaces`, 프로젝트/할 일, 블록 문서 SSR + 편집 시 ProseMirror 지연 로딩, 사진 이야기(`memories`), 검색 | 초기 읽기 시 편집기 JS 0바이트, 한글 IME·CLS ≤ 0.1 검증 |
 | **M4** | 회의 그림판 (Rust 내장 WS) | Axum WebSocket 중계기 내장(`/community/whiteboard-relay`), Excalidraw 연동, 사건 사슬·LWW 저장 | 부하 시험에서 기존 Node 중계기 미달 항목(미리보기 p95 ≤ 300ms) 달성 검증 |
-| **M5** | 확장 기능 | 메신저, AI 비서 워커, 원격 OAuth MCP(`/mcp`), 웹 푸시(VAPID `https://qaredi.com`), 관리자·위키 | 전체 통합 회귀 및 보안 자체점검 완료 |
+| **M5** | 확장 기능 | 메신저, AI 비서 워커, 원격 OAuth MCP(`/mcp`), 웹 푸시(VAPID `https://moa.qaredi.com`), 관리자·위키 | 전체 통합 회귀 및 보안 자체점검 완료 |
 
 ---
 
@@ -55,10 +55,10 @@ git clone https://github.com/Leechangkwon/MOA.git F:\MOA
 
 ---
 
-## 3. Cloudflare Tunnel (`https://qaredi.com`) 연결 구조
+## 3. Cloudflare Tunnel (`https://moa.qaredi.com`) 연결 구조
 
 ```text
-브라우저 (https://qaredi.com)
+브라우저 (https://moa.qaredi.com)
    │  HTTPS (Cloudflare Edge 자동 TLS · HSTS · __Host- 쿠키 조건 충족)
    ▼
 Cloudflare Tunnel (WSL2 내부 cloudflared)
