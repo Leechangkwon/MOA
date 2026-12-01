@@ -59,7 +59,7 @@ fn render_signed_nav(user: &PageUser, active: &str) -> String {
 pub fn render_public_landing(prefs: &DesignPrefs) -> String {
     let logo_wm = render_wordmark(true, true);
     let hero_wm = render_wordmark(false, false);
-    let footer = render_moa_footer();
+    let footer = render_moa_footer(false);
     let body = format!(
         r##"<a class="skip" href="#moa-main">본문으로 건너뛰기</a>
 <header class="moa-nav">
@@ -167,7 +167,7 @@ pub fn render_authenticated_home(
     folder_count: i64,
 ) -> String {
     let nav = render_signed_nav(user, "home");
-    let footer = render_moa_footer();
+    let footer = render_moa_footer(true);
     let name = escape_html(&user.person_label());
     let role_kr = escape_html(user.role_korean());
     let mfa_badge = if user.mfa_enabled {
@@ -332,7 +332,7 @@ pub fn render_login_page(prefs: &DesignPrefs, next_path: Option<&str>) -> String
 /// Account settings page (`GET /tbox/settings`).
 pub fn render_settings_page(prefs: &DesignPrefs, user: &PageUser) -> String {
     let nav = render_signed_nav(user, "settings");
-    let footer = render_moa_footer();
+    let footer = render_moa_footer(true);
     let username = escape_html(&user.username);
     let label = escape_html(&user.person_label());
     let role_kr = escape_html(user.role_korean());
@@ -427,7 +427,7 @@ pub fn render_settings_page(prefs: &DesignPrefs, user: &PageUser) -> String {
 /// My activity page (`GET /tbox/activity`).
 pub fn render_activity_page(prefs: &DesignPrefs, user: &PageUser) -> String {
     let nav = render_signed_nav(user, "activity");
-    let footer = render_moa_footer();
+    let footer = render_moa_footer(true);
     let label = escape_html(&user.person_label());
 
     let body = format!(
@@ -470,7 +470,7 @@ pub fn render_activity_page(prefs: &DesignPrefs, user: &PageUser) -> String {
 /// Full authenticated MOA files workspace (`GET /tbox/` or `/tbox`).
 pub fn render_files_page(prefs: &DesignPrefs, user: &PageUser, can_upload: bool) -> String {
     let nav = render_signed_nav(user, "files");
-    let footer = render_moa_footer();
+    let footer = render_moa_footer(true);
     let role_kr = escape_html(user.role_korean());
     let can_upload_attr = if can_upload { "yes" } else { "no" };
     let upload_btn = if can_upload {
@@ -729,7 +729,7 @@ pub fn render_files_page(prefs: &DesignPrefs, user: &PageUser, can_upload: bool)
 
 pub fn render_not_found_page(prefs: &DesignPrefs) -> String {
     let wm = render_wordmark(true, true);
-    let footer = render_moa_footer();
+    let footer = render_moa_footer(false);
     let body = format!(
         r##"<header class="moa-nav"><a class="moa-logo" href="/">{wm}</a></header>
 <main class="moa-container moa-rust-main" id="moa-main" tabindex="-1">
@@ -781,7 +781,7 @@ mod tests {
         let html = render_settings_page(&DesignPrefs::default(), &user);
         assert!(html.contains(r#"id="mfa-qr-img""#));
         assert!(html.contains(r#"autocomplete="one-time-code""#));
-        assert!(html.contains("moa-modern.js?v=m2-1"));
+        assert!(html.contains("moa-modern.js?v=m2-2"));
         assert!(!html.contains("<script>"));
         assert!(!html.contains("style=\""));
     }
@@ -801,8 +801,26 @@ mod tests {
         assert!(html.contains(r#"id="upload-dialog""#));
         assert!(html.contains(r#"id="preview-dialog""#));
         assert!(html.contains(r#"id="share-dialog""#));
-        assert!(html.contains("moa-modern.js?v=m2-1"));
+        assert!(html.contains("moa-modern.js?v=m2-2"));
         assert!(!html.contains("<script>"));
         assert!(!html.contains("style=\""));
+    }
+
+    #[test]
+    fn footer_links_reflect_signed_in_state() {
+        let public_html = render_public_landing(&DesignPrefs::default());
+        assert!(public_html.contains(r##"href="/tbox/login">로그인"##));
+
+        let user = PageUser {
+            username: "admin01".to_string(),
+            display_name: Some("관리자".to_string()),
+            role: "Admin".to_string(),
+            mfa_enabled: true,
+            high_contrast: false,
+            can_admin: true,
+        };
+        let signed_html = render_authenticated_home(&DesignPrefs::default(), &user, 1, 0);
+        assert!(!signed_html.contains(r##"href="/tbox/login""##));
+        assert!(signed_html.contains(r##"href="/tbox/settings">내 계정"##));
     }
 }

@@ -55,6 +55,7 @@ pub fn build_router(state: AppState) -> Router {
     let public_assets_service = ServeDir::new(&state.config.public_assets_dir);
 
     Router::new()
+        .route("/favicon.ico", get(favicon_redirect))
         .route("/", get(launcher_page))
         .route("/tbox", get(files_page))
         .route("/tbox/", get(files_page))
@@ -266,6 +267,10 @@ async fn whiteboard_reserved() -> (StatusCode, Json<ErrorBody<'static>>) {
             error: "회의 그림판 중계기는 M4 단계에서 활성화됩니다",
         }),
     )
+}
+
+async fn favicon_redirect() -> Response {
+    Redirect::permanent("/tbox/assets/moa-favicon.svg").into_response()
 }
 
 async fn not_found_fallback(headers: HeaderMap, uri: Uri) -> Response {

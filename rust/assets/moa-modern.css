@@ -16,6 +16,106 @@
   inset-block-start: 0.75rem;
 }
 
+/* MOA Rust UI/UX baseline alignment rules (docs/UI-UX-GUIDELINES.md) */
+.moa-site {
+  word-break: keep-all;
+}
+
+.moa-nav nav a,
+.moa-nav nav button,
+.moa-nav .moa-account {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.moa-nav .moa-account {
+  padding: 0 15px;
+}
+
+.moa-nav nav .btn {
+  min-height: 40px;
+  padding: 0 14px;
+}
+
+.moa-workspace-banner h1 {
+  font-size: clamp(22px, 2.2vw, 27px);
+  letter-spacing: -0.02em;
+  line-height: 1.35;
+  margin: 6px 0 8px;
+  font-weight: 600;
+  color: #ffffff;
+}
+
+.moa-workspace-banner > a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+}
+
+.moa-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+}
+
+.moa-footer .legal-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+}
+
+.moa-footer .legal-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.toolbar > input[type="search"],
+.toolbar > input[type="text"] {
+  flex: 1 1 14rem;
+  width: auto;
+  min-width: 0;
+  height: 40px;
+  padding: 0 0.85rem;
+}
+
+.toolbar > select {
+  width: auto;
+  min-width: 7.5rem;
+  height: 40px;
+  padding: 0 0.75rem;
+}
+
+.toolbar > .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+}
+
+.files th,
+.files td,
+.moa-rust-table th,
+.moa-rust-table td {
+  vertical-align: middle;
+}
+
 .field:has(:user-invalid) input,
 .field:has([aria-invalid="true"]) input {
   border-color: #b91c1c;

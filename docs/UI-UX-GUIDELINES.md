@@ -1,0 +1,64 @@
+# MOA Rust (`moa-rs`) 기초 UI/UX 공통 지침
+
+이 문서는 [DESIGN.md](../DESIGN.md)의 시각 규칙(토큰·타이포그래피·고대비·모아 브랜드)과 [Google Modern Web Guidance](reports/2026-11-19/guidance-252-implementation.csv)(접근성·반응형·폼·엄격 CSP)을 결합해, M1~M4 전 화면이 공통으로 지켜야 하는 **기초 UI/UX 규약**을 고정한다.
+
+---
+
+## 1. 정렬 · 기준선 규칙 (Alignment & Centerline)
+
+1. **터치 타깃(`min-height: 44px`)의 수직 중앙 정렬 강제**
+   - `app.css` 등 공용 스타일에 의해 높이가 `44px` 이상으로 잡히는 `<a>`, `<button>`, `<summary>`는 반드시 `display: inline-flex; align-items: center;`를 갖는다.
+   - 일반 블록/인라인 요소에 `min-height: 44px`만 적용되어 글자가 상단에 붙는 현상을 금지한다.
+2. **한 줄 헤더 · 툴바 · 액션 바의 중심선 통일**
+   - 상단 내비게이션(`.moa-nav nav`) 안의 링크, 계정 칩(`.moa-account`), 버튼(`.btn`)은 공통 세로 기준선을 공유하고 `white-space: nowrap`으로 의도치 않은 줄바꿈을 막는다.
+   - `.toolbar` 안의 검색창·`<select>`·버튼은 높이(`40px`, 모바일 터치 타깃은 `44px`)와 `align-items: center`를 맞춘다. `moa.css`의 전역 `select { width: 100%; }`가 `.toolbar`를 깨지 않도록 `.toolbar > select { width: auto; }`를 유지한다.
+3. **표 셀 · 배너 정렬**
+   - `.files`, `.moa-rust-table`의 `th`, `td`는 `vertical-align: middle`을 기본으로 사용한다.
+   - `.moa-workspace-banner`의 `<h1>`은 배너 위계(`clamp(22px, 2.2vw, 27px)`, `font-weight: 600`, `line-height: 1.35`)와 흰색 전경 대비를 유지하고, 우측 CTA 링크는 `inline-flex; align-items: center; min-height: 44px`로 맞춘다.
+
+---
+
+## 2. 토큰 · 타이포그래피 · 테마 일관성
+
+1. **시맨틱 토큰 우선**
+   - 색·테두리·배경은 `:root[data-design="moa"]` 토큰(`--bg`, `--surface`, `--surface-2`, `--fg`, `--muted`, `--line`, `--primary`, `--primary-fg`, `--ring`, `--r-card`, `--r-ctl`)만 사용한다.
+   - 예외: 모바일 카메라 인식을 위해 QR 코드 컨테이너(`.moa-qr-wrap`)만 다크/고대비에서도 고정 흰 배경(`#ffffff`)과 어두운 모듈(`#111111`)을 유지한다.
+2. **글자 위계 · 한글 줄바꿈**
+   - `DESIGN.md`의 5단 크기(`12 · 13 · 14 · 16 · 24px`, 배너/히어로 예외 명시)와 굵기(`400 · 500 · 600`) 사다리를 따른다.
+   - 본문 및 UI 레이블에는 `word-break: keep-all`을 적용해 한글 어절이 중간에서 잘리지 않게 한다.
+3. **밝은 화면 / 어두운 화면 / 고대비 독립성**
+   - 헤더 테마 전환 버튼(`[data-moa-theme-toggle]`)은 `qaredi_theme=light|dark` 쿠키(`Path=/; SameSite=Lax`, HTTPS 시 `Secure`)를 기록해 새로고침 시 깜빡임 없이 서버 렌더링부터 테마가 유지되도록 한다.
+   - `:root[data-contrast="high"]` 전환 시에도 장식보다 경계선·명도 대비·초점 링(`outline`)이 우선한다.
+
+---
+
+## 3. 인증 상태별 공통 셸(헤더 · 푸터) 일관성
+
+1. **푸터(`render_moa_footer(signed_in)`) 상태 일치**
+   - **비로그인 상태**: `서비스 상태 · 로그인` 링크를 제공한다.
+   - **로그인 상태**: 이미 인증된 사용자에게 `로그인` 링크를 노출하지 않고 `모아 홈 · 자료실 · 내 계정 · 서비스 상태`만 표시한다.
+2. **현재 위치 표시**
+   - 상단 내비게이션과 폴더/뷰 탭에서 현재 활성 항목에는 `aria-current="page"` 또는 `aria-pressed="true"`를 부여한다.
+
+---
+
+## 4. 모던 웹 가이던스(Modern Web Guidance) 기본 규칙
+
+1. **엄격한 CSP 및 DOM 안전성**
+   - 모든 HTML 문서는 `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:`를 기본으로 한다(파일 미리보기 `/preview/raw`만 `SAMEORIGIN` + 스크립트 비허용 샌드박스).
+   - 인라인 `<script>`, `style="..."`, `on*` 핸들러, `innerHTML` 사용을 금지하고 동적 DOM은 `document.createElement` + `textContent`로만 구성한다.
+2. **폼 · 모달 · 피드백**
+   - 모든 `<form>`은 한글 조합 중 Enter 오제출을 막는 IME 가드(`isComposing || keyCode === 229`)를 붙인다.
+   - 모달은 네이티브 `<dialog>`(`Esc` 및 배경 클릭 닫기)로 구현한다.
+   - 요청 진행 중에는 제출 버튼을 비활성화(`aria-busy="true"`)하고, 오류(`.msg`)와 성공(`.ok-note` 또는 `[data-kind="ok"]`) 영역을 명확히 구분한다.
+   - `/favicon.ico` 요청은 영구 리다이렉트로 `/tbox/assets/moa-favicon.svg`에 연결해 불필요한 404 콘솔 오류를 없앤다.
+
+---
+
+## 5. 배포 전 UI 점검 체크리스트
+
+- [ ] `1440px`(데스크톱), `900px`(태블릿), `390px`(모바일)에서 헤더·툴바·카드·표가 한쪽으로 치우치거나 잘리지 않는가
+- [ ] 라이트 / 다크 / 고대비 모드에서 텍스트 대비와 QR 스캔 카드 가독성이 유지되는가
+- [ ] 로그인 전/후 푸터 링크와 상단 내비 `aria-current`가 상태와 일치하는가
+- [ ] 앱 자체 정적 자산(`/favicon.ico` 포함)에 404/콘솔 오류가 0건인가
+- [ ] `cargo test`의 `moa-web` HTML 검사(인라인 스크립트/스타일 0건, 필수 마크업 확인)가 모두 통과하는가
