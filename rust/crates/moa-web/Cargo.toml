@@ -1,0 +1,7 @@
+[package]
+name = "moa-web"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+moa-core = { path = "../moa-core" }

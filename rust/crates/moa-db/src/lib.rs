@@ -1,0 +1,59 @@
+pub mod models;
+
+use std::time::Duration;
+
+use moa_core::AppConfig;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::PgPool;
+
+#[derive(Clone, Debug)]
+pub struct Database {
+    pool: PgPool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HealthState {
+    Ok,
+    ConnectFailed,
+    QueryFailed,
+}
+
+impl Database {
+    /// Creates a lazy PostgreSQL pool (matches `src/bootstrap.php` lazy connection semantics).
+    /// Public routes and health endpoints remain responsive even if PostgreSQL is temporarily down.
+    pub fn connect_lazy(cfg: &AppConfig) -> Result<Self, sqlx::Error> {
+        let opts = PgConnectOptions::new()
+            .host(&cfg.db_host)
+            .port(cfg.db_port)
+            .database(&cfg.db_name)
+            .username(&cfg.db_user)
+            .password(&cfg.db_pass);
+
+        let pool = PgPoolOptions::new()
+            .max_connections(8)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect_lazy_with(opts);
+
+        Ok(Self { pool })
+    }
+
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    /// Mirrors `src/handlers/health.php` by distinguishing connection failure from query failure.
+    pub async fn check_health(&self) -> HealthState {
+        let mut conn = match self.pool.acquire().await {
+            Ok(c) => c,
+            Err(_) => return HealthState::ConnectFailed,
+        };
+
+        match sqlx::query_scalar::<_, i32>("SELECT 1")
+            .fetch_one(&mut *conn)
+            .await
+        {
+            Ok(_) => HealthState::Ok,
+            Err(_) => HealthState::QueryFailed,
+        }
+    }
+}

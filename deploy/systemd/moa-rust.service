@@ -1,0 +1,25 @@
+[Unit]
+Description=MOA Rust Web Server (qaredi.com)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tbox-php
+Group=tbox-php
+WorkingDirectory=/srv/moa/rust
+Environment=MOA_ENV_FILE=/srv/moa/rust/.env
+Environment=RUST_LOG=info
+ExecStart=/usr/local/bin/moa-server
+Restart=on-failure
+RestartSec=3
+
+# Process hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/tbox-v2 /var/log/tbox-v2
+
+[Install]
+WantedBy=multi-user.target

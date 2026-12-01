@@ -1,0 +1,244 @@
+use std::collections::HashMap;
+use std::fmt;
+use std::fs;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+
+use thiserror::Error;
+
+/// Strict configuration loader mirroring `src/Env.php`:
+/// - Only `KEY=VALUE` (`A-Z0-9_`), `#` comments, and blank lines are accepted.
+/// - No variable interpolation or shell command execution.
+/// - Missing required keys fail closed at startup rather than falling back to defaults.
+#[derive(Clone)]
+pub struct AppConfig {
+    pub bind_addr: String,
+    pub app_url: String,
+    pub db_host: String,
+    pub db_port: u16,
+    pub db_name: String,
+    pub db_user: String,
+    pub db_pass: String,
+    pub app_secret: String,
+    pub storage_dir: PathBuf,
+    pub audit_log_file: PathBuf,
+    pub assets_dir: PathBuf,
+    pub trusted_proxy_ips: Vec<IpAddr>,
+}
+
+impl fmt::Debug for AppConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AppConfig")
+            .field("bind_addr", &self.bind_addr)
+            .field("app_url", &self.app_url)
+            .field("db_host", &self.db_host)
+            .field("db_port", &self.db_port)
+            .field("db_name", &self.db_name)
+            .field("db_user", &self.db_user)
+            .field("db_pass", &"[REDACTED]")
+            .field("app_secret", &"[REDACTED]")
+            .field("storage_dir", &self.storage_dir)
+            .field("audit_log_file", &self.audit_log_file)
+            .field("assets_dir", &self.assets_dir)
+            .field("trusted_proxy_ips", &self.trusted_proxy_ips)
+            .finish()
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("설정 파일(.env)을 읽을 수 없습니다: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("필수 설정 값이 없습니다: {0}")]
+    MissingKey(&'static str),
+    #[error("설정 값이 올바르지 않습니다: {0}")]
+    InvalidValue(String),
+}
+
+impl AppConfig {
+    pub fn load_from_file(path: impl AsRef<Path>) -> Result<Self, ConfigError> {
+        let raw = fs::read_to_string(path)?;
+        Self::parse_str(&raw)
+    }
+
+    pub fn parse_str(raw: &str) -> Result<Self, ConfigError> {
+        let vars = parse_env_lines(raw);
+
+        let bind_addr = get_optional(&vars, "BIND_ADDR").unwrap_or_else(|| "127.0.0.1:8080".to_string());
+        let app_url = require_non_empty(&vars, "APP_URL")?;
+        validate_app_url(&app_url)?;
+
+        let db_host = require_non_empty(&vars, "DB_HOST")?;
+        let db_port_raw = require_non_empty(&vars, "DB_PORT")?;
+        let db_port: u16 = db_port_raw
+            .parse()
+            .map_err(|_| ConfigError::InvalidValue("DB_PORT는 1~65535 정수여야 합니다".to_string()))?;
+        if db_port == 0 {
+            return Err(ConfigError::InvalidValue("DB_PORT는 1~65535 정수여야 합니다".to_string()));
+        }
+        let db_name = require_non_empty(&vars, "DB_NAME")?;
+        let db_user = require_non_empty(&vars, "DB_USER")?;
+        let db_pass = require_non_empty(&vars, "DB_PASS")?;
+
+        let app_secret = require_non_empty(&vars, "APP_SECRET")?;
+        if app_secret.len() < 32 {
+            return Err(ConfigError::InvalidValue(
+                "APP_SECRET은 최소 32바이트 이상이어야 합니다".to_string(),
+            ));
+        }
+
+        let storage_dir = PathBuf::from(require_non_empty(&vars, "STORAGE_DIR")?);
+        let audit_log_file = PathBuf::from(require_non_empty(&vars, "AUDIT_LOG_FILE")?);
+        let assets_dir = PathBuf::from(
+            get_optional(&vars, "ASSETS_DIR").unwrap_or_else(|| "assets".to_string()),
+        );
+
+        let trusted_raw =
+            get_optional(&vars, "TRUSTED_PROXY_IPS").unwrap_or_else(|| "127.0.0.1,::1".to_string());
+        let trusted_proxy_ips = parse_ip_list(&trusted_raw)?;
+
+        Ok(Self {
+            bind_addr,
+            app_url: app_url.trim_end_matches('/').to_string(),
+            db_host,
+            db_port,
+            db_name,
+            db_user,
+            db_pass,
+            app_secret,
+            storage_dir,
+            audit_log_file,
+            assets_dir,
+            trusted_proxy_ips,
+        })
+    }
+}
+
+fn parse_env_lines(raw: &str) -> HashMap<String, String> {
+    let mut vars = HashMap::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        if !is_valid_env_key(key) {
+            continue;
+        }
+        let mut val = v.trim();
+        if val.len() >= 2 {
+            let bytes = val.as_bytes();
+            let first = bytes[0];
+            let last = bytes[bytes.len() - 1];
+            if (first == b'"' && last == b'"') || (first == b'\'' && last == b'\'') {
+                val = &val[1..val.len() - 1];
+            }
+        }
+        vars.insert(key.to_string(), val.to_string());
+    }
+    vars
+}
+
+fn is_valid_env_key(key: &str) -> bool {
+    let mut bytes = key.bytes();
+    match bytes.next() {
+        Some(b) if b.is_ascii_uppercase() => {}
+        _ => return false,
+    }
+    bytes.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn require_non_empty(vars: &HashMap<String, String>, key: &'static str) -> Result<String, ConfigError> {
+    match vars.get(key) {
+        Some(val) if !val.is_empty() => Ok(val.clone()),
+        Some(_) => Err(ConfigError::InvalidValue(format!("{key} 값이 비어 있습니다"))),
+        None => Err(ConfigError::MissingKey(key)),
+    }
+}
+
+fn get_optional(vars: &HashMap<String, String>, key: &str) -> Option<String> {
+    vars.get(key).filter(|v| !v.is_empty()).cloned()
+}
+
+fn validate_app_url(url: &str) -> Result<(), ConfigError> {
+    let is_https = url.starts_with("https://");
+    let is_local_http =
+        url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost");
+    if !is_https && !is_local_http {
+        return Err(ConfigError::InvalidValue(
+            "APP_URL은 https:// 또는 로컬 개발용 http://127.0.0.1|localhost 여야 합니다".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn parse_ip_list(raw: &str) -> Result<Vec<IpAddr>, ConfigError> {
+    let mut ips = Vec::new();
+    for part in raw.split(',') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let ip: IpAddr = trimmed.parse().map_err(|_| {
+            ConfigError::InvalidValue(format!("TRUSTED_PROXY_IPS에 유효하지 않은 IP가 있습니다: {trimmed}"))
+        })?;
+        ips.push(ip);
+    }
+    Ok(ips)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_env() -> &'static str {
+        r#"
+# sample comment
+BIND_ADDR=127.0.0.1:8080
+APP_URL="https://qaredi.com/"
+DB_HOST=127.0.0.1
+DB_PORT=5432
+DB_NAME=tbox_re
+DB_USER=tbox_app
+DB_PASS='super-secret-db-pass'
+APP_SECRET=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+STORAGE_DIR=/var/lib/tbox-v2/storage
+AUDIT_LOG_FILE=/var/log/tbox-v2/audit.log
+ASSETS_DIR=/srv/moa/rust/assets
+TRUSTED_PROXY_IPS=127.0.0.1,::1
+"#
+    }
+
+    #[test]
+    fn parses_valid_env_and_redacts_secrets() {
+        let cfg = AppConfig::parse_str(sample_env()).expect("valid env must parse");
+        assert_eq!(cfg.app_url, "https://qaredi.com");
+        assert_eq!(cfg.db_port, 5432);
+        assert_eq!(cfg.trusted_proxy_ips.len(), 2);
+
+        let dbg = format!("{cfg:?}");
+        assert!(!dbg.contains("super-secret-db-pass"));
+        assert!(!dbg.contains("0123456789abcdef"));
+        assert!(dbg.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn fails_closed_on_missing_required_key() {
+        let env = "APP_URL=https://qaredi.com\nDB_HOST=127.0.0.1\n";
+        let err = AppConfig::parse_str(env).expect_err("missing keys must fail");
+        assert!(matches!(err, ConfigError::MissingKey(_)));
+    }
+
+    #[test]
+    fn rejects_short_app_secret() {
+        let env = sample_env().replace(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "short",
+        );
+        let err = AppConfig::parse_str(&env).expect_err("short secret must fail");
+        assert!(matches!(err, ConfigError::InvalidValue(_)));
+    }
+}
