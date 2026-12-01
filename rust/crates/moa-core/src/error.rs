@@ -13,6 +13,8 @@ pub enum AppError {
     BadRequest(String),
     #[error("{0}")]
     Locked(String),
+    #[error("{0}")]
+    PayloadTooLarge(String),
     #[error("서비스를 일시적으로 사용할 수 없습니다")]
     ServiceUnavailable,
     #[error("서버 오류")]
@@ -27,6 +29,7 @@ impl AppError {
             Self::Forbidden => 403,
             Self::BadRequest(_) => 400,
             Self::Locked(_) => 423,
+            Self::PayloadTooLarge(_) => 413,
             Self::ServiceUnavailable => 503,
             Self::Internal(_) => 500,
         }
@@ -37,7 +40,7 @@ impl AppError {
             Self::NotFound => "찾을 수 없습니다",
             Self::Unauthorized => "로그인이 필요합니다",
             Self::Forbidden => "권한이 없습니다",
-            Self::BadRequest(msg) | Self::Locked(msg) => msg.as_str(),
+            Self::BadRequest(msg) | Self::Locked(msg) | Self::PayloadTooLarge(msg) => msg.as_str(),
             Self::ServiceUnavailable => "서비스를 일시적으로 사용할 수 없습니다",
             Self::Internal(_) => "서버 오류",
         }

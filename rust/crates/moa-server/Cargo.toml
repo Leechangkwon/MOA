@@ -5,13 +5,17 @@ edition.workspace = true
 
 [dependencies]
 axum.workspace = true
+base64.workspace = true
 chrono.workspace = true
+hex.workspace = true
 moa-core = { path = "../moa-core" }
 moa-db = { path = "../moa-db" }
 moa-web = { path = "../moa-web" }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 tower.workspace = true
 tower-http = { workspace = true }
 tracing.workspace = true

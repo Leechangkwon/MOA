@@ -99,3 +99,81 @@ pub struct AuditLogEntry {
     pub detail: Option<serde_json::Value>,
     pub summary: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+pub struct TeamRow {
+    pub id: i64,
+    pub name: String,
+    pub is_active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+pub struct FolderRow {
+    pub id: i64,
+    pub parent_id: Option<i64>,
+    pub name: String,
+    pub depth: i32,
+    pub access_level: String,
+    pub team_id: Option<i64>,
+    pub team_name: Option<String>,
+    pub created_by: i64,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+pub struct FileListItem {
+    pub id: i64,
+    pub public_id: Uuid,
+    pub original_name: String,
+    pub stored_name: String,
+    pub ext: String,
+    pub mime: String,
+    pub size_bytes: i64,
+    pub sha256: String,
+    pub description: String,
+    pub access_level: String,
+    pub team_id: Option<i64>,
+    pub team_name: Option<String>,
+    pub uploaded_by: i64,
+    pub uploader_username: String,
+    pub uploader_display_name: Option<String>,
+    pub scan_status: String,
+    pub exec_content: bool,
+    pub created_at: DateTime<Utc>,
+    pub deleted_at: Option<DateTime<Utc>>,
+    pub purged_at: Option<DateTime<Utc>>,
+    pub folder_id: Option<i64>,
+    pub folder_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+pub struct ShareLinkRow {
+    pub id: i64,
+    pub file_id: i64,
+    pub file_public_id: Uuid,
+    pub file_name: String,
+    pub created_by: i64,
+    pub creator_username: String,
+    pub expires_at: DateTime<Utc>,
+    pub max_downloads: i32,
+    pub download_count: i32,
+    pub revoked_at: Option<DateTime<Utc>>,
+    pub reason_text: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ShareDownloadInfo {
+    pub share_id: i64,
+    pub file_id: i64,
+    pub original_name: String,
+    pub stored_name: String,
+    pub mime: String,
+    pub sha256: String,
+    pub size_bytes: i64,
+    pub access_level: String,
+    pub issued_by: String,
+    pub issuer_id: i64,
+    pub issuer_role: String,
+}

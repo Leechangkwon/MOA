@@ -104,6 +104,149 @@
   margin-block-start: 1rem;
 }
 
+.msg[data-kind="ok"] {
+  color: var(--primary, #1f5f47);
+  background: color-mix(in srgb, var(--primary, #1f5f47) 10%, transparent);
+  padding: 0.65rem 0.9rem;
+  border-radius: 0.6rem;
+  border: 1px solid color-mix(in srgb, var(--primary, #1f5f47) 30%, transparent);
+}
+
+button[aria-busy="true"] {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.moa-file-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.moa-badge {
+  display: inline-block;
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  background: var(--surface-2, #eef2eb);
+  border: 1px solid var(--line, #dfe5dc);
+  white-space: nowrap;
+}
+
+.moa-file-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.moa-folder-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.moa-folder-btn {
+  flex: 1;
+  text-align: left;
+  justify-content: flex-start;
+}
+
+.moa-folder-btn[aria-current="true"] {
+  font-weight: 700;
+  border-color: var(--primary, #28624e);
+}
+
+.moa-crumbs-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin-block: 0.5rem 0.75rem;
+}
+
+dialog.moa-dialog {
+  width: min(92vw, 38rem);
+  max-block-size: 88vh;
+  margin: auto;
+  padding: 1.25rem 1.35rem;
+  border-radius: 0.9rem;
+  border: 1px solid var(--line, #dfe5dc);
+  background: var(--surface, #ffffff);
+  color: inherit;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.24);
+}
+
+dialog.moa-dialog--wide {
+  width: min(95vw, 56rem);
+}
+
+dialog.moa-dialog::backdrop {
+  background: rgba(15, 23, 20, 0.56);
+}
+
+.moa-dialog__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-block-end: 0.85rem;
+}
+
+.moa-dropzone {
+  border: 2px dashed var(--line, #cbd5cd);
+  border-radius: 0.8rem;
+  padding: 1.25rem;
+  text-align: center;
+  cursor: pointer;
+  background: var(--surface-2, #f6f8f4);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.moa-dropzone.is-dragover {
+  border-color: var(--primary, #28624e);
+  background: color-mix(in srgb, var(--primary, #28624e) 10%, transparent);
+}
+
+.moa-progress {
+  width: 100%;
+  block-size: 0.7rem;
+}
+
+.moa-preview-box {
+  max-block-size: 62vh;
+  overflow: auto;
+  border: 1px solid var(--line, #dfe5dc);
+  border-radius: 0.65rem;
+  padding: 0.75rem;
+  background: var(--surface-2, #f8faf7);
+}
+
+.moa-preview-img {
+  display: block;
+  max-width: 100%;
+  max-block-size: 56vh;
+  margin-inline: auto;
+}
+
+.moa-preview-pdf {
+  width: 100%;
+  min-block-size: 56vh;
+  border: 0;
+}
+
+.moa-preview-audio {
+  width: 100%;
+}
+
+.moa-preview-pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.9rem;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

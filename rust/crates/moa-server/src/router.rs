@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 
-use axum::extract::{Query, State};
+use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::{header::CACHE_CONTROL, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::middleware;
 use axum::response::{Html, IntoResponse, Json, Redirect, Response};
-use axum::routing::{get, patch, post};
+use axum::routing::{delete, get, patch, post};
 use axum::Router;
 use chrono::Utc;
 use moa_core::authz::can_admin;
@@ -17,6 +17,7 @@ use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::services::ServeDir;
 
 use crate::auth_handlers;
+use crate::files_handlers;
 use crate::middleware::{parse_design_prefs, resolve_session, security_headers};
 
 #[derive(Clone)]
@@ -82,12 +83,45 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/me/settings", patch(auth_handlers::patch_me_settings))
         .route("/tbox/api/activity", get(auth_handlers::get_activity))
         .route("/api/activity", get(auth_handlers::get_activity))
+        .route("/tbox/api/teams", get(files_handlers::get_teams))
+        .route("/api/teams", get(files_handlers::get_teams))
+        .route("/tbox/api/folders", get(files_handlers::get_folders).post(files_handlers::post_folder))
+        .route("/api/folders", get(files_handlers::get_folders).post(files_handlers::post_folder))
+        .route("/tbox/api/folders/{id}", patch(files_handlers::patch_folder).delete(files_handlers::delete_folder))
+        .route("/api/folders/{id}", patch(files_handlers::patch_folder).delete(files_handlers::delete_folder))
+        .route("/tbox/api/files", get(files_handlers::get_files).post(files_handlers::post_upload_file))
+        .route("/api/files", get(files_handlers::get_files).post(files_handlers::post_upload_file))
+        .route("/tbox/api/files/trash", get(files_handlers::get_trash))
+        .route("/api/files/trash", get(files_handlers::get_trash))
+        .route("/tbox/api/files/{id}", patch(files_handlers::patch_file).delete(files_handlers::delete_file))
+        .route("/api/files/{id}", patch(files_handlers::patch_file).delete(files_handlers::delete_file))
+        .route("/tbox/api/files/{id}/restore", post(files_handlers::post_restore_file))
+        .route("/api/files/{id}/restore", post(files_handlers::post_restore_file))
+        .route("/tbox/api/files/{id}/download", get(files_handlers::get_file_download))
+        .route("/api/files/{id}/download", get(files_handlers::get_file_download))
+        .route("/tbox/api/files/{id}/preview", get(files_handlers::get_file_preview))
+        .route("/api/files/{id}/preview", get(files_handlers::get_file_preview))
+        .route("/tbox/api/files/{id}/preview/raw", get(files_handlers::get_file_preview_raw))
+        .route("/api/files/{id}/preview/raw", get(files_handlers::get_file_preview_raw))
+        .route("/tbox/api/files/{id}/share", post(files_handlers::post_create_share))
+        .route("/api/files/{id}/share", post(files_handlers::post_create_share))
+        .route("/tbox/api/files/{id}/shares", get(files_handlers::get_file_shares))
+        .route("/api/files/{id}/shares", get(files_handlers::get_file_shares))
+        .route("/tbox/api/shares", get(files_handlers::get_shares))
+        .route("/api/shares", get(files_handlers::get_shares))
+        .route("/tbox/api/shares/{id}/revoke", post(files_handlers::post_revoke_share))
+        .route("/api/shares/{id}/revoke", post(files_handlers::post_revoke_share))
+        .route("/tbox/api/shares/{id}", delete(files_handlers::post_revoke_share))
+        .route("/api/shares/{id}", delete(files_handlers::post_revoke_share))
+        .route("/s/{token}", get(files_handlers::get_share_download))
+        .route("/tbox/s/{token}", get(files_handlers::get_share_download))
         .route("/community/whiteboard-relay", get(whiteboard_reserved))
         .nest_service("/tbox/assets/rust", rust_assets_service)
         .nest_service("/tbox/assets", public_assets_service)
         .fallback(not_found_fallback)
         .layer(middleware::from_fn_with_state(state.clone(), security_headers))
         .layer(CompressionLayer::new())
+        .layer(DefaultBodyLimit::max(101 * 1024 * 1024))
         .layer(RequestBodyLimitLayer::new(101 * 1024 * 1024))
         .with_state(state)
 }
@@ -149,14 +183,15 @@ async fn files_page(State(state): State<AppState>, headers: HeaderMap) -> Respon
         return Redirect::to("/tbox/login?to=tbox").into_response();
     };
     let prefs = parse_design_prefs(&headers, sess.user.high_contrast);
-    let (file_count, folder_count) = state
+    let can_upload = state
         .db
-        .count_visible_files_summary()
+        .list_permissions(&sess.user.role)
         .await
-        .unwrap_or((0, 0));
+        .map(|rows| rows.into_iter().any(|p| p.can_upload))
+        .unwrap_or(false);
     no_store_html(
         StatusCode::OK,
-        pages::render_files_placeholder_page(&prefs, &to_page_user(&sess.user), file_count, folder_count),
+        pages::render_files_page(&prefs, &to_page_user(&sess.user), can_upload),
     )
 }
 
