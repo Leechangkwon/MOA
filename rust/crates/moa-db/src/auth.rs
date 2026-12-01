@@ -335,4 +335,35 @@ impl Database {
             .unwrap_or(0);
         Ok((files_count, folders_count))
     }
+
+    /// Creates an initial Admin account if the username does not exist yet.
+    /// Returns `(user_id, created)` without altering an existing user's credentials.
+    pub async fn ensure_admin_user(
+        &self,
+        username: &str,
+        display_name: &str,
+        password_hash: &str,
+    ) -> Result<(i64, bool), sqlx::Error> {
+        if let Some(existing_id) =
+            sqlx::query_scalar::<_, i64>("SELECT id FROM users WHERE username = $1")
+                .bind(username)
+                .fetch_optional(&self.pool)
+                .await?
+        {
+            return Ok((existing_id, false));
+        }
+
+        let created_id: i64 = sqlx::query_scalar(
+            "INSERT INTO users (username, display_name, password_hash, role, team_id, is_active, must_change_password, mfa_setup_required) \
+             VALUES ($1, $2, $3, 'Admin', NULL, true, false, false) \
+             RETURNING id",
+        )
+        .bind(username)
+        .bind(display_name)
+        .bind(password_hash)
+        .fetch_one(&self.pool)
+        .await?;
+
+        Ok((created_id, true))
+    }
 }
