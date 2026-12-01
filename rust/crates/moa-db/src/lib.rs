@@ -1,8 +1,11 @@
 pub mod admin;
 pub mod audit;
 pub mod auth;
+pub mod consents;
 pub mod files;
 pub mod models;
+pub mod passkeys;
+pub mod push;
 pub mod tokens;
 
 use std::time::Duration;

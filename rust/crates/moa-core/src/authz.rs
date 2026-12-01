@@ -455,6 +455,74 @@ pub fn normalize_scope(raw_atoms: &[String]) -> Result<String, &'static str> {
     Ok(ordered.join("+"))
 }
 
+pub const REAUTH_POLICIES: &[&str] = &["user.manage", "org.manage", "audit.read", "role:Admin"];
+
+pub const TOKEN_SESSION_REAUTH_POLICIES: &[&str] = &[
+    "user.manage",
+    "org.manage",
+    "audit.read",
+    "role:Admin",
+    "file.delete",
+];
+
+pub const TOKEN_SESSION_REAUTH_ROUTES: &[&str] = &[
+    "DELETE /community/api/pages/{id}/hide",
+    "POST /community/api/comments/{id}/hide",
+    "DELETE /community/api/comments/{id}/hide",
+    "PUT /community/api/pages/{id}/shares/{username}",
+    "DELETE /community/api/pages/{id}/shares/{username}",
+    "POST /community/api/pages/{id}/handover",
+];
+
+pub fn requires_reauth(policy: &str, route_pattern: &str, origin: &str) -> bool {
+    if REAUTH_POLICIES.contains(&policy) {
+        return true;
+    }
+    if origin == "token" {
+        return TOKEN_SESSION_REAUTH_POLICIES.contains(&policy)
+            || TOKEN_SESSION_REAUTH_ROUTES.contains(&route_pattern);
+    }
+    false
+}
+
+pub fn can_open_session_by_token(role: &str, mfa_enabled: bool, is_active: bool) -> bool {
+    is_active && mfa_enabled && role != "Guest"
+}
+
+pub fn is_acting_assignable_role(role: &str) -> bool {
+    matches!(role, "Manager" | "Employee" | "Guest")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserChangeDecision {
+    Allow,
+    AllowWithSessionKill,
+    Deny(&'static str),
+}
+
+pub fn decide_user_change(
+    actor_id: i64,
+    target_id: i64,
+    new_role: Option<&str>,
+    new_active: Option<bool>,
+    remaining_active_admins: i64,
+    target_is_active_admin: bool,
+) -> UserChangeDecision {
+    let demoting_role = new_role.is_some_and(|r| r != "Admin");
+    let deactivating = new_active == Some(false);
+    if actor_id == target_id && (demoting_role || deactivating) {
+        return UserChangeDecision::Deny("self_demote_or_disable");
+    }
+    if target_is_active_admin && (demoting_role || deactivating) && remaining_active_admins <= 1 {
+        return UserChangeDecision::Deny("last_active_admin");
+    }
+    if deactivating {
+        UserChangeDecision::AllowWithSessionKill
+    } else {
+        UserChangeDecision::Allow
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

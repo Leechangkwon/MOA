@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use axum::extract::{Extension, Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Json, Redirect, Response};
+use axum::response::{IntoResponse, Json, Response};
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use moa_core::authz::{
     allows_team, is_valid_role, locked_permission_cell, requires_expiry,
@@ -21,11 +21,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::middleware::{
-    check_forced_gate, parse_design_prefs, require_admin_sudo, require_gated_api_session,
-    resolve_session, RequestContext,
+    check_consent_gate, check_forced_gate, parse_design_prefs, redirect_found,
+    require_admin_sudo, require_gated_api_session, resolve_session,
+    sidebar_collapsed_from_headers, RequestContext,
 };
 use crate::router::{no_store_html, to_page_user, AppState};
-use moa_web::pages;
+use moa_web::{canon_pages, shell::ShellOptions};
 
 #[derive(Serialize)]
 struct ErrJson<'a> {
@@ -38,11 +39,17 @@ fn json_err(status: StatusCode, msg: &'static str) -> Response {
 
 fn allowlist_reauth_to(raw: Option<&str>) -> &'static str {
     match raw {
+        Some("home") => "home",
         Some("users") => "users",
         Some("org") => "org",
         Some("audit") => "audit",
         Some("admin") => "admin",
+        Some("trash") => "trash",
+        Some("wiki") => "wiki",
+        Some("alerts") => "alerts",
+        Some("settings") => "settings",
         Some("admin_permissions") => "admin_permissions",
+        Some("fetch_hosts") => "fetch_hosts",
         _ => "",
     }
 }
@@ -93,17 +100,41 @@ pub async fn reauth_page(
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let Some(sess) = resolve_session(&state, &headers).await else {
-        return Redirect::to("/tbox/login?to=/tbox/reauth").into_response();
+        return redirect_found("/tbox/login?to=/tbox/reauth");
     };
     if let Some(blocked) = check_forced_gate(&state, &ctx, &sess, "GET /reauth", true, false).await
     {
         return blocked;
     }
+    if let Some(blocked) =
+        check_consent_gate(&state, &ctx, &sess, "GET /reauth", true, Some("/tbox/reauth")).await
+    {
+        return blocked;
+    }
     let to_key = allowlist_reauth_to(q.get("to").map(String::as_str));
     let prefs = parse_design_prefs(&headers, sess.user.high_contrast);
+    let opts = ShellOptions {
+        title: "비밀번호 다시 확인",
+        active_nav: "admin",
+        page_key: "admin",
+        msg_top: false,
+        help_key: None,
+        alerts_pwa: false,
+        acting: sess.acting,
+        real_role: &sess.real_role,
+        acting_team_name: None,
+        sidebar_collapsed: sidebar_collapsed_from_headers(&headers),
+    };
     no_store_html(
         StatusCode::OK,
-        pages::render_reauth_page(&prefs, &to_page_user(&sess.user), to_key),
+        canon_pages::render_reauth_page(
+            &state.config.public_assets_dir,
+            &state.config.repo_root,
+            &prefs,
+            &to_page_user(&sess.user),
+            &opts,
+            to_key,
+        ),
     )
 }
 
@@ -226,9 +257,27 @@ pub async fn admin_page(
         Err(res) => return res,
     };
     let prefs = parse_design_prefs(&headers, sess.user.high_contrast);
+    let opts = ShellOptions {
+        title: "관리자 페이지",
+        active_nav: "admin",
+        page_key: "admin",
+        msg_top: false,
+        help_key: Some("admin"),
+        alerts_pwa: false,
+        acting: sess.acting,
+        real_role: &sess.real_role,
+        acting_team_name: None,
+        sidebar_collapsed: sidebar_collapsed_from_headers(&headers),
+    };
     no_store_html(
         StatusCode::OK,
-        pages::render_admin_page(&prefs, &to_page_user(&sess.user)),
+        canon_pages::render_admin_page(
+            &state.config.public_assets_dir,
+            &state.config.repo_root,
+            &prefs,
+            &to_page_user(&sess.user),
+            &opts,
+        ),
     )
 }
 
@@ -307,9 +356,27 @@ pub async fn users_page(
         Err(res) => return res,
     };
     let prefs = parse_design_prefs(&headers, sess.user.high_contrast);
+    let opts = ShellOptions {
+        title: "계정 관리",
+        active_nav: "users",
+        page_key: "users",
+        msg_top: false,
+        help_key: Some("users"),
+        alerts_pwa: false,
+        acting: sess.acting,
+        real_role: &sess.real_role,
+        acting_team_name: None,
+        sidebar_collapsed: sidebar_collapsed_from_headers(&headers),
+    };
     no_store_html(
         StatusCode::OK,
-        pages::render_users_page(&prefs, &to_page_user(&sess.user)),
+        canon_pages::render_users_page(
+            &state.config.public_assets_dir,
+            &state.config.repo_root,
+            &prefs,
+            &to_page_user(&sess.user),
+            &opts,
+        ),
     )
 }
 
@@ -882,6 +949,13 @@ pub async fn patch_user(
     }
 
     let revoke_sessions = role_changed || team_changed || (active_changed && !new_active);
+    let revoke_passkey_reason = if active_changed && !new_active {
+        Some("deactivate")
+    } else if role_changed {
+        Some("role_change")
+    } else {
+        None
+    };
     let sessions_revoked = match state
         .db
         .update_user_admin(
@@ -893,6 +967,8 @@ pub async fn patch_user(
             new_active,
             new_expires,
             revoke_sessions,
+            sess.user.id,
+            revoke_passkey_reason,
         )
         .await
     {
@@ -1068,7 +1144,7 @@ pub async fn post_reset_user_password(
     let Ok(hash) = hash_argon2id_password(&temp_password) else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
     };
-    let Ok(sessions_revoked) = state.db.reset_user_password(uid, &hash).await else {
+    let Ok(sessions_revoked) = state.db.reset_user_password(uid, &hash, sess.user.id).await else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
     };
 
@@ -1173,7 +1249,7 @@ pub async fn post_reset_user_mfa(
         );
     }
 
-    let Ok(sessions_revoked) = state.db.reset_user_mfa(uid).await else {
+    let Ok(sessions_revoked) = state.db.reset_user_mfa(uid, sess.user.id).await else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
     };
 
@@ -1232,9 +1308,27 @@ pub async fn org_page(
         Err(res) => return res,
     };
     let prefs = parse_design_prefs(&headers, sess.user.high_contrast);
+    let opts = ShellOptions {
+        title: "조직·권한",
+        active_nav: "org",
+        page_key: "org",
+        msg_top: false,
+        help_key: Some("org"),
+        alerts_pwa: false,
+        acting: sess.acting,
+        real_role: &sess.real_role,
+        acting_team_name: None,
+        sidebar_collapsed: sidebar_collapsed_from_headers(&headers),
+    };
     no_store_html(
         StatusCode::OK,
-        pages::render_org_page(&prefs, &to_page_user(&sess.user)),
+        canon_pages::render_org_page(
+            &state.config.public_assets_dir,
+            &state.config.repo_root,
+            &prefs,
+            &to_page_user(&sess.user),
+            &opts,
+        ),
     )
 }
 
@@ -1637,9 +1731,27 @@ pub async fn admin_permissions_page(
         Err(res) => return res,
     };
     let prefs = parse_design_prefs(&headers, sess.user.high_contrast);
+    let opts = ShellOptions {
+        title: "권한 매트릭스 편집",
+        active_nav: "admin",
+        page_key: "admin",
+        msg_top: false,
+        help_key: Some("permissions"),
+        alerts_pwa: false,
+        acting: sess.acting,
+        real_role: &sess.real_role,
+        acting_team_name: None,
+        sidebar_collapsed: sidebar_collapsed_from_headers(&headers),
+    };
     no_store_html(
         StatusCode::OK,
-        pages::render_admin_permissions_page(&prefs, &to_page_user(&sess.user)),
+        canon_pages::render_admin_permissions_page(
+            &state.config.public_assets_dir,
+            &state.config.repo_root,
+            &prefs,
+            &to_page_user(&sess.user),
+            &opts,
+        ),
     )
 }
 
@@ -1958,9 +2070,27 @@ pub async fn audit_page(
         Err(res) => return res,
     };
     let prefs = parse_design_prefs(&headers, sess.user.high_contrast);
+    let opts = ShellOptions {
+        title: "감사 로그",
+        active_nav: "audit",
+        page_key: "audit",
+        msg_top: false,
+        help_key: Some("audit"),
+        alerts_pwa: false,
+        acting: sess.acting,
+        real_role: &sess.real_role,
+        acting_team_name: None,
+        sidebar_collapsed: sidebar_collapsed_from_headers(&headers),
+    };
     no_store_html(
         StatusCode::OK,
-        pages::render_audit_page(&prefs, &to_page_user(&sess.user)),
+        canon_pages::render_audit_page(
+            &state.config.public_assets_dir,
+            &state.config.repo_root,
+            &prefs,
+            &to_page_user(&sess.user),
+            &opts,
+        ),
     )
 }
 

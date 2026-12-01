@@ -218,6 +218,8 @@ impl Database {
         is_active: bool,
         expires_at: Option<DateTime<Utc>>,
         revoke_sessions: bool,
+        admin_id: i64,
+        revoke_passkey_reason: Option<&str>,
     ) -> Result<u64, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         sqlx::query(
@@ -235,6 +237,30 @@ impl Database {
         .bind(expires_at)
         .execute(&mut *tx)
         .await?;
+
+        if let Some(reason) = revoke_passkey_reason {
+            sqlx::query(
+                "UPDATE passkeys \
+                 SET revoked_at = now(), revoked_by = $2, revoke_reason = $3 \
+                 WHERE user_id = $1 AND revoked_at IS NULL",
+            )
+            .bind(user_id)
+            .bind(admin_id)
+            .bind(reason)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        if role != "Admin" || !is_active {
+            sqlx::query(
+                "UPDATE alert_push_subscriptions \
+                 SET revoked_at = now(), revoked_reason = 'not_admin' \
+                 WHERE user_id = $1 AND revoked_at IS NULL",
+            )
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
+        }
 
         let revoked = if revoke_sessions {
             sqlx::query("DELETE FROM sessions WHERE user_id = $1")
@@ -254,6 +280,7 @@ impl Database {
         &self,
         user_id: i64,
         new_hash: &str,
+        admin_id: i64,
     ) -> Result<u64, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         sqlx::query(
@@ -268,6 +295,16 @@ impl Database {
         .execute(&mut *tx)
         .await?;
 
+        sqlx::query(
+            "UPDATE passkeys \
+             SET revoked_at = now(), revoked_by = $2, revoke_reason = 'password_reset' \
+             WHERE user_id = $1 AND revoked_at IS NULL",
+        )
+        .bind(user_id)
+        .bind(admin_id)
+        .execute(&mut *tx)
+        .await?;
+
         let revoked = sqlx::query("DELETE FROM sessions WHERE user_id = $1")
             .bind(user_id)
             .execute(&mut *tx)
@@ -278,7 +315,7 @@ impl Database {
         Ok(revoked)
     }
 
-    pub async fn reset_user_mfa(&self, user_id: i64) -> Result<u64, sqlx::Error> {
+    pub async fn reset_user_mfa(&self, user_id: i64, admin_id: i64) -> Result<u64, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         sqlx::query(
             "UPDATE users \
@@ -287,6 +324,16 @@ impl Database {
              WHERE id = $1",
         )
         .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "UPDATE passkeys \
+             SET revoked_at = now(), revoked_by = $2, revoke_reason = 'mfa_reset' \
+             WHERE user_id = $1 AND revoked_at IS NULL",
+        )
+        .bind(user_id)
+        .bind(admin_id)
         .execute(&mut *tx)
         .await?;
 

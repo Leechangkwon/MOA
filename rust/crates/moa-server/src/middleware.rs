@@ -7,7 +7,7 @@ use axum::http::header::{
 };
 use axum::middleware::Next;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Json, Redirect, Response};
+use axum::response::{IntoResponse, Json, Response};
 use moa_core::authz::{can_admin, next_forced_step};
 use moa_core::security::{constant_time_eq, csrf_token, sha256_hex, LEGACY_COOKIE_NAME, SESSION_COOKIE_NAME};
 use moa_db::audit::AuditInput;
@@ -24,6 +24,15 @@ pub struct RequestContext {
     pub request_id: Uuid,
     pub client_ip: Option<String>,
     pub user_agent: Option<String>,
+}
+
+/// Emits an HTTP `302 Found` redirect matching PHP `Http::redirect()`.
+pub fn redirect_found(dest: &str) -> Response {
+    (
+        StatusCode::FOUND,
+        [(axum::http::header::LOCATION, dest)],
+    )
+        .into_response()
 }
 
 /// Attaches strict security headers and populates `RequestContext` (request ID, trusted client IP, UA).
@@ -270,7 +279,7 @@ pub async fn check_forced_gate(
         .await;
 
     if is_html {
-        Some(Redirect::to("/tbox/settings").into_response())
+        Some(redirect_found("/tbox/settings"))
     } else {
         Some(
             (
@@ -282,7 +291,113 @@ pub async fn check_forced_gate(
     }
 }
 
-/// Enforces `[2] Session -> [3] CSRF -> [3-1] Forced Gate` for authenticated API routes.
+pub async fn check_consent_gate(
+    state: &AppState,
+    ctx: &RequestContext,
+    sess: &SessionUser,
+    route_pattern: &str,
+    is_html: bool,
+    current_path: Option<&str>,
+) -> Option<Response> {
+    const CONSENT_EXEMPT: &[&str] = &[
+        "GET /consent",
+        "GET /api/me",
+        "GET /api/me/consents",
+        "POST /api/me/consents",
+        "POST /api/logout",
+        "GET /api/me/delete-request",
+        "POST /api/me/delete-request",
+        "POST /api/me/reauth",
+    ];
+    let normalized = route_pattern
+        .replacen(" /tbox/", " /", 1)
+        .replacen(" /tbox", " /", 1);
+    if CONSENT_EXEMPT.contains(&route_pattern) || CONSENT_EXEMPT.contains(&normalized.as_str()) {
+        return None;
+    }
+
+    let meta = moa_web::assets::load_legal_docs_config(&state.config.repo_root);
+    let needs = state
+        .db
+        .needs_consent(sess.user.id, &meta.versions)
+        .await
+        .unwrap_or(false);
+    if !needs {
+        return None;
+    }
+
+    let detail = serde_json::json!({ "next": "consent", "route": route_pattern });
+    let _ = state
+        .db
+        .insert_audit_log(
+            &AuditInput {
+                request_id: ctx.request_id,
+                actor_id: Some(sess.user.id),
+                actor_name: Some(&sess.user.username),
+                actor_role: Some(&sess.user.role),
+                action: "auth.gate",
+                target_type: Some("user"),
+                target_id: Some(sess.user.id),
+                target_name: Some(&sess.user.username),
+                access_level: None,
+                result: "deny",
+                reason: Some("consent_required"),
+                ip: ctx.client_ip.as_deref(),
+                user_agent: ctx.user_agent.as_deref(),
+                detail: Some(&detail),
+                summary: "약관·개인정보 처리방침 동의 필요 차단",
+            },
+            &state.config.audit_log_file,
+        )
+        .await;
+
+    if is_html {
+        let dest = match current_path {
+            Some(p) if p.starts_with('/') && !p.starts_with("//") => {
+                let encoded: String = p
+                    .bytes()
+                    .flat_map(|b| {
+                        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/') {
+                            vec![b as char]
+                        } else {
+                            format!("%{b:02X}").chars().collect()
+                        }
+                    })
+                    .collect();
+                format!("/tbox/consent?to={encoded}")
+            }
+            _ => "/tbox/consent".to_string(),
+        };
+        Some(redirect_found(&dest))
+    } else {
+        Some(
+            (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "error": "이용약관 동의와 개인정보 처리방침 확인을 먼저 마쳐 주세요",
+                    "next": "consent",
+                    "code": "consent_required",
+                })),
+            )
+                .into_response(),
+        )
+    }
+}
+
+pub fn sidebar_collapsed_from_headers(headers: &HeaderMap) -> bool {
+    headers
+        .get(axum::http::header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| {
+            raw.split(';').find_map(|pair| {
+                let (k, v) = pair.trim().split_once('=')?;
+                (k.trim() == "qaredi_sidebar").then_some(v.trim())
+            })
+        })
+        == Some("collapsed")
+}
+
+/// Enforces `[2] Session -> [3] CSRF -> [3-1] Forced Gate -> [3-c] Consent Gate` for API routes.
 pub async fn require_gated_api_session(
     state: &AppState,
     ctx: &RequestContext,
@@ -307,6 +422,9 @@ pub async fn require_gated_api_session(
     if let Some(blocked) = check_forced_gate(state, ctx, &sess, route_pattern, false, false).await {
         return Err(blocked);
     }
+    if let Some(blocked) = check_consent_gate(state, ctx, &sess, route_pattern, false, None).await {
+        return Err(blocked);
+    }
     Ok(sess)
 }
 
@@ -328,7 +446,7 @@ pub async fn require_admin_sudo(
                 Some(to) => format!("/tbox/login?to={to}"),
                 None => "/tbox/login".to_string(),
             };
-            return Err(Redirect::to(&target).into_response());
+            return Err(redirect_found(&target));
         }
         return Err((
             StatusCode::UNAUTHORIZED,
@@ -346,6 +464,11 @@ pub async fn require_admin_sudo(
     }
 
     if let Some(blocked) = check_forced_gate(state, ctx, &sess, route_pattern, is_html, false).await
+    {
+        return Err(blocked);
+    }
+    if let Some(blocked) =
+        check_consent_gate(state, ctx, &sess, route_pattern, is_html, reauth_to_key).await
     {
         return Err(blocked);
     }
@@ -382,7 +505,9 @@ pub async fn require_admin_sudo(
             .into_response());
     }
 
-    if !sess.reauth_fresh {
+    if !sess.reauth_fresh
+        && moa_core::authz::requires_reauth(policy, route_pattern, &sess.origin)
+    {
         let detail = serde_json::json!({ "next": "reauth", "policy": policy, "route": route_pattern });
         let _ = state
             .db
@@ -413,7 +538,7 @@ pub async fn require_admin_sudo(
                 Some(key) if !key.is_empty() => format!("/tbox/reauth?to={key}"),
                 _ => "/tbox/reauth".to_string(),
             };
-            return Err(Redirect::to(&dest).into_response());
+            return Err(redirect_found(&dest));
         }
 
         return Err((

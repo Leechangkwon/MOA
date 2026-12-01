@@ -529,6 +529,18 @@ pub async fn patch_folder(
     {
         return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
     }
+    if moa_core::authz::requires_reauth("file.delete", "DELETE /api/folders/{num}", &sess.origin)
+        && !sess.reauth_fresh
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "관리 기능을 쓰려면 비밀번호를 다시 확인해야 합니다",
+                "next": "reauth",
+            })),
+        )
+            .into_response();
+    }
 
     let next_name = match payload.name.as_deref() {
         Some(n) => match validate_folder_name(n) {
@@ -636,6 +648,18 @@ pub async fn delete_folder(
         )
     {
         return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
+    }
+    if moa_core::authz::requires_reauth("file.delete", "DELETE /api/folders/{num}", &sess.origin)
+        && !sess.reauth_fresh
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "관리 기능을 쓰려면 비밀번호를 다시 확인해야 합니다",
+                "next": "reauth",
+            })),
+        )
+            .into_response();
     }
 
     match state.db.folder_has_children_or_files(folder_id).await {
@@ -1481,6 +1505,18 @@ pub async fn patch_file(
     {
         return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
     }
+    if moa_core::authz::requires_reauth("file.delete", "DELETE /api/files/{id}", &sess.origin)
+        && !sess.reauth_fresh
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "관리 기능을 쓰려면 비밀번호를 다시 확인해야 합니다",
+                "next": "reauth",
+            })),
+        )
+            .into_response();
+    }
 
     let next_name = match payload.original_name.as_deref() {
         Some(raw) => match sanitize_original_name(raw) {
@@ -1647,6 +1683,18 @@ pub async fn delete_file(
         )
     {
         return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
+    }
+    if moa_core::authz::requires_reauth("file.delete", "DELETE /api/files/{id}", &sess.origin)
+        && !sess.reauth_fresh
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "관리 기능을 쓰려면 비밀번호를 다시 확인해야 합니다",
+                "next": "reauth",
+            })),
+        )
+            .into_response();
     }
 
     if state.db.soft_delete_file(file.id, sess.user.id).await.is_err() {

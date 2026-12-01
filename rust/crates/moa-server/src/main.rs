@@ -1,12 +1,16 @@
 mod admin_handlers;
 mod auth_handlers;
+mod consent_handlers;
 mod files_handlers;
 mod legal_handlers;
 mod middleware;
+mod passkey_handlers;
+mod push_handlers;
 mod router;
 mod token_handlers;
 mod upstream_proxy;
 mod whiteboard_relay;
+mod wiki_handlers;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;

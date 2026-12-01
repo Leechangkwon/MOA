@@ -1,12 +1,15 @@
-use axum::extract::{Extension, Path as AxumPath, State};
+use axum::extract::{Extension, Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
+use std::collections::HashMap;
 use moa_core::authz::{
-    next_forced_step, normalize_scope, scope_atoms, scope_has_session_open, token_scope_allows,
-    token_scopes_for, uploadable_levels, PermissionSpec, ROLE_GUEST,
+    can_open_session_by_token, next_forced_step, normalize_scope, scope_atoms,
+    scope_has_session_open, token_scope_allows, token_scopes_for, uploadable_levels,
+    PermissionSpec, ROLE_GUEST,
 };
 use moa_core::security::{sha256_hex, verify_argon2id_password, MAX_PASSWORD_BYTES};
 use moa_core::totp;
+use moa_core::webauthn::b64u_encode;
 use moa_db::audit::AuditInput;
 use moa_db::models::UserRow;
 use moa_db::tokens::IssueTokenError;
@@ -15,7 +18,10 @@ use rand::RngCore;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::middleware::{require_admin_sudo, require_gated_api_session, RequestContext};
+use crate::middleware::{
+    append_session_cookies, redirect_found, require_admin_sudo, require_gated_api_session,
+    resolve_session_with_ip, RequestContext,
+};
 use crate::router::AppState;
 
 const TOKEN_MAX_LIVE: usize = 5;
@@ -686,4 +692,436 @@ async fn revoke_token_common(
         .await;
 
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+}
+
+pub async fn post_me_session_link(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(raw_token) = headers
+        .get("x-api-token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return json_err(StatusCode::UNAUTHORIZED, "X-API-Token 헤더가 없습니다");
+    };
+    if raw_token.len() > 256 {
+        return json_err(StatusCode::UNAUTHORIZED, "API 토큰이 올바르지 않습니다");
+    }
+
+    let token_hash = sha256_hex(raw_token.as_bytes());
+    let Ok(Some(tok)) = state
+        .db
+        .lookup_api_token(&token_hash, ctx.client_ip.as_deref())
+        .await
+    else {
+        return json_err(StatusCode::UNAUTHORIZED, "API 토큰이 올바르지 않습니다");
+    };
+    if tok.is_expired {
+        return json_err(StatusCode::UNAUTHORIZED, "만료된 API 토큰입니다");
+    }
+
+    let Ok(Some(user_auth)) = state.db.find_user_auth_by_id(tok.user_id).await else {
+        return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
+    };
+    let forced_next = next_forced_step(
+        &user_auth.role,
+        user_auth.must_change_password,
+        user_auth.mfa_enabled,
+        user_auth.mfa_recovery_required,
+    );
+    if user_auth.is_expired
+        || forced_next.is_some()
+        || !can_open_session_by_token(&user_auth.role, user_auth.mfa_enabled, user_auth.is_active)
+    {
+        return json_err(StatusCode::FORBIDDEN, "브라우저 세션을 열 수 없는 계정입니다");
+    }
+    if !scope_has_session_open(&tok.scope) {
+        return json_err(StatusCode::FORBIDDEN, "session.open 권한이 없는 토큰입니다");
+    }
+
+    let user: UserRow = user_auth.into();
+    let recent = state
+        .db
+        .count_recent_session_links(tok.id)
+        .await
+        .unwrap_or(0);
+    if recent >= 5 {
+        let detail = json!({ "token_id": tok.id });
+        let _ = state
+            .db
+            .insert_audit_log(
+                &AuditInput {
+                    request_id: ctx.request_id,
+                    actor_id: Some(user.id),
+                    actor_name: Some(&user.username),
+                    actor_role: Some(&user.role),
+                    action: "session.link",
+                    target_type: Some("user"),
+                    target_id: Some(user.id),
+                    target_name: Some(&user.username),
+                    access_level: None,
+                    result: "deny",
+                    reason: Some("rate_limited"),
+                    ip: ctx.client_ip.as_deref(),
+                    user_agent: ctx.user_agent.as_deref(),
+                    detail: Some(&detail),
+                    summary: "세션 링크 발급 분당 횟수 초과",
+                },
+                &state.config.audit_log_file,
+            )
+            .await;
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({
+                "error": "로그인 링크를 너무 자주 요청했습니다 — 잠시 뒤 다시 시도하세요",
+                "code": "rate_limited",
+                "retry_after": 60,
+            })),
+        )
+            .into_response();
+    }
+
+    if !tok.ip_ok {
+        let detail = json!({ "token_id": tok.id });
+        let _ = state
+            .db
+            .insert_audit_log(
+                &AuditInput {
+                    request_id: ctx.request_id,
+                    actor_id: Some(user.id),
+                    actor_name: Some(&user.username),
+                    actor_role: Some(&user.role),
+                    action: "session.link",
+                    target_type: Some("user"),
+                    target_id: Some(user.id),
+                    target_name: Some(&user.username),
+                    access_level: None,
+                    result: "deny",
+                    reason: Some("ip_mismatch"),
+                    ip: ctx.client_ip.as_deref(),
+                    user_agent: ctx.user_agent.as_deref(),
+                    detail: Some(&detail),
+                    summary: "세션 링크 발급 IP 불일치 거부",
+                },
+                &state.config.audit_log_file,
+            )
+            .await;
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "이 토큰이 묶인 IP 가 아닌 곳에서 요청했습니다 — 이 PC 를 다시 등록하세요(내 계정 → 프로그램 토큰)",
+                "code": "ip_mismatch",
+            })),
+        )
+            .into_response();
+    }
+
+    let app_url = state.config.app_url.trim().trim_end_matches('/');
+    if !is_valid_app_origin(app_url) {
+        return json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "서버 설정 문제로 로그인 링크를 만들 수 없습니다",
+        );
+    }
+
+    let Some(ip) = ctx.client_ip.as_deref() else {
+        return json_err(StatusCode::BAD_REQUEST, "클라이언트 IP를 확인할 수 없습니다");
+    };
+
+    let mut raw_code = [0u8; 32];
+    OsRng.fill_bytes(&mut raw_code);
+    let code = b64u_encode(&raw_code);
+    if !is_valid_session_link_code(&code) {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
+    }
+    let code_hash = sha256_hex(code.as_bytes());
+    if let Err(e) = state
+        .db
+        .create_session_link(&code_hash, tok.id, user.id, ip, 30)
+        .await
+    {
+        tracing::error!("create_session_link failed: {e}");
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
+    }
+
+    let detail = json!({ "token_id": tok.id });
+    let _ = state
+        .db
+        .insert_audit_log(
+            &AuditInput {
+                request_id: ctx.request_id,
+                actor_id: Some(user.id),
+                actor_name: Some(&user.username),
+                actor_role: Some(&user.role),
+                action: "session.link",
+                target_type: Some("user"),
+                target_id: Some(user.id),
+                target_name: Some(&user.username),
+                access_level: None,
+                result: "allow",
+                reason: None,
+                ip: Some(ip),
+                user_agent: ctx.user_agent.as_deref(),
+                detail: Some(&detail),
+                summary: "API 토큰 일회용 브라우저 세션 링크 발급",
+            },
+            &state.config.audit_log_file,
+        )
+        .await;
+
+    let url = format!("{app_url}/tbox/session/open?code={code}");
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "url": url,
+            "expires_in": 30,
+        })),
+    )
+        .into_response()
+}
+
+fn is_valid_app_origin(app_url: &str) -> bool {
+    let rest = if let Some(s) = app_url.strip_prefix("https://") {
+        s
+    } else if let Some(s) = app_url.strip_prefix("http://") {
+        s
+    } else {
+        return false;
+    };
+    if rest.is_empty() {
+        return false;
+    }
+    let (host, port_ok) = match rest.split_once(':') {
+        Some((h, p)) => (
+            h,
+            !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()),
+        ),
+        None => (rest, true),
+    };
+    port_ok
+        && !host.is_empty()
+        && host.len() <= 253
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+}
+
+fn is_valid_session_link_code(code: &str) -> bool {
+    code.len() == 43
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn session_open_return_dest(q: &HashMap<String, String>) -> String {
+    match q.get("to").map(|s| s.trim()) {
+        Some("/") => "/".to_string(),
+        Some(to)
+            if to.len() <= 200
+                && !to.contains("//")
+                && !to.chars().any(|c| c.is_control() || c.is_whitespace())
+                && (to.starts_with("/tbox/") || to.starts_with("/community/")) =>
+        {
+            to.to_string()
+        }
+        _ => "/tbox/".to_string(),
+    }
+}
+
+pub async fn get_session_open(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let dest = session_open_return_dest(&q);
+    let code = q.get("code").map(String::as_str).unwrap_or("").trim();
+
+    if resolve_session_with_ip(&state, &headers, ctx.client_ip.as_deref())
+        .await
+        .is_some()
+    {
+        if is_valid_session_link_code(code) {
+            let code_hash = sha256_hex(code.as_bytes());
+            if let Ok(Some(link)) = state
+                .db
+                .find_session_link_by_hash(&code_hash, ctx.client_ip.as_deref())
+                .await
+            {
+                let detail = json!({ "token_id": link.token_id });
+                let _ = state
+                    .db
+                    .insert_audit_log(
+                        &AuditInput {
+                            request_id: ctx.request_id,
+                            actor_id: Some(link.user_id),
+                            actor_name: Some(&link.username),
+                            actor_role: Some(&link.role),
+                            action: "session.open",
+                            target_type: Some("user"),
+                            target_id: Some(link.user_id),
+                            target_name: Some(&link.username),
+                            access_level: None,
+                            result: "deny",
+                            reason: Some("already_logged_in"),
+                            ip: ctx.client_ip.as_deref(),
+                            user_agent: ctx.user_agent.as_deref(),
+                            detail: Some(&detail),
+                            summary: "이미 로그인된 브라우저에서 세션 링크 거부",
+                        },
+                        &state.config.audit_log_file,
+                    )
+                    .await;
+            }
+        }
+        return redirect_found(&dest);
+    }
+
+    if !is_valid_session_link_code(code) {
+        return redirect_found("/tbox/login");
+    }
+
+    let code_hash = sha256_hex(code.as_bytes());
+    let link = match state
+        .db
+        .find_session_link_by_hash(&code_hash, ctx.client_ip.as_deref())
+        .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return redirect_found("/tbox/login"),
+        Err(e) => {
+            tracing::error!("find_session_link_by_hash failed: {e}");
+            return redirect_found("/tbox/login");
+        }
+    };
+
+    let audit_deny = |reason: &'static str, summary: &'static str| {
+        let detail = json!({ "token_id": link.token_id });
+        let db = state.db.clone();
+        let req_id = ctx.request_id;
+        let uid = link.user_id;
+        let uname = link.username.clone();
+        let ip = ctx.client_ip.clone();
+        let ua = ctx.user_agent.clone();
+        let audit_file = state.config.audit_log_file.clone();
+        async move {
+            let _ = db
+                .insert_audit_log(
+                    &AuditInput {
+                        request_id: req_id,
+                        actor_id: Some(uid),
+                        actor_name: Some(&uname),
+                        actor_role: None,
+                        action: "session.open",
+                        target_type: Some("user"),
+                        target_id: Some(uid),
+                        target_name: Some(&uname),
+                        access_level: None,
+                        result: "deny",
+                        reason: Some(reason),
+                        ip: ip.as_deref(),
+                        user_agent: ua.as_deref(),
+                        detail: Some(&detail),
+                        summary,
+                    },
+                    &audit_file,
+                )
+                .await;
+        }
+    };
+
+    if link.is_used {
+        audit_deny("link_used", "이미 사용된 세션 링크 거부").await;
+        return redirect_found("/tbox/login");
+    }
+    if link.is_expired {
+        audit_deny("link_expired", "만료된 세션 링크 거부").await;
+        return redirect_found("/tbox/login");
+    }
+    if !link.token_ok {
+        audit_deny("token_invalid", "유효하지 않은 토큰 세션 링크 거부").await;
+        return redirect_found("/tbox/login");
+    }
+    if !link.ip_ok {
+        audit_deny("ip_mismatch", "세션 링크 IP 불일치 거부").await;
+        return redirect_found("/tbox/login");
+    }
+
+    let forced_next = next_forced_step(
+        &link.role,
+        link.must_change_password,
+        link.mfa_enabled,
+        link.mfa_recovery_required,
+    );
+    if !link.is_active
+        || link.user_expired
+        || forced_next.is_some()
+        || !can_open_session_by_token(&link.role, link.mfa_enabled, link.is_active)
+    {
+        audit_deny("user_disabled", "브라우저 세션 개설 불가 계정 거부").await;
+        return redirect_found("/tbox/login");
+    }
+
+    let mut raw_sess = [0u8; 32];
+    OsRng.fill_bytes(&mut raw_sess);
+    let raw_sess_hex = hex::encode(raw_sess);
+    let sess_hash = sha256_hex(raw_sess_hex.as_bytes());
+
+    match state
+        .db
+        .consume_session_link_and_create_session(
+            link.id,
+            link.user_id,
+            link.token_id,
+            &sess_hash,
+            state.config.session_max_hours,
+            ctx.client_ip.as_deref(),
+            ctx.user_agent.as_deref(),
+        )
+        .await
+    {
+        Ok(true) => {
+            let detail = json!({
+                "token_id": link.token_id,
+                "link_ip": link.link_ip,
+            });
+            let _ = state
+                .db
+                .insert_audit_log(
+                    &AuditInput {
+                        request_id: ctx.request_id,
+                        actor_id: Some(link.user_id),
+                        actor_name: Some(&link.username),
+                        actor_role: Some(&link.role),
+                        action: "session.open",
+                        target_type: Some("user"),
+                        target_id: Some(link.user_id),
+                        target_name: Some(&link.username),
+                        access_level: None,
+                        result: "allow",
+                        reason: None,
+                        ip: ctx.client_ip.as_deref(),
+                        user_agent: ctx.user_agent.as_deref(),
+                        detail: Some(&detail),
+                        summary: "API 토큰 세션 링크로 브라우저 로그인",
+                    },
+                    &state.config.audit_log_file,
+                )
+                .await;
+            let mut res = redirect_found(&dest);
+            append_session_cookies(res.headers_mut(), &raw_sess_hex, state.config.is_https());
+            res
+        }
+        Ok(false) => {
+            audit_deny("link_used", "경합으로 이미 사용된 세션 링크 거부").await;
+            redirect_found("/tbox/login")
+        }
+        Err(e) => {
+            tracing::error!("consume_session_link_and_create_session failed: {e}");
+            redirect_found("/tbox/login")
+        }
+    }
 }

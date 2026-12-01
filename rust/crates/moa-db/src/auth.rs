@@ -356,6 +356,7 @@ impl Database {
     }
 
     pub async fn update_password(&self, user_id: i64, new_hash: &str) -> Result<(), sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
         sqlx::query(
             "UPDATE users \
              SET password_hash = $2, \
@@ -367,8 +368,17 @@ impl Database {
         )
         .bind(user_id)
         .bind(new_hash)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        sqlx::query(
+            "UPDATE passkeys \
+             SET revoked_at = now(), revoked_by = $1, revoke_reason = 'password_change' \
+             WHERE user_id = $1 AND revoked_at IS NULL",
+        )
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -403,6 +413,7 @@ impl Database {
     }
 
     pub async fn disable_mfa(&self, user_id: i64) -> Result<(), sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
         sqlx::query(
             "UPDATE users \
              SET mfa_enabled = false, \
@@ -412,8 +423,17 @@ impl Database {
              WHERE id = $1",
         )
         .bind(user_id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        sqlx::query(
+            "UPDATE passkeys \
+             SET revoked_at = now(), revoked_by = $1, revoke_reason = 'mfa_reset' \
+             WHERE user_id = $1 AND revoked_at IS NULL",
+        )
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -523,4 +543,182 @@ impl Database {
         .fetch_all(&self.pool)
         .await
     }
+
+    pub async fn set_acting_as(
+        &self,
+        session_hash: &str,
+        role: &str,
+        team_id: Option<i64>,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE sessions \
+             SET act_role = $2, act_team_id = $3, \
+                 act_started_at = now(), act_last_seen_at = now() \
+             WHERE id = $1",
+        )
+        .bind(session_hash)
+        .bind(role)
+        .bind(team_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn clear_acting_as(&self, session_hash: &str) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE sessions \
+             SET act_role = NULL, act_team_id = NULL, \
+                 act_started_at = NULL, act_last_seen_at = NULL \
+             WHERE id = $1",
+        )
+        .bind(session_hash)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn count_recent_session_links(&self, token_id: i64) -> Result<i64, sqlx::Error> {
+        let issued: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM session_links \
+             WHERE token_id = $1 AND created_at > now() - interval '60 seconds'",
+        )
+        .bind(token_id)
+        .fetch_one(&self.pool)
+        .await?;
+        let denied: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM audit_logs \
+             WHERE action = 'session.link' AND result = 'deny' AND reason = 'ip_mismatch' \
+               AND detail->>'token_id' = $1::text \
+               AND happened_at > now() - interval '60 seconds'",
+        )
+        .bind(token_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(issued + denied)
+    }
+
+    pub async fn create_session_link(
+        &self,
+        code_hash: &str,
+        token_id: i64,
+        user_id: i64,
+        ip: &str,
+        ttl_secs: i32,
+    ) -> Result<DateTime<Utc>, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let expires_at: DateTime<Utc> = sqlx::query_scalar(
+            "INSERT INTO session_links (code_hash, token_id, user_id, ip, expires_at) \
+             VALUES ($1, $2, $3, $4::inet, now() + make_interval(secs => $5)) \
+             RETURNING expires_at",
+        )
+        .bind(code_hash)
+        .bind(token_id)
+        .bind(user_id)
+        .bind(ip)
+        .bind(ttl_secs)
+        .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM session_links WHERE expires_at < now() - interval '1 day'")
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(expires_at)
+    }
+
+    pub async fn find_session_link_by_hash(
+        &self,
+        code_hash: &str,
+        cur_ip: Option<&str>,
+    ) -> Result<Option<SessionLinkLookup>, sqlx::Error> {
+        sqlx::query_as::<_, SessionLinkLookup>(
+            "SELECT l.id, l.token_id, l.user_id, u.username, u.role, \
+                    (l.used_at IS NOT NULL) AS is_used, \
+                    (l.expires_at <= now()) AS is_expired, \
+                    (t.revoked_at IS NULL AND t.expires_at > now() \
+                     AND ('session.open' = ANY(string_to_array(t.scope, '+')) \
+                          OR 'session.open' = ANY(string_to_array(t.scope, ' '))) \
+                     AND t.bound_ip = l.ip) AS token_ok, \
+                    COALESCE(l.ip = $2::inet, false) AS ip_ok, \
+                    u.is_active, \
+                    (u.expires_at IS NOT NULL AND u.expires_at <= now()) AS user_expired, \
+                    u.must_change_password, u.mfa_enabled, u.mfa_recovery_required, \
+                    host(l.ip)::text AS link_ip \
+             FROM session_links l \
+             JOIN api_tokens t ON t.id = l.token_id \
+             JOIN users u ON u.id = l.user_id \
+             WHERE l.code_hash = $1",
+        )
+        .bind(code_hash)
+        .bind(cur_ip)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    pub async fn consume_session_link_and_create_session(
+        &self,
+        link_id: i64,
+        user_id: i64,
+        token_id: i64,
+        session_hash: &str,
+        max_hours: i64,
+        ip: Option<&str>,
+        ua: Option<&str>,
+    ) -> Result<bool, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let consumed: Option<i64> = sqlx::query_scalar(
+            "UPDATE session_links \
+             SET used_at = now() \
+             WHERE id = $1 AND used_at IS NULL AND expires_at > now() \
+             RETURNING id",
+        )
+        .bind(link_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if consumed.is_none() {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+
+        sqlx::query("DELETE FROM sessions WHERE expires_at <= now()")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT INTO sessions (id, user_id, expires_at, ip, user_agent, origin, token_id) \
+             VALUES ($1, $2, now() + make_interval(hours => $3::int), $4::inet, $5, 'token', $6)",
+        )
+        .bind(session_hash)
+        .bind(user_id)
+        .bind(max_hours as i32)
+        .bind(ip)
+        .bind(ua)
+        .bind(token_id)
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        Ok(true)
+    }
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct SessionLinkLookup {
+    pub id: i64,
+    pub token_id: i64,
+    pub user_id: i64,
+    pub username: String,
+    pub role: String,
+    pub is_used: bool,
+    pub is_expired: bool,
+    pub token_ok: bool,
+    pub ip_ok: bool,
+    pub is_active: bool,
+    pub user_expired: bool,
+    pub must_change_password: bool,
+    pub mfa_enabled: bool,
+    pub mfa_recovery_required: bool,
+    pub link_ip: Option<String>,
 }

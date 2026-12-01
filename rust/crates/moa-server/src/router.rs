@@ -19,12 +19,20 @@ use tower_http::services::ServeDir;
 
 use crate::admin_handlers;
 use crate::auth_handlers;
+use crate::consent_handlers;
 use crate::files_handlers;
 use crate::legal_handlers;
-use crate::middleware::{check_forced_gate, parse_design_prefs, resolve_session, security_headers, RequestContext};
+use crate::middleware::{
+    check_consent_gate, check_forced_gate, parse_design_prefs, redirect_found, resolve_session,
+    resolve_session_with_ip, security_headers, sidebar_collapsed_from_headers, RequestContext,
+};
+use crate::passkey_handlers;
+use crate::push_handlers;
 use crate::token_handlers;
 use crate::upstream_proxy;
 use crate::whiteboard_relay::{self, RelayHub};
+use crate::wiki_handlers;
+use moa_web::{canon_pages, shell::ShellOptions};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -135,10 +143,62 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/time", get(time_check))
         .route("/tbox/api/login", post(auth_handlers::post_login))
         .route("/api/login", post(auth_handlers::post_login))
+        .route("/tbox/api/login/passkey/options", post(passkey_handlers::post_passkey_login_options))
+        .route("/api/login/passkey/options", post(passkey_handlers::post_passkey_login_options))
+        .route("/tbox/api/login/passkey", post(passkey_handlers::post_passkey_login))
+        .route("/api/login/passkey", post(passkey_handlers::post_passkey_login))
         .route("/tbox/api/logout", post(auth_handlers::post_logout))
         .route("/api/logout", post(auth_handlers::post_logout))
         .route("/tbox/api/me", get(auth_handlers::get_me))
         .route("/api/me", get(auth_handlers::get_me))
+        .route("/tbox/api/me/act", post(auth_handlers::post_act_start).delete(auth_handlers::delete_act_stop))
+        .route("/api/me/act", post(auth_handlers::post_act_start).delete(auth_handlers::delete_act_stop))
+        .route("/tbox/api/me/consents", get(consent_handlers::get_me_consents).post(consent_handlers::post_me_consents))
+        .route("/api/me/consents", get(consent_handlers::get_me_consents).post(consent_handlers::post_me_consents))
+        .route("/tbox/api/me/delete-request", get(consent_handlers::get_me_delete_request).post(consent_handlers::post_me_delete_request))
+        .route("/api/me/delete-request", get(consent_handlers::get_me_delete_request).post(consent_handlers::post_me_delete_request))
+        .route("/tbox/consent", get(consent_handlers::consent_page))
+        .route("/consent", get(consent_handlers::consent_page))
+        .route("/tbox/api/admin/deletion-requests", get(consent_handlers::get_admin_deletion_requests))
+        .route("/api/admin/deletion-requests", get(consent_handlers::get_admin_deletion_requests))
+        .route("/tbox/api/admin/deletion-requests/{id}", post(consent_handlers::post_admin_deletion_process))
+        .route("/api/admin/deletion-requests/{id}", post(consent_handlers::post_admin_deletion_process))
+        .route("/tbox/api/me/passkeys", get(passkey_handlers::get_me_passkeys).post(passkey_handlers::post_me_passkeys))
+        .route("/api/me/passkeys", get(passkey_handlers::get_me_passkeys).post(passkey_handlers::post_me_passkeys))
+        .route("/tbox/api/me/passkeys/options", post(passkey_handlers::post_me_passkeys_options))
+        .route("/api/me/passkeys/options", post(passkey_handlers::post_me_passkeys_options))
+        .route("/tbox/api/me/passkeys/{id}", delete(passkey_handlers::delete_me_passkey))
+        .route("/api/me/passkeys/{id}", delete(passkey_handlers::delete_me_passkey))
+        .route("/tbox/api/me/reauth/passkey/options", post(passkey_handlers::post_reauth_passkey_options))
+        .route("/api/me/reauth/passkey/options", post(passkey_handlers::post_reauth_passkey_options))
+        .route("/tbox/api/me/reauth/passkey", post(passkey_handlers::post_reauth_passkey))
+        .route("/api/me/reauth/passkey", post(passkey_handlers::post_reauth_passkey))
+        .route("/tbox/api/me/session-link", post(token_handlers::post_me_session_link))
+        .route("/api/me/session-link", post(token_handlers::post_me_session_link))
+        .route("/tbox/session/open", get(token_handlers::get_session_open))
+        .route("/session/open", get(token_handlers::get_session_open))
+        .route("/tbox/wiki", get(wiki_handlers::wiki_books_page))
+        .route("/tbox/wiki/{book_or_slug}", get(wiki_handlers::wiki_book_or_legacy_page))
+        .route("/tbox/wiki/{book}/{slug}", get(wiki_handlers::wiki_article_page))
+        .route("/wiki", get(wiki_handlers::legacy_wiki_root_redirect))
+        .route("/wiki/{book_or_slug}", get(wiki_handlers::legacy_wiki_one_redirect))
+        .route("/wiki/{book}/{slug}", get(wiki_handlers::legacy_wiki_two_redirect))
+        .route("/tbox/alerts-app", get(push_handlers::get_alerts_app_page))
+        .route("/alerts-app", get(push_handlers::get_alerts_app_page))
+        .route("/tbox/alerts-app.webmanifest", get(push_handlers::get_alerts_manifest))
+        .route("/alerts-app.webmanifest", get(push_handlers::get_alerts_manifest))
+        .route("/tbox/alerts-sw.js", get(push_handlers::get_alerts_sw))
+        .route("/alerts-sw.js", get(push_handlers::get_alerts_sw))
+        .route("/tbox/api/admin/alerts", get(push_handlers::get_admin_alerts))
+        .route("/api/admin/alerts", get(push_handlers::get_admin_alerts))
+        .route("/tbox/api/admin/push/key", get(push_handlers::get_push_key))
+        .route("/api/admin/push/key", get(push_handlers::get_push_key))
+        .route("/tbox/api/admin/push/subscriptions", get(push_handlers::get_push_subscriptions).post(push_handlers::post_push_subscription))
+        .route("/api/admin/push/subscriptions", get(push_handlers::get_push_subscriptions).post(push_handlers::post_push_subscription))
+        .route("/tbox/api/admin/push/subscriptions/{id}", delete(push_handlers::delete_push_subscription))
+        .route("/api/admin/push/subscriptions/{id}", delete(push_handlers::delete_push_subscription))
+        .route("/tbox/api/admin/push/test", post(push_handlers::post_push_test))
+        .route("/api/admin/push/test", post(push_handlers::post_push_test))
         .route("/tbox/api/me/password", post(auth_handlers::post_change_password))
         .route("/api/me/password", post(auth_handlers::post_change_password))
         .route("/tbox/api/me/mfa/enroll", post(auth_handlers::post_mfa_enroll))
@@ -314,19 +374,18 @@ async fn login_page(
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     if resolve_session(&state, &headers).await.is_some() {
-        return Redirect::to("/").into_response();
+        return redirect_found("/");
     }
-    let next_path = q
-        .get("to")
-        .map(String::as_str)
-        .map(|s| match s {
-            "tbox" => "/tbox/",
-            "home" => "/",
-            other if other.starts_with('/') && !other.starts_with("//") => other,
-            _ => "/",
-        });
+    let data_to = match q.get("to").map(String::as_str) {
+        Some("tbox") => "tbox",
+        Some("community") => "community",
+        _ => "home",
+    };
     let prefs = parse_design_prefs(&headers, false);
-    no_store_html(StatusCode::OK, pages::render_login_page(&prefs, next_path))
+    no_store_html(
+        StatusCode::OK,
+        canon_pages::render_login_page(&state.config.public_assets_dir, &prefs, data_to),
+    )
 }
 
 async fn files_page(
@@ -334,11 +393,21 @@ async fn files_page(
     Extension(ctx): Extension<RequestContext>,
     headers: HeaderMap,
 ) -> Response {
-    let Some(sess) = resolve_session(&state, &headers).await else {
-        return Redirect::to("/tbox/login?to=tbox").into_response();
+    let Some(sess) = resolve_session_with_ip(&state, &headers, ctx.client_ip.as_deref()).await else {
+        return redirect_found("/tbox/login?to=tbox");
     };
-    if let Some(blocked) = check_forced_gate(&state, &ctx, &sess, "GET /tbox/", true, false).await {
-        return blocked;
+    let forced_step = next_forced_step(
+        &sess.user.role,
+        sess.user.must_change_password,
+        sess.user.mfa_enabled,
+        sess.user.mfa_recovery_required,
+    );
+    if forced_step.is_none() {
+        if let Some(blocked) =
+            check_consent_gate(&state, &ctx, &sess, "GET /tbox/", true, Some("/tbox/")).await
+        {
+            return blocked;
+        }
     }
     let prefs = parse_design_prefs(&headers, sess.user.high_contrast);
     let can_upload = state
@@ -347,15 +416,43 @@ async fn files_page(
         .await
         .map(|rows| rows.into_iter().any(|p| p.can_upload))
         .unwrap_or(false);
+    let team_name = match sess.user.team_id {
+        Some(tid) if sess.acting => state.db.get_team_name(tid).await.ok().flatten(),
+        _ => None,
+    };
+    let opts = ShellOptions {
+        title: "자료실",
+        active_nav: "files",
+        page_key: "files",
+        msg_top: false,
+        help_key: Some("files"),
+        alerts_pwa: false,
+        acting: sess.acting,
+        real_role: &sess.real_role,
+        acting_team_name: team_name.as_deref(),
+        sidebar_collapsed: sidebar_collapsed_from_headers(&headers),
+    };
     no_store_html(
         StatusCode::OK,
-        pages::render_files_page(&prefs, &to_page_user(&sess.user), can_upload),
+        canon_pages::render_files_page(
+            &state.config.public_assets_dir,
+            &state.config.repo_root,
+            &prefs,
+            &to_page_user(&sess.user),
+            &opts,
+            can_upload,
+            forced_step,
+        ),
     )
 }
 
-async fn settings_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let Some(sess) = resolve_session(&state, &headers).await else {
-        return Redirect::to("/tbox/login?to=/tbox/settings").into_response();
+async fn settings_page(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(sess) = resolve_session_with_ip(&state, &headers, ctx.client_ip.as_deref()).await else {
+        return redirect_found("/tbox/login?to=/tbox/settings");
     };
     let forced_step = next_forced_step(
         &sess.user.role,
@@ -363,10 +460,46 @@ async fn settings_page(State(state): State<AppState>, headers: HeaderMap) -> Res
         sess.user.mfa_enabled,
         sess.user.mfa_recovery_required,
     );
+    if forced_step.is_none() {
+        if let Some(blocked) = check_consent_gate(
+            &state,
+            &ctx,
+            &sess,
+            "GET /tbox/settings",
+            true,
+            Some("/tbox/settings"),
+        )
+        .await
+        {
+            return blocked;
+        }
+    }
     let prefs = parse_design_prefs(&headers, sess.user.high_contrast);
+    let team_name = match sess.user.team_id {
+        Some(tid) if sess.acting => state.db.get_team_name(tid).await.ok().flatten(),
+        _ => None,
+    };
+    let opts = ShellOptions {
+        title: "내 계정",
+        active_nav: "settings",
+        page_key: "settings",
+        msg_top: false,
+        help_key: Some("settings"),
+        alerts_pwa: false,
+        acting: sess.acting,
+        real_role: &sess.real_role,
+        acting_team_name: team_name.as_deref(),
+        sidebar_collapsed: sidebar_collapsed_from_headers(&headers),
+    };
     no_store_html(
         StatusCode::OK,
-        pages::render_settings_page(&prefs, &to_page_user(&sess.user), forced_step),
+        canon_pages::render_settings_page(
+            &state.config.public_assets_dir,
+            &state.config.repo_root,
+            &prefs,
+            &to_page_user(&sess.user),
+            &opts,
+        ),
     )
 }
 
@@ -375,18 +508,52 @@ async fn activity_page(
     Extension(ctx): Extension<RequestContext>,
     headers: HeaderMap,
 ) -> Response {
-    let Some(sess) = resolve_session(&state, &headers).await else {
-        return Redirect::to("/tbox/login?to=/tbox/activity").into_response();
+    let Some(sess) = resolve_session_with_ip(&state, &headers, ctx.client_ip.as_deref()).await else {
+        return redirect_found("/tbox/login?to=/tbox/activity");
     };
     if let Some(blocked) =
         check_forced_gate(&state, &ctx, &sess, "GET /tbox/activity", true, false).await
     {
         return blocked;
     }
+    if let Some(blocked) = check_consent_gate(
+        &state,
+        &ctx,
+        &sess,
+        "GET /tbox/activity",
+        true,
+        Some("/tbox/activity"),
+    )
+    .await
+    {
+        return blocked;
+    }
     let prefs = parse_design_prefs(&headers, sess.user.high_contrast);
+    let team_name = match sess.user.team_id {
+        Some(tid) if sess.acting => state.db.get_team_name(tid).await.ok().flatten(),
+        _ => None,
+    };
+    let opts = ShellOptions {
+        title: "내 활동",
+        active_nav: "activity",
+        page_key: "activity",
+        msg_top: false,
+        help_key: Some("activity"),
+        alerts_pwa: false,
+        acting: sess.acting,
+        real_role: &sess.real_role,
+        acting_team_name: team_name.as_deref(),
+        sidebar_collapsed: sidebar_collapsed_from_headers(&headers),
+    };
     no_store_html(
         StatusCode::OK,
-        pages::render_activity_page(&prefs, &to_page_user(&sess.user)),
+        canon_pages::render_activity_page(
+            &state.config.public_assets_dir,
+            &state.config.repo_root,
+            &prefs,
+            &to_page_user(&sess.user),
+            &opts,
+        ),
     )
 }
 

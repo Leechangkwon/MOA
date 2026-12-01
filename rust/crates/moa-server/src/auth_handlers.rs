@@ -459,6 +459,10 @@ pub async fn get_me(
     let Some(sess) = resolve_session_with_ip(&state, &headers, ctx.client_ip.as_deref()).await else {
         return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
     };
+    me_json(&state, &sess).await
+}
+
+pub(crate) async fn me_json(state: &AppState, sess: &moa_db::auth::SessionUser) -> Response {
     let csrf = csrf_token(&sess.session_id, &state.config.app_secret);
     let perms = state
         .db
@@ -504,6 +508,8 @@ pub async fn get_me(
         .count_active_passkeys(sess.user.id)
         .await
         .unwrap_or(0);
+    let passkey_available = moa_core::webauthn::config_from(&state.config.app_url).is_some()
+        && state.db.passkey_tables_ready().await;
 
     let acting_as = if sess.acting {
         Some(serde_json::json!({
@@ -551,7 +557,7 @@ pub async fn get_me(
         "real_role": sess.real_role,
         "acting_idle_minutes": 30,
         "can_stop_acting": sess.acting,
-        "passkey_available": true,
+        "passkey_available": passkey_available,
         "passkeys_active": passkeys_active,
     });
 
@@ -816,17 +822,18 @@ pub async fn patch_me_settings(
     headers: HeaderMap,
     Json(payload): Json<SettingsPatchRequest>,
 ) -> Response {
-    let Some(sess) = resolve_session(&state, &headers).await else {
-        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
-    };
-    if !verify_csrf_header(&headers, &sess.session_id, &state.config.app_secret) {
-        return json_err(StatusCode::FORBIDDEN, "요청 검증에 실패했습니다");
-    }
-    if let Some(blocked) =
-        check_forced_gate(&state, &ctx, &sess, "PATCH /api/me/settings", false, false).await
+    let sess = match crate::middleware::require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "PATCH /api/me/settings",
+        true,
+    )
+    .await
     {
-        return blocked;
-    }
+        Ok(s) => s,
+        Err(res) => return res,
+    };
     if state
         .db
         .update_high_contrast(sess.user.id, payload.high_contrast)
@@ -848,14 +855,18 @@ pub async fn get_activity(
     headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    let Some(sess) = resolve_session(&state, &headers).await else {
-        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
-    };
-    if let Some(blocked) =
-        check_forced_gate(&state, &ctx, &sess, "GET /api/me/activity", false, false).await
+    let sess = match crate::middleware::require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "GET /api/me/activity",
+        false,
+    )
+    .await
     {
-        return blocked;
-    }
+        Ok(s) => s,
+        Err(res) => return res,
+    };
     let page = q
         .get("page")
         .and_then(|s| s.parse::<i64>().ok())
@@ -875,4 +886,167 @@ pub async fn get_activity(
             .into_response(),
         Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActStartRequest {
+    pub role: String,
+    #[serde(default)]
+    pub team_id: Option<serde_json::Value>,
+}
+
+pub async fn post_act_start(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Json(payload): Json<ActStartRequest>,
+) -> Response {
+    let sess = match crate::middleware::require_admin_sudo(
+        &state,
+        &ctx,
+        &headers,
+        "role:Admin",
+        "POST /api/me/act",
+        false,
+        None,
+        None,
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+
+    if sess.real_role != "Admin" || sess.acting {
+        return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
+    }
+    if !moa_core::authz::is_acting_assignable_role(&payload.role) {
+        return json_err(StatusCode::BAD_REQUEST, "잘못된 요청입니다");
+    }
+
+    let act_team = match payload.team_id {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(ref s)) if s.is_empty() => None,
+        Some(serde_json::Value::Number(n)) => {
+            let Some(tid) = n.as_i64().filter(|id| *id > 0) else {
+                return json_err(StatusCode::BAD_REQUEST, "잘못된 요청입니다");
+            };
+            if !state.db.active_team_exists(tid).await.unwrap_or(false) {
+                return json_err(StatusCode::BAD_REQUEST, "잘못된 요청입니다");
+            }
+            Some(tid)
+        }
+        Some(serde_json::Value::String(ref s)) => {
+            let Ok(tid) = s.parse::<i64>().map_err(|_| ()) else {
+                return json_err(StatusCode::BAD_REQUEST, "잘못된 요청입니다");
+            };
+            if tid <= 0 || !state.db.active_team_exists(tid).await.unwrap_or(false) {
+                return json_err(StatusCode::BAD_REQUEST, "잘못된 요청입니다");
+            }
+            Some(tid)
+        }
+        _ => return json_err(StatusCode::BAD_REQUEST, "잘못된 요청입니다"),
+    };
+
+    if state
+        .db
+        .set_acting_as(&sess.session_id, &payload.role, act_team)
+        .await
+        .is_err()
+    {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
+    }
+
+    let detail = serde_json::json!({
+        "role": payload.role,
+        "team_id": act_team,
+        "idle_minutes": 30,
+    });
+    let _ = state
+        .db
+        .insert_audit_log(
+            &AuditInput {
+                request_id: ctx.request_id,
+                actor_id: Some(sess.user.id),
+                actor_name: Some(&sess.user.username),
+                actor_role: Some(&sess.real_role),
+                action: "act.start",
+                target_type: Some("user"),
+                target_id: Some(sess.user.id),
+                target_name: Some(&sess.user.username),
+                access_level: None,
+                result: "allow",
+                reason: None,
+                ip: ctx.client_ip.as_deref(),
+                user_agent: ctx.user_agent.as_deref(),
+                detail: Some(&detail),
+                summary: "역할로 보기 시작",
+            },
+            &state.config.audit_log_file,
+        )
+        .await;
+
+    let Some(reloaded) =
+        resolve_session_with_ip(&state, &headers, ctx.client_ip.as_deref()).await
+    else {
+        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
+    };
+    me_json(&state, &reloaded).await
+}
+
+pub async fn delete_act_stop(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+) -> Response {
+    let sess = match crate::middleware::require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "DELETE /api/me/act",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+
+    if sess.acting {
+        if state.db.clear_acting_as(&sess.session_id).await.is_err() {
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
+        }
+        let _ = state
+            .db
+            .insert_audit_log(
+                &AuditInput {
+                    request_id: ctx.request_id,
+                    actor_id: Some(sess.user.id),
+                    actor_name: Some(&sess.user.username),
+                    actor_role: Some(&sess.real_role),
+                    action: "act.stop",
+                    target_type: Some("user"),
+                    target_id: Some(sess.user.id),
+                    target_name: Some(&sess.user.username),
+                    access_level: None,
+                    result: "allow",
+                    reason: None,
+                    ip: ctx.client_ip.as_deref(),
+                    user_agent: ctx.user_agent.as_deref(),
+                    detail: None,
+                    summary: "역할로 보기 종료",
+                },
+                &state.config.audit_log_file,
+            )
+            .await;
+    }
+
+    let Some(reloaded) =
+        resolve_session_with_ip(&state, &headers, ctx.client_ip.as_deref()).await
+    else {
+        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
+    };
+    me_json(&state, &reloaded).await
 }
