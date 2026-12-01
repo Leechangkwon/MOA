@@ -781,7 +781,7 @@ mod tests {
         let html = render_settings_page(&DesignPrefs::default(), &user);
         assert!(html.contains(r#"id="mfa-qr-img""#));
         assert!(html.contains(r#"autocomplete="one-time-code""#));
-        assert!(html.contains("moa-modern.js?v=m2-2"));
+        assert!(html.contains("moa-modern.js?v=m2-3"));
         assert!(!html.contains("<script>"));
         assert!(!html.contains("style=\""));
     }
@@ -801,7 +801,7 @@ mod tests {
         assert!(html.contains(r#"id="upload-dialog""#));
         assert!(html.contains(r#"id="preview-dialog""#));
         assert!(html.contains(r#"id="share-dialog""#));
-        assert!(html.contains("moa-modern.js?v=m2-2"));
+        assert!(html.contains("moa-modern.js?v=m2-3"));
         assert!(!html.contains("<script>"));
         assert!(!html.contains("style=\""));
     }
@@ -809,7 +809,10 @@ mod tests {
     #[test]
     fn footer_links_reflect_signed_in_state() {
         let public_html = render_public_landing(&DesignPrefs::default());
-        assert!(public_html.contains(r##"href="/tbox/login">로그인"##));
+        let public_footer = public_html.split("<footer ").nth(1).unwrap_or("");
+        assert!(public_footer.contains("moa-footer--quiet"));
+        assert!(public_footer.contains(r##"href="/tbox/api/health">서비스 상태"##));
+        assert!(!public_footer.contains(r##"href="/tbox/login""##));
 
         let user = PageUser {
             username: "admin01".to_string(),
@@ -820,7 +823,13 @@ mod tests {
             can_admin: true,
         };
         let signed_html = render_authenticated_home(&DesignPrefs::default(), &user, 1, 0);
-        assert!(!signed_html.contains(r##"href="/tbox/login""##));
-        assert!(signed_html.contains(r##"href="/tbox/settings">내 계정"##));
+        let signed_footer = signed_html.split("<footer ").nth(1).unwrap_or("");
+        assert!(signed_footer.contains("moa-footer--quiet"));
+        assert!(signed_footer.contains("모아 사내 워크스페이스"));
+        assert!(!signed_footer.contains("moa-logo"));
+        assert!(!signed_footer.contains("우리 회사의 일과 자료를 한곳에 모아."));
+        assert!(!signed_footer.contains("모아 홈"));
+        assert!(!signed_footer.contains("자료실"));
+        assert!(!signed_footer.contains(r##"href="/tbox/login""##));
     }
 }

@@ -1,4 +1,4 @@
-pub const ASSET_VERSION: &str = "m2-2";
+pub const ASSET_VERSION: &str = "m2-3";
 
 /// Shared visual preferences read from allowlisted cookies (`Design.php` compatible).
 #[derive(Debug, Clone)]
@@ -106,15 +106,13 @@ pub fn render_wordmark(with_logo: bool, with_label: bool) -> String {
 }
 
 pub fn render_moa_footer(signed_in: bool) -> String {
-    let wm = render_wordmark(false, true);
-    let links = if signed_in {
-        r##"<a href="/">모아 홈</a> · <a href="/tbox/">자료실</a> · <a href="/tbox/settings">내 계정</a> · <a href="/tbox/api/health">서비스 상태</a>"##
+    if signed_in {
+        r##"<footer class="moa-footer moa-footer--quiet"><span class="moa-footer__meta">모아 사내 워크스페이스</span><span class="legal-links"><a href="/tbox/api/health">서비스 상태</a></span></footer>"##
+            .to_string()
     } else {
-        r##"<a href="/tbox/api/health">서비스 상태</a> · <a href="/tbox/login">로그인</a>"##
-    };
-    format!(
-        r##"<footer class="moa-footer"><a class="moa-logo" href="/">{wm}<span>moa</span></a><p>우리 회사의 일과 자료를 한곳에 모아.</p><p class="legal-links">{links}</p></footer>"##
-    )
+        r##"<footer class="moa-footer moa-footer--quiet"><span class="moa-footer__meta"><strong>모아</strong> · 우리 회사의 일과 자료를 한곳에 모아.</span><span class="legal-links"><a href="/tbox/api/health">서비스 상태</a></span></footer>"##
+            .to_string()
+    }
 }
 
 /// Renders an HTML document using official MOA assets (`app.css`, `design.css`, `moa.css`)
