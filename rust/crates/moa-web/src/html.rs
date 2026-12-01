@@ -23,7 +23,7 @@ pub fn render_shell(title: &str, page_key: &str, body_html: &str) -> String {
     let escaped_title = escape_html(title);
     let escaped_key = escape_html(page_key);
     format!(
-        r#"<!DOCTYPE html>
+        r##"<!DOCTYPE html>
 <html lang="ko">
 <head>
   <meta charset="utf-8">
@@ -54,7 +54,7 @@ pub fn render_shell(title: &str, page_key: &str, body_html: &str) -> String {
   </footer>
 </body>
 </html>
-"#
+"##
     )
 }
 
@@ -75,7 +75,7 @@ mod tests {
     #[test]
     fn shell_contains_landmarks_and_no_inline_scripts_or_styles() {
         let html = render_shell("테스트 <제목>", "launcher", "<p>본문</p>");
-        assert!(html.contains(r#"<a class="skip-link" href="#main-content">"#));
+        assert!(html.contains(r##"<a class="skip-link" href="#main-content">"##));
         assert!(html.contains("<header"));
         assert!(html.contains("<nav"));
         assert!(html.contains(r#"<main id="main-content""#));
