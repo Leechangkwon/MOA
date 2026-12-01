@@ -2,8 +2,8 @@ use std::net::{IpAddr, SocketAddr};
 
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::header::{
-    HeaderMap, HeaderName, HeaderValue, CACHE_CONTROL, CONTENT_SECURITY_POLICY, COOKIE,
-    REFERRER_POLICY, SET_COOKIE, USER_AGENT, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
+    HeaderMap, HeaderName, HeaderValue, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE,
+    COOKIE, REFERRER_POLICY, SET_COOKIE, USER_AGENT, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
 };
 use axum::middleware::Next;
 use axum::http::StatusCode;
@@ -17,7 +17,44 @@ use uuid::Uuid;
 
 use crate::router::AppState;
 
-const CSP_VALUE: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+const CSP_VALUE: &str = "default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+const MESSENGER_CSP_VALUE: &str = "default-src 'self'; connect-src 'self' http://127.0.0.1:43821; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+const TOTP_HTML_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+const TOTP_MANIFEST_CSP: &str =
+    "default-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+
+/// Returns true iff any path segment starts with `.` (or encoded `%2e`), excluding
+/// OAuth discovery endpoints under `/.well-known/`.
+pub fn is_blocked_dot_path(path: &str) -> bool {
+    if matches!(
+        path,
+        "/.well-known/oauth-protected-resource"
+            | "/.well-known/oauth-protected-resource/mcp"
+            | "/.well-known/oauth-authorization-server"
+    ) {
+        return false;
+    }
+    path.split('/').any(|seg| {
+        !seg.is_empty()
+            && (seg.starts_with('.') || seg.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("%2e")))
+    })
+}
+
+/// Returns true iff URL query contains a `v` parameter matching `^[0-9a-z]{6,40}$`
+/// (matching Nginx `map $arg_v $tbox_asset_expires` in `deploy/sites/tbox-common.conf`).
+pub fn has_valid_asset_version(query: Option<&str>) -> bool {
+    let Some(raw) = query else {
+        return false;
+    };
+    raw.split('&').any(|pair| {
+        let Some((k, v)) = pair.split_once('=') else {
+            return false;
+        };
+        k == "v"
+            && (6..=40).contains(&v.len())
+            && v.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'z'))
+    })
+}
 
 pub use moa_core::RequestContext;
 
@@ -39,6 +76,7 @@ pub async fn security_headers(
     let request_id = Uuid::new_v4();
     let method = req.method().clone();
     let path = req.uri().path().to_string();
+    let query = req.uri().query().map(str::to_string);
 
     let peer_ip = req
         .extensions()
@@ -58,13 +96,54 @@ pub async fn security_headers(
         user_agent,
     });
 
+    let mut res = if is_blocked_dot_path(&path) {
+        (StatusCode::NOT_FOUND, "Not Found").into_response()
+    } else {
+        next.run(req).await
+    };
+
     let is_asset = path.starts_with("/tbox/assets/");
-    let mut res = next.run(req).await;
+    let status = res.status();
     let headers = res.headers_mut();
 
-    if !headers.contains_key(CONTENT_SECURITY_POLICY) {
-        headers.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP_VALUE));
+    if path == "/tbox/assets/totp-generator.html" {
+        headers.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(TOTP_HTML_CSP));
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static("public, max-age=3600"));
+    } else if path == "/tbox/assets/totp-generator.webmanifest" {
+        headers.insert(
+            CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(TOTP_MANIFEST_CSP),
+        );
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static("public, max-age=3600"));
+        if status.is_success() || status == StatusCode::NOT_MODIFIED {
+            headers.insert(
+                CONTENT_TYPE,
+                HeaderValue::from_static("application/manifest+json"),
+            );
+        }
+    } else {
+        if !headers.contains_key(CONTENT_SECURITY_POLICY) {
+            let csp = if matches!(path.as_str(), "/tbox/messages" | "/tbox/messages/") {
+                MESSENGER_CSP_VALUE
+            } else {
+                CSP_VALUE
+            };
+            headers.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(csp));
+        }
+        if !headers.contains_key(CACHE_CONTROL) {
+            let cc = if is_asset {
+                if has_valid_asset_version(query.as_deref()) {
+                    "public, max-age=31536000"
+                } else {
+                    "public, max-age=604800"
+                }
+            } else {
+                "no-store"
+            };
+            headers.insert(CACHE_CONTROL, HeaderValue::from_static(cc));
+        }
     }
+
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     if !headers.contains_key(X_FRAME_OPTIONS) {
         headers.insert(X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
@@ -74,19 +153,19 @@ pub async fn security_headers(
         HeaderName::from_static("cross-origin-opener-policy"),
         HeaderValue::from_static("same-origin"),
     );
-    if !headers.contains_key(CACHE_CONTROL) {
-        let cc = if is_asset {
-            "public, max-age=86400"
-        } else {
-            "no-store"
-        };
-        headers.insert(CACHE_CONTROL, HeaderValue::from_static(cc));
-    }
+
+    let log_path = if path.starts_with("/community/pub/") {
+        "/community/pub/[REDACTED]"
+    } else if path.starts_with("/community/memories/s/") {
+        "/community/memories/s/[REDACTED]"
+    } else {
+        path.as_str()
+    };
 
     tracing::info!(
         request_id = %request_id,
         method = %method,
-        path = %path,
+        path = %log_path,
         status = res.status().as_u16(),
         "handled request"
     );
@@ -597,4 +676,40 @@ pub async fn require_admin_sudo(
     }
 
     Ok(sess)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asset_version_validation_matches_nginx_map() {
+        assert!(has_valid_asset_version(Some("v=1700000000")));
+        assert!(has_valid_asset_version(Some("foo=bar&v=abc123def456")));
+        assert!(has_valid_asset_version(Some("v=0123456789012345678901234567890123456789")));
+
+        assert!(!has_valid_asset_version(None));
+        assert!(!has_valid_asset_version(Some("")));
+        assert!(!has_valid_asset_version(Some("v=12345")));
+        assert!(!has_valid_asset_version(Some("v=ABC123")));
+        assert!(!has_valid_asset_version(Some("v=../x")));
+        assert!(!has_valid_asset_version(Some(
+            "v=01234567890123456789012345678901234567890"
+        )));
+    }
+
+    #[test]
+    fn dot_path_blocking_matches_nginx_rules() {
+        assert!(is_blocked_dot_path("/.env"));
+        assert!(is_blocked_dot_path("/tbox/.git/config"));
+        assert!(is_blocked_dot_path("/community/.htaccess"));
+        assert!(is_blocked_dot_path("/tbox/%2eenv"));
+        assert!(is_blocked_dot_path("/tbox/%2Egit/HEAD"));
+
+        assert!(!is_blocked_dot_path("/.well-known/oauth-authorization-server"));
+        assert!(!is_blocked_dot_path("/.well-known/oauth-protected-resource"));
+        assert!(!is_blocked_dot_path("/.well-known/oauth-protected-resource/mcp"));
+        assert!(!is_blocked_dot_path("/tbox/assets/app.css"));
+        assert!(!is_blocked_dot_path("/community/"));
+    }
 }

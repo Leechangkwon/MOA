@@ -11,6 +11,7 @@ use sqlx::FromRow;
 use uuid::Uuid;
 
 use moa_core::RequestContext;
+use moa_web::shell::ShellModule;
 
 use crate::anon::{
     community_anon_label_map, community_anon_person_from_map, community_page_is_anon_fields,
@@ -21,8 +22,7 @@ use crate::authz::{
 };
 use crate::boards_handlers::{
     clean_plain_text, clean_single_line_text, community_board_create, community_page_hide_write,
-    render_cafe_or_board_shell, sql_error_code, target_title_30, to_auth_page_row, to_auth_user,
-    CafeShellParams, CreateBoardInput,
+    sql_error_code, target_title_30, to_auth_page_row, to_auth_user, CreateBoardInput,
 };
 use crate::comments_notify::{
     community_comment_hide_write, community_comment_row, community_comment_row_by_public_id,
@@ -35,6 +35,7 @@ use crate::context::{
 use crate::shared_sql::{
     community_page_is_anon, community_page_row, community_page_row_by_id, load_user_permissions,
 };
+use crate::shell_views::{render_community_app_shell, CommunityAppShellParams};
 
 /// Maximum open reports allowed per user.
 const MAX_OPEN_REPORTS: i64 = 10;
@@ -572,48 +573,45 @@ pub async fn reports_page(
         Err(resp) => return resp,
     };
 
-    let body_html = r##"<section class="comm-board-head">
-  <div class="comm-board-head__top">
-    <div>
-      <h1>신고 처리</h1>
-      <p class="muted">접수된 게시글·댓글 신고를 검토하고 조치합니다.</p>
-    </div>
-  </div>
-</section>
-<div id="msg" class="msg" hidden></div>
-<div id="reports-tabs"></div>
-<div class="table-wrap">
-  <table class="table">
-    <thead>
-      <tr>
-        <th scope="col">대상</th>
-        <th scope="col">사유</th>
-        <th scope="col">신고자</th>
-        <th scope="col">접수 시각</th>
-        <th scope="col">상태</th>
-      </tr>
-    </thead>
-    <tbody id="reports-body"></tbody>
-  </table>
-</div>
-<p id="reports-empty" class="muted" hidden>열린 신고가 없습니다.</p>
-<aside id="report-pane" class="task-pane" aria-label="신고 처리" hidden></aside>"##;
+    let body_html = r##"    <header class="page-head">
+      <div class="page-head__text">
+        <h1 class="page-head__title">신고함</h1>
+        <p class="page-head__sub">카페 글 · 댓글에 들어온 신고를 처리해요. 익명게시판의 쓴 사람은 이름표로만 보이고, 「작성자 확인」은 감사 기록에 남아요.</p>
+      </div>
+    </header>
 
-    let html = render_cafe_or_board_shell(
+    <p id="msg" class="msg" role="alert" aria-live="polite"></p>
+
+    <div id="reports-tabs"></div>
+
+    <div class="table-wrap">
+      <table class="files">
+        <thead>
+          <tr><th>대상</th><th>사유</th><th>신고자</th><th>신고 수</th><th>시각</th><th>상태</th></tr>
+        </thead>
+        <tbody id="reports-body"></tbody>
+      </table>
+    </div>
+    <p id="reports-empty" class="muted" hidden>열린 신고가 없습니다.</p>
+
+    <aside id="report-pane" class="task-pane" aria-label="신고 처리" hidden></aside>"##;
+
+    let html = render_community_app_shell(
         &state,
         &headers,
         &session,
-        CafeShellParams {
-            title: "신고 처리",
-            page_key: "community-reports",
-            area: "cafe",
-            help_key: "community-reports",
+        CommunityAppShellParams {
+            module: ShellModule::Community,
+            cafe_area: true,
+            title: "신고함",
             active_nav: "community-reports",
-            board_title: None,
-            extra_css: &[],
-            extra_scripts_defer: &[],
-            extra_scripts_module: &["community/editor.js"],
+            page_key: "community-reports",
+            help_key: Some("community-board"),
+            msg_top: true,
+            page_kind: None,
             body_html,
+            extra_defer_scripts: &[],
+            page_css: &["community/community.css"],
         },
     )
     .await;
@@ -1328,47 +1326,43 @@ pub async fn board_requests_page(
         Err(resp) => return resp,
     };
 
-    let body_html = r##"<section class="comm-board-head">
-  <div class="comm-board-head__top">
-    <div>
-      <h1>게시판 요청</h1>
-      <p class="muted">구성원이 요청한 새 카페 게시판을 검토하고 생성하거나 반려합니다.</p>
-    </div>
-  </div>
-</section>
-<div id="msg" class="msg" hidden></div>
-<div id="requests-tabs"></div>
-<div class="table-wrap">
-  <table class="table">
-    <thead>
-      <tr>
-        <th scope="col">이름 · 목적</th>
-        <th scope="col">유형</th>
-        <th scope="col">요청자</th>
-        <th scope="col">요청 시각</th>
-        <th scope="col">결정</th>
-      </tr>
-    </thead>
-    <tbody id="requests-body"></tbody>
-  </table>
-</div>
-<p id="requests-empty" class="muted" hidden>열린 요청이 없습니다.</p>"##;
+    let body_html = r##"    <header class="page-head">
+      <div class="page-head__text">
+        <h1 class="page-head__title">게시판 요청</h1>
+        <p class="page-head__sub">직원이 보낸 「게시판 만들어 주세요」 요청이에요. 만들면 「우리 공간」 카페에 게시판이 생기고 요청한 사람에게 알림이 가요.</p>
+      </div>
+    </header>
 
-    let html = render_cafe_or_board_shell(
+    <p id="msg" class="msg" role="alert" aria-live="polite"></p>
+
+    <div id="requests-tabs"></div>
+
+    <div class="table-wrap">
+      <table class="files">
+        <thead>
+          <tr><th>이름</th><th>쓰임</th><th>요청한 사람</th><th>시각</th><th>상태</th><th>동작</th></tr>
+        </thead>
+        <tbody id="requests-body"></tbody>
+      </table>
+    </div>
+    <p id="requests-empty" class="muted" hidden>열린 요청이 없습니다.</p>"##;
+
+    let html = render_community_app_shell(
         &state,
         &headers,
         &session,
-        CafeShellParams {
+        CommunityAppShellParams {
+            module: ShellModule::Community,
+            cafe_area: true,
             title: "게시판 요청",
-            page_key: "community-board-requests",
-            area: "cafe",
-            help_key: "community-board-requests",
             active_nav: "community-board-requests",
-            board_title: None,
-            extra_css: &[],
-            extra_scripts_defer: &[],
-            extra_scripts_module: &["community/editor.js"],
+            page_key: "community-board-requests",
+            help_key: Some("community-board"),
+            msg_top: true,
+            page_kind: None,
             body_html,
+            extra_defer_scripts: &[],
+            page_css: &["community/community.css"],
         },
     )
     .await;

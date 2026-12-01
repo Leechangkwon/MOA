@@ -5,7 +5,7 @@ use axum::extract::{DefaultBodyLimit, Extension, Query, State};
 use axum::http::{header::CACHE_CONTROL, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::middleware;
 use axum::response::{Html, IntoResponse, Json, Redirect, Response};
-use axum::routing::{delete, get, patch, post, put};
+use axum::routing::{any, delete, get, patch, post, put};
 use axum::Router;
 use chrono::Utc;
 use moa_core::authz::{can_admin, next_forced_step};
@@ -448,6 +448,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/tbox/api/messages/{id}", get(messenger_handlers::get_peer_messages).post(messenger_handlers::post_peer_message).patch(messenger_handlers::patch_peer_messages_read))
         .route("/api/messages/{id}", get(messenger_handlers::get_peer_messages).post(messenger_handlers::post_peer_message).patch(messenger_handlers::patch_peer_messages_read))
         .route("/community/whiteboard-relay", get(whiteboard_relay::whiteboard_relay_ws))
+        .route("/assets", any(legacy_assets_redirect))
+        .route("/assets/", any(legacy_assets_redirect))
+        .route("/assets/{*path}", any(legacy_assets_redirect))
         .nest_service("/tbox/assets/rust", rust_assets_service)
         .nest_service("/tbox/assets", public_assets_service)
         .fallback(not_found_fallback)
@@ -468,6 +471,7 @@ pub fn build_router(state: AppState) -> Router {
 
 pub fn to_page_user(u: &moa_db::models::UserRow) -> PageUser {
     PageUser {
+        id: u.id,
         username: u.username.clone(),
         display_name: u.display_name.clone(),
         role: u.role.clone(),
@@ -710,6 +714,17 @@ async fn time_check() -> Json<TimeResponse> {
 
 async fn favicon_redirect() -> Response {
     Redirect::permanent("/tbox/assets/moa-favicon.svg").into_response()
+}
+
+async fn legacy_assets_redirect(uri: Uri) -> Response {
+    let raw_pq = uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/assets/");
+    let suffix = raw_pq.strip_prefix("/assets").unwrap_or("/");
+    let dest = if suffix.is_empty() || suffix.starts_with('?') {
+        format!("/tbox/assets/{suffix}")
+    } else {
+        format!("/tbox/assets{suffix}")
+    };
+    Redirect::permanent(&dest).into_response()
 }
 
 async fn not_found_fallback(headers: HeaderMap, uri: Uri) -> Response {

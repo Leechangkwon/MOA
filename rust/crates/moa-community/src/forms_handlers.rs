@@ -9,9 +9,9 @@ use moa_core::authz::PermissionSpec;
 use moa_core::RequestContext;
 use moa_db::models::UserRow;
 use moa_web::html::escape_html;
+use moa_web::shell::ShellModule;
 
 use crate::authz::{decide_form_submit, FormViewRow, MSG_NOT_FOUND};
-use crate::boards_handlers::{render_cafe_or_board_shell, CafeShellParams};
 use crate::context::{
     audit_community, bad_req, json_err, no_store_html, parse_uuid_str, require_community,
     CommunityState,
@@ -23,6 +23,7 @@ use crate::db_props::{
     to_auth_user_from_row, DbRow, FormSubmitError, PropDef,
 };
 use crate::shared_sql::{community_page_row_by_id, load_user_permissions, PageRow};
+use crate::shell_views::{render_community_app_shell, CommunityAppShellParams};
 
 const MSG_BAD_REQUEST: &str = "입력한 내용을 다시 확인해 주세요";
 
@@ -244,21 +245,22 @@ pub async fn form_view(
 </form></section>"#
     );
 
-    let html = render_cafe_or_board_shell(
+    let html = render_community_app_shell(
         &state,
         &headers,
         &sess,
-        CafeShellParams {
+        CommunityAppShellParams {
+            module: ShellModule::Community,
+            cafe_area: false,
             title: page_title,
-            page_key: "community-form",
-            area: "community",
-            help_key: "community-form",
             active_nav: "community",
-            board_title: None,
-            extra_css: &["community/community.css"],
-            extra_scripts_defer: &["community/forms.js"],
-            extra_scripts_module: &[],
+            page_key: "community-form",
+            help_key: Some("community-form"),
+            msg_top: false,
+            page_kind: None,
             body_html: &body_html,
+            extra_defer_scripts: &["community/forms.js"],
+            page_css: &["community/community.css"],
         },
     )
     .await;

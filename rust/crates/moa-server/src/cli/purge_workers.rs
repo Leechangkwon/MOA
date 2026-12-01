@@ -875,94 +875,141 @@ pub async fn cmd_memories_cleanup(args: &[String]) -> i32 {
 
 // ─── 4. cmd_privacy_purge (scripts/privacy_purge.php) ────────────────────────
 
-fn json_i64(val: &Value, keys: &[&str]) -> i64 {
-    for k in keys {
-        if let Some(v) = val.get(*k) {
-            if let Some(n) = v.as_i64() {
-                return n;
-            }
-            if let Some(s) = v.as_str() {
-                if let Ok(n) = s.parse::<i64>() {
-                    return n;
-                }
-            }
-        }
-    }
-    0
+#[derive(Debug, FromRow)]
+struct ExpiredPurgeRow {
+    item: String,
+    n: i64,
+    ref_name: Option<String>,
 }
 
-fn collect_unlink_targets(val: &Value, keys: &[&str]) -> Vec<String> {
-    let mut out = Vec::new();
-    for k in keys {
-        if let Some(arr) = val.get(*k).and_then(Value::as_array) {
-            for item in arr {
-                if let Some(s) = item.as_str() {
-                    if !s.trim().is_empty() {
-                        out.push(s.trim().to_string());
-                    }
-                } else if let Some(obj) = item.as_object() {
-                    for sub in ["stored_name", "id", "media_id", "path", "name"] {
-                        if let Some(s) = obj.get(sub).and_then(Value::as_str) {
-                            if !s.trim().is_empty() {
-                                out.push(s.trim().to_string());
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    out
+#[derive(Debug, FromRow)]
+struct AccountPurgeRow {
+    account_id: i64,
+    item: String,
+    n: i64,
+    ref_name: Option<String>,
 }
 
-async fn privacy_purge_unlink(
-    storage_dir: &Path,
-    targets: &[String],
-) -> (usize, Vec<Map<String, Value>>) {
-    let memories_dir = storage_dir.join("memories");
-    let mut removed = 0usize;
-    let mut failures = Vec::new();
+#[derive(Debug, Default, PartialEq, Eq)]
+struct AccountPurgeGroup {
+    counts: BTreeMap<String, i64>,
+    files: usize,
+    skip: Option<String>,
+}
 
-    for raw in targets {
-        let entry = raw.trim();
-        if entry.is_empty() {
+fn classify_expired_rows(rows: &[ExpiredPurgeRow]) -> (BTreeMap<String, i64>, Vec<(String, String)>) {
+    let mut counts = BTreeMap::new();
+    let mut files = Vec::new();
+    for row in rows {
+        if row.item == "assist_file" || row.item == "memory_file" {
+            if let Some(ref_name) = row.ref_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                files.push((row.item.clone(), ref_name.to_string()));
+            }
             continue;
         }
-        let target_path = if Uuid::parse_str(entry).is_ok() {
-            Ok(memories_dir.join(entry))
-        } else if let Some(rest) = entry.strip_prefix("memories/") {
-            if Uuid::parse_str(rest).is_ok() {
-                Ok(memories_dir.join(rest))
-            } else {
-                Err(format!("invalid memory file entry: {entry}"))
-            }
-        } else if is_valid_uuid_v4_stored_name(entry) {
-            shard_path_for(storage_dir, entry, "")
-        } else {
-            Err(format!("unrecognized purge file target: {entry}"))
-        };
-
-        match target_path {
-            Ok(path) => match remove_regular_file_if_exists(&path).await {
-                Ok(()) => removed += 1,
-                Err(e) => {
-                    let mut m = Map::new();
-                    m.insert("target".to_string(), json!(entry));
-                    m.insert("error".to_string(), json!(e));
-                    failures.push(m);
-                }
-            },
-            Err(e) => {
-                let mut m = Map::new();
-                m.insert("target".to_string(), json!(entry));
-                m.insert("error".to_string(), json!(e));
-                failures.push(m);
-            }
-        }
+        counts.insert(row.item.clone(), row.n);
     }
+    (counts, files)
+}
 
-    (removed, failures)
+fn classify_account_rows(rows: &[AccountPurgeRow]) -> (BTreeMap<i64, AccountPurgeGroup>, Vec<(String, String)>) {
+    let mut accounts: BTreeMap<i64, AccountPurgeGroup> = BTreeMap::new();
+    let mut files = Vec::new();
+    for row in rows {
+        let entry = accounts.entry(row.account_id).or_default();
+        if row.item == "memory_file" {
+            if let Some(ref_name) = row.ref_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                files.push((row.item.clone(), ref_name.to_string()));
+                entry.files += 1;
+            }
+            continue;
+        }
+        if row.item == "still_active" || row.item == "name_conflict" {
+            entry.skip = Some(row.item.clone());
+            continue;
+        }
+        entry.counts.insert(row.item.clone(), row.n);
+    }
+    (accounts, files)
+}
+
+fn format_purge_line(label: &str, counts: &BTreeMap<String, i64>) -> String {
+    if counts.is_empty() {
+        format!("{label} (없음)")
+    } else {
+        let parts: Vec<String> = counts.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        format!("{label} {}", parts.join(" "))
+    }
+}
+
+async fn privacy_purge_unlink_one(
+    storage_dir: &Path,
+    kind: &str,
+    name: &str,
+) -> Result<(), String> {
+    let trimmed = name.trim();
+    match kind {
+        "memory_file" => {
+            if Uuid::parse_str(trimmed).is_err() {
+                return Err(format!("사진 파일 이름이 UUID가 아니다: {trimmed}"));
+            }
+            let memories_dir = storage_dir.join("memories");
+            if let Ok(meta) = std::fs::symlink_metadata(&memories_dir) {
+                if meta.file_type().is_symlink() {
+                    return Err("memories storage dir must not be a symlink".to_string());
+                }
+            }
+            remove_regular_file_if_exists(&memories_dir.join(trimmed)).await
+        }
+        "assist_file" => {
+            if !is_valid_stored_name(trimmed) {
+                return Err(format!("AI 그림 파일 이름이 저장 이름 모양이 아니다: {trimmed}"));
+            }
+            if let Ok(meta) = std::fs::symlink_metadata(storage_dir) {
+                if meta.file_type().is_symlink() {
+                    return Err("storage_dir must not be a symlink".to_string());
+                }
+            }
+            let path = storage_path_for(storage_dir, trimmed).map_err(|e| e.to_string())?;
+            remove_regular_file_if_exists(&path).await
+        }
+        _ => Err(format!("알 수 없는 파일 종류: {kind}")),
+    }
+}
+
+async fn log_privacy_purge_failed(
+    pool: &PgPool,
+    audit_log_file: &Path,
+    max_rows: i32,
+    max_accounts: i32,
+    extra_key: Option<(&str, i64)>,
+) {
+    let mut detail = json!({
+        "route": "cli:privacy_purge",
+        "max": max_rows,
+        "accounts": max_accounts,
+    });
+    if let (Some((k, v)), Some(obj)) = (extra_key, detail.as_object_mut()) {
+        obj.insert(k.to_string(), json!(v));
+    }
+    let err_audit = AuditInput {
+        request_id: Uuid::new_v4(),
+        actor_id: None,
+        actor_name: Some("batch:privacy_purge"),
+        actor_role: Some("System"),
+        action: "privacy.purge",
+        target_type: Some("system"),
+        target_id: None,
+        target_name: Some("privacy_retention"),
+        access_level: None,
+        result: "error",
+        reason: Some("purge_failed"),
+        ip: None,
+        user_agent: None,
+        detail: Some(&detail),
+        summary: "보관 기간이 지난 기록을 파기하던 중 오류가 나서 멈췄습니다 (점검 필요)",
+    };
+    let _ = insert_audit_with_pool(pool, audit_log_file, &err_audit).await;
 }
 
 pub async fn cmd_privacy_purge(args: &[String]) -> i32 {
@@ -1000,7 +1047,7 @@ pub async fn cmd_privacy_purge(args: &[String]) -> i32 {
 
     let prefix = if run { "" } else { "[dry] " };
 
-    // ── ① 보관 기간 만료 레코드 (privacy_purge_expired + invite_requests) ───────
+    // ── ① 보관 기간 만료 레코드 (트랜잭션 안에서 파일 먼저 삭제 후 commit) ─────
     let mut tx1 = match owner_pool.begin().await {
         Ok(t) => t,
         Err(e) => {
@@ -1009,83 +1056,69 @@ pub async fn cmd_privacy_purge(args: &[String]) -> i32 {
         }
     };
 
-    let expired_raw: Option<Value> = match sqlx::query_scalar(
-        "SELECT to_jsonb(r) FROM public.privacy_purge_expired($1, $2) AS r",
+    let raw_expired = match sqlx::query_as::<_, ExpiredPurgeRow>(
+        "SELECT item, n, ref AS ref_name FROM public.privacy_purge_expired($1, $2)",
     )
     .bind(!run)
     .bind(max_rows)
-    .fetch_optional(&mut *tx1)
+    .fetch_all(&mut *tx1)
     .await
     {
         Ok(v) => v,
         Err(e) => {
             let _ = tx1.rollback().await;
             eprintln!("[privacy_purge] privacy_purge_expired failed: {e}");
-            let err_detail = json!({ "route": "cli:privacy_purge", "phase": "expired", "error": e.to_string() });
-            let err_audit = AuditInput {
-                request_id: Uuid::new_v4(),
-                actor_id: None,
-                actor_name: Some("batch:privacy_purge"),
-                actor_role: Some("System"),
-                action: "privacy.purge",
-                target_type: Some("system"),
-                target_id: None,
-                target_name: Some("privacy_retention"),
-                access_level: None,
-                result: "error",
-                reason: Some("purge_failed"),
-                ip: None,
-                user_agent: None,
-                detail: Some(&err_detail),
-                summary: "보관 기간이 지난 기록을 파기하던 중 오류가 나서 멈췄습니다 (점검 필요)",
-            };
-            let _ = insert_audit_with_pool(&owner_pool, &cfg.audit_log_file, &err_audit).await;
+            if run {
+                log_privacy_purge_failed(&owner_pool, &cfg.audit_log_file, max_rows, max_accounts, None).await;
+            }
             return super::EXIT_FAIL;
         }
     };
 
-    let exp_val = expired_raw
-        .as_ref()
-        .and_then(|v| v.get("privacy_purge_expired"))
-        .or(expired_raw.as_ref())
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    let counts_obj = exp_val.get("counts").unwrap_or(&exp_val);
+    let (mut expired_counts, expired_files) = classify_expired_rows(&raw_expired);
+    let expired_file_count = expired_files.len();
+    if run {
+        for (kind, name) in &expired_files {
+            if let Err(e) = privacy_purge_unlink_one(&cfg.storage_dir, kind, name).await {
+                let _ = tx1.rollback().await;
+                eprintln!("[privacy_purge] unlink expired file failed ({kind}): {e}");
+                log_privacy_purge_failed(&owner_pool, &cfg.audit_log_file, max_rows, max_accounts, None).await;
+                return super::EXIT_FAIL;
+            }
+        }
+        if let Err(e) = tx1.commit().await {
+            eprintln!("[privacy_purge] commit tx1 failed: {e}");
+            log_privacy_purge_failed(&owner_pool, &cfg.audit_log_file, max_rows, max_accounts, None).await;
+            return super::EXIT_FAIL;
+        }
+    } else {
+        let _ = tx1.rollback().await;
+    }
 
-    let c_member_messages = json_i64(counts_obj, &["member_messages"]);
-    let c_member_ai_assists = json_i64(counts_obj, &["member_ai_assists"]);
-    let c_member_ai_turns = json_i64(counts_obj, &["member_ai_turns"]);
-    let c_member_ai_threads = json_i64(counts_obj, &["member_ai_threads"]);
-    let c_community_messages = json_i64(counts_obj, &["community_messages"]);
-    let c_community_gpt_turns = json_i64(counts_obj, &["community_gpt_turns"]);
-    let c_community_ai_log = json_i64(counts_obj, &["community_ai_log"]);
-    let c_community_ai_requests = json_i64(counts_obj, &["community_ai_requests"]);
-    let c_memory_posts = json_i64(counts_obj, &["memory_posts"]);
-    let c_travel_plans = json_i64(counts_obj, &["travel_plans"]);
-    let c_audit_logs = json_i64(counts_obj, &["audit_logs"]);
-
-    let expired_files = collect_unlink_targets(
-        &exp_val,
-        &["files", "unlink_files", "memory_files", "ai_files", "media_files"],
-    );
-
+    // ── ①-2 초대 요청 (사이트 H2) ─────────────────────────────────────────────
     let invite_has_table: bool = sqlx::query_scalar(
         "SELECT to_regclass('public.invite_requests') IS NOT NULL",
     )
-    .fetch_one(&mut *tx1)
+    .fetch_one(&owner_pool)
     .await
     .unwrap_or(false);
 
-    let invite_count: i64 = if invite_has_table {
-        if !run {
+    if invite_has_table {
+        let mut tx_inv = match owner_pool.begin().await {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("[privacy_purge] begin invite tx failed: {e}");
+                return super::EXIT_FAIL;
+            }
+        };
+        let inv_res: Result<i64, sqlx::Error> = if !run {
             sqlx::query_scalar(
                 "SELECT COUNT(*)::BIGINT FROM public.invite_requests
                  WHERE (decided_at IS NOT NULL AND decided_at < now() - interval '30 days')
                     OR (decided_at IS NULL AND created_at < now() - interval '30 days')",
             )
-            .fetch_one(&mut *tx1)
+            .fetch_one(&mut *tx_inv)
             .await
-            .unwrap_or(0)
         } else {
             sqlx::query_scalar(
                 "WITH d AS (
@@ -1102,44 +1135,29 @@ pub async fn cmd_privacy_purge(args: &[String]) -> i32 {
                 SELECT COUNT(*)::BIGINT FROM d",
             )
             .bind(max_rows)
-            .fetch_one(&mut *tx1)
+            .fetch_one(&mut *tx_inv)
             .await
-            .unwrap_or(0)
+        };
+        match inv_res {
+            Ok(cnt) => {
+                expired_counts.insert("invite_requests".to_string(), cnt);
+                if let Err(e) = tx_inv.commit().await {
+                    eprintln!("[privacy_purge] commit invite tx failed: {e}");
+                    return super::EXIT_FAIL;
+                }
+            }
+            Err(e) => {
+                let _ = tx_inv.rollback().await;
+                eprintln!("[privacy_purge] invite_requests purge failed: {e}");
+                if run {
+                    log_privacy_purge_failed(&owner_pool, &cfg.audit_log_file, max_rows, max_accounts, None).await;
+                }
+                return super::EXIT_FAIL;
+            }
         }
-    } else {
-        0
-    };
-
-    if run {
-        if let Err(e) = tx1.commit().await {
-            eprintln!("[privacy_purge] commit tx1 failed: {e}");
-            return super::EXIT_FAIL;
-        }
-    } else {
-        let _ = tx1.rollback().await;
     }
 
-    let mut had_failure = false;
-    let mut expired_file_failures = Vec::new();
-    let expired_file_count = if run {
-        let (removed, fails) = privacy_purge_unlink(&cfg.storage_dir, &expired_files).await;
-        if !fails.is_empty() {
-            had_failure = true;
-            expired_file_failures = fails;
-        }
-        removed
-    } else {
-        expired_files.len()
-    };
-
-    println!(
-        "{prefix}보관 기간 정리: member_messages={c_member_messages} member_ai_assists={c_member_ai_assists} member_ai_turns={c_member_ai_turns} member_ai_threads={c_member_ai_threads} community_messages={c_community_messages} community_gpt_turns={c_community_gpt_turns} community_ai_log={c_community_ai_log} community_ai_requests={c_community_ai_requests} memory_posts={c_memory_posts} travel_plans={c_travel_plans} audit_logs={c_audit_logs} 파일={expired_file_count}"
-    );
-    if invite_count > 0 {
-        println!("{prefix}초대 요청 정리: invite_requests={invite_count}");
-    }
-
-    // ── ② 탈퇴 처리 후 30일 경과 계정 익명화 (privacy_purge_accounts) ────────
+    // ── ② 탈퇴 처리 후 30일 경과 계정 익명화 (트랜잭션 안에서 파일 먼저 삭제) ─
     let mut tx2 = match owner_pool.begin().await {
         Ok(t) => t,
         Err(e) => {
@@ -1148,8 +1166,8 @@ pub async fn cmd_privacy_purge(args: &[String]) -> i32 {
         }
     };
 
-    let account_rows: Vec<Value> = match sqlx::query_scalar(
-        "SELECT to_jsonb(r) FROM public.privacy_purge_accounts($1, $2) AS r",
+    let raw_accounts = match sqlx::query_as::<_, AccountPurgeRow>(
+        "SELECT account_id, item, n, ref AS ref_name FROM public.privacy_purge_accounts($1, $2)",
     )
     .bind(!run)
     .bind(max_accounts)
@@ -1160,279 +1178,215 @@ pub async fn cmd_privacy_purge(args: &[String]) -> i32 {
         Err(e) => {
             let _ = tx2.rollback().await;
             eprintln!("[privacy_purge] privacy_purge_accounts failed: {e}");
+            if run {
+                log_privacy_purge_failed(&owner_pool, &cfg.audit_log_file, max_rows, max_accounts, None).await;
+            }
             return super::EXIT_FAIL;
         }
     };
 
+    let (account_groups, account_files) = classify_account_rows(&raw_accounts);
     if run {
+        for (kind, name) in &account_files {
+            if let Err(e) = privacy_purge_unlink_one(&cfg.storage_dir, kind, name).await {
+                let _ = tx2.rollback().await;
+                eprintln!("[privacy_purge] unlink account file failed ({kind}): {e}");
+                log_privacy_purge_failed(&owner_pool, &cfg.audit_log_file, max_rows, max_accounts, None).await;
+                return super::EXIT_FAIL;
+            }
+        }
         if let Err(e) = tx2.commit().await {
             eprintln!("[privacy_purge] commit tx2 failed: {e}");
+            log_privacy_purge_failed(&owner_pool, &cfg.audit_log_file, max_rows, max_accounts, None).await;
             return super::EXIT_FAIL;
         }
     } else {
         let _ = tx2.rollback().await;
     }
 
-    let mut account_file_failures = Vec::new();
-    let mut account_audit_events: Vec<Value> = Vec::new();
+    // ── ③ 첨부파일 대기열 비우기 (커밋 이후) ──────────────────────────────────
+    let att_queue_ready: bool = sqlx::query_scalar(
+        "SELECT to_regclass('community.page_attachment_purge_queue') IS NOT NULL",
+    )
+    .fetch_one(&owner_pool)
+    .await
+    .unwrap_or(false);
 
-    if account_rows.is_empty() {
+    let (att_removed, att_failures) = if !run {
+        let queued_att: i64 = if att_queue_ready {
+            sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM community.page_attachment_purge_queue")
+                .fetch_one(&owner_pool)
+                .await
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        if att_queue_ready {
+            println!("[dry] 대기열의 문서 첨부 파일: {queued_att}개(이번 탈퇴 문서의 첨부는 --run 때 대기열에 들어간다)");
+        }
+        (0usize, Vec::new())
+    } else if att_queue_ready {
+        drain_attachment_purge_queue(&owner_pool, &cfg.storage_dir, max_rows as i64).await
+    } else {
+        (0usize, Vec::new())
+    };
+
+    // ── 요약 출력 ────────────────────────────────────────────────────────────
+    println!(
+        "{} 파일={}",
+        format_purge_line(&format!("{prefix}보관 기간 정리:"), &expired_counts),
+        expired_file_count
+    );
+    let mut anonymized: usize = 0;
+    if account_groups.is_empty() {
         println!("{prefix}탈퇴 계정: 대상 없음");
     } else {
-        for raw_row in &account_rows {
-            let row = raw_row.get("privacy_purge_accounts").unwrap_or(raw_row);
-            let uid = json_i64(row, &["user_id", "id"]);
-            let username = row
-                .get("username")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("user#{uid}"));
-            let status = row
-                .get("status")
-                .or_else(|| row.get("outcome"))
-                .or_else(|| row.get("result"))
-                .and_then(Value::as_str)
-                .unwrap_or("purged");
-
-            let skip_reason = row
-                .get("skip_reason")
-                .or_else(|| row.get("reason"))
-                .and_then(Value::as_str)
-                .or(match status {
-                    "still_active" => Some("still_active"),
-                    "name_conflict" => Some("name_conflict"),
-                    _ => None,
-                });
-
-            if let Some(reason) = skip_reason {
-                println!("{prefix}탈퇴 계정 #{uid}: 건너뜀 ({reason})");
-                if run {
-                    let summary = if reason == "still_active" {
-                        format!(
-                            "탈퇴 처리한 계정 「{username}」 이(가) 다시 활성 상태라 배치가 익명화하지 않고 건너뛰었습니다 (점검 필요)"
-                        )
-                    } else {
-                        format!(
-                            "탈퇴 계정 「{username}」 을(를) 익명화하려 했지만 바꿀 아이디를 다른 계정이 이미 써서 건너뛰었습니다 (점검 필요)"
-                        )
-                    };
-                    let detail = json!({
-                        "route": "cli:privacy_purge",
-                        "user_id": uid,
-                        "reason": reason,
-                    });
-                    let skip_audit = AuditInput {
-                        request_id: Uuid::new_v4(),
-                        actor_id: None,
-                        actor_name: Some("batch:privacy_purge"),
-                        actor_role: Some("System"),
-                        action: "account.purge",
-                        target_type: Some("user"),
-                        target_id: Some(uid),
-                        target_name: Some(&username),
-                        access_level: None,
-                        result: "error",
-                        reason: Some(reason),
-                        ip: None,
-                        user_agent: None,
-                        detail: Some(&detail),
-                        summary: &summary,
-                    };
-                    let _ =
-                        insert_audit_with_pool(&owner_pool, &cfg.audit_log_file, &skip_audit).await;
-                }
+        for (uid, info) in &account_groups {
+            if let Some(skip) = info.skip.as_deref() {
+                println!("{prefix}탈퇴 계정 #{uid}: 건너뜀({skip})");
                 continue;
             }
-
-            let acc_counts = row.get("counts").unwrap_or(row);
-            let m_posts = json_i64(acc_counts, &["memory_posts"]);
-            let t_plans = json_i64(acc_counts, &["travel_plans"]);
-            let p_pages = json_i64(acc_counts, &["personal_pages"]);
-            let d_keys = json_i64(acc_counts, &["device_keys", "passkeys"]);
-            let p_keys = json_i64(acc_counts, &["program_keys", "api_tokens"]);
-            let anon = json_i64(acc_counts, &["anonymized"]);
-            let acc_files = collect_unlink_targets(
-                row,
-                &["files", "unlink_files", "memory_files", "ai_files"],
-            );
-
-            let acc_file_count = if run {
-                let (removed, fails) = privacy_purge_unlink(&cfg.storage_dir, &acc_files).await;
-                if !fails.is_empty() {
-                    had_failure = true;
-                    account_file_failures.extend(fails);
-                }
-                removed
-            } else {
-                acc_files.len()
-            };
-
+            anonymized += 1;
             println!(
-                "{prefix}탈퇴 계정 #{uid}: memory_posts={m_posts} travel_plans={t_plans} personal_pages={p_pages} device_keys={d_keys} program_keys={p_keys} anonymized={anon} 파일={acc_file_count}"
+                "{} 파일={}",
+                format_purge_line(&format!("{prefix}탈퇴 계정 #{uid}:"), &info.counts),
+                info.files
             );
-
-            if run {
-                let detail = json!({
-                    "route": "cli:privacy_purge",
-                    "user_id": uid,
-                    "memory_posts": m_posts,
-                    "travel_plans": t_plans,
-                    "personal_pages": p_pages,
-                    "device_keys": d_keys,
-                    "program_keys": p_keys,
-                    "anonymized": anon,
-                    "files": acc_file_count,
-                });
-                let summary = format!(
-                    "배치가 탈퇴 처리 30일이 지난 계정 「{username}」 을(를) 익명화하고 개인 공간 자료를 삭제했습니다 (건수는 상세 기록)"
-                );
-                let acc_audit = AuditInput {
-                    request_id: Uuid::new_v4(),
-                    actor_id: None,
-                    actor_name: Some("batch:privacy_purge"),
-                    actor_role: Some("System"),
-                    action: "account.purge",
-                    target_type: Some("user"),
-                    target_id: Some(uid),
-                    target_name: Some(&username),
-                    access_level: None,
-                    result: "allow",
-                    reason: None,
-                    ip: None,
-                    user_agent: None,
-                    detail: Some(&detail),
-                    summary: &summary,
-                };
-                if let Err(e) =
-                    insert_audit_with_pool(&owner_pool, &cfg.audit_log_file, &acc_audit).await
-                {
-                    eprintln!("[privacy_purge] account.purge audit failed: {e}");
-                    had_failure = true;
-                }
-                account_audit_events.push(detail);
-            }
+        }
+    }
+    if run && att_queue_ready {
+        if att_failures.is_empty() {
+            println!("문서 첨부 파일: {att_removed}개 지움");
+        } else {
+            println!("문서 첨부 파일: {att_removed}개 지움 · 실패 {}개(다음 실행이 다시)", att_failures.len());
         }
     }
 
-    // ── ③ 첨부파일 대기열 비우기 (커밋 이후) ──────────────────────────────────
     if !run {
-        let queued_att: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*)::BIGINT FROM community.page_attachment_purge_queue",
-        )
-        .fetch_one(&owner_pool)
-        .await
-        .unwrap_or(0);
-        println!("[dry] 대기열의 문서 첨부 파일: {queued_att}개");
         return super::EXIT_OK;
     }
 
-    let (att_removed, att_failures) =
-        drain_attachment_purge_queue(&owner_pool, &cfg.storage_dir, max_rows as i64).await;
-    if !att_failures.is_empty() {
-        had_failure = true;
-    }
-    println!("문서 첨부 파일: {att_removed}개 지움");
-
-    // ── ④ privacy.purge 감사 기록 ─────────────────────────────────────────────
-    let total_expired = c_member_messages
-        + c_member_ai_assists
-        + c_member_ai_turns
-        + c_member_ai_threads
-        + c_community_messages
-        + c_community_gpt_turns
-        + c_community_ai_log
-        + c_community_ai_requests
-        + c_memory_posts
-        + c_travel_plans
-        + c_audit_logs
-        + invite_count;
-
-    if had_failure {
-        let mut all_att_fails = expired_file_failures;
-        all_att_fails.extend(account_file_failures);
-        all_att_fails.extend(att_failures);
-        let detail = json!({
-            "route": "cli:privacy_purge",
-            "counts": {
-                "member_messages": c_member_messages,
-                "member_ai_assists": c_member_ai_assists,
-                "member_ai_turns": c_member_ai_turns,
-                "member_ai_threads": c_member_ai_threads,
-                "community_messages": c_community_messages,
-                "community_gpt_turns": c_community_gpt_turns,
-                "community_ai_log": c_community_ai_log,
-                "community_ai_requests": c_community_ai_requests,
-                "memory_posts": c_memory_posts,
-                "travel_plans": c_travel_plans,
-                "audit_logs": c_audit_logs,
-                "invite_requests": invite_count,
-            },
-            "attachment_files": att_removed,
-            "attachment_failures": all_att_fails,
-        });
-        let err_audit = AuditInput {
-            request_id: Uuid::new_v4(),
-            actor_id: None,
-            actor_name: Some("batch:privacy_purge"),
-            actor_role: Some("System"),
-            action: "privacy.purge",
-            target_type: Some("system"),
-            target_id: None,
-            target_name: Some("privacy_retention"),
-            access_level: None,
-            result: "error",
-            reason: Some("purge_failed"),
-            ip: None,
-            user_agent: None,
-            detail: Some(&detail),
-            summary: "보관 기간이 지난 기록을 파기하던 중 오류가 나서 멈췄습니다 (점검 필요)",
-        };
-        let _ = insert_audit_with_pool(&owner_pool, &cfg.audit_log_file, &err_audit).await;
+    // ── ④ 감사 기록 (--run 때만, privacy_purge.php 계약 그대로) ──────────────
+    let counts_json: Map<String, Value> = expired_counts
+        .iter()
+        .map(|(k, v)| (k.clone(), json!(v)))
+        .collect();
+    let allow_detail = json!({
+        "route": "cli:privacy_purge",
+        "counts": counts_json,
+        "files": expired_file_count,
+        "accounts": anonymized,
+        "attachment_files": att_removed,
+    });
+    let allow_audit = AuditInput {
+        request_id: Uuid::new_v4(),
+        actor_id: None,
+        actor_name: Some("batch:privacy_purge"),
+        actor_role: Some("System"),
+        action: "privacy.purge",
+        target_type: Some("system"),
+        target_id: None,
+        target_name: Some("보관 기간 정리"),
+        access_level: None,
+        result: "allow",
+        reason: None,
+        ip: None,
+        user_agent: None,
+        detail: Some(&allow_detail),
+        summary: "배치가 보관 기간이 지난 기록을 파기했습니다 (종류별 건수는 상세 기록)",
+    };
+    if let Err(e) = insert_audit_with_pool(&owner_pool, &cfg.audit_log_file, &allow_audit).await {
+        eprintln!("[privacy_purge] audit failed: {e}");
         return super::EXIT_FAIL;
     }
 
-    if total_expired > 0 || expired_file_count > 0 || att_removed > 0 || !account_audit_events.is_empty() {
-        let detail = json!({
+    for (uid, info) in &account_groups {
+        if let Some(skip) = info.skip.as_deref() {
+            let cur_name: String = sqlx::query_scalar("SELECT username FROM public.users WHERE id = $1")
+                .bind(*uid)
+                .fetch_optional(&owner_pool)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| "?".to_string());
+            let summary = if skip == "still_active" {
+                format!(
+                    "탈퇴 처리한 계정 「{cur_name}」 이(가) 다시 활성 상태라 배치가 익명화하지 않고 건너뛰었습니다 (점검 필요)"
+                )
+            } else {
+                format!(
+                    "탈퇴 계정 「{cur_name}」 을(를) 익명화하려 했지만 바꿀 아이디를 다른 계정이 이미 써서 건너뛰었습니다 (점검 필요)"
+                )
+            };
+            let detail = json!({ "route": "cli:privacy_purge", "user_id": uid, "reason": skip });
+            let skip_audit = AuditInput {
+                request_id: Uuid::new_v4(),
+                actor_id: None,
+                actor_name: Some("batch:privacy_purge"),
+                actor_role: Some("System"),
+                action: "account.purge",
+                target_type: Some("user"),
+                target_id: Some(*uid),
+                target_name: Some(&cur_name),
+                access_level: None,
+                result: "error",
+                reason: Some(skip),
+                ip: None,
+                user_agent: None,
+                detail: Some(&detail),
+                summary: &summary,
+            };
+            let _ = insert_audit_with_pool(&owner_pool, &cfg.audit_log_file, &skip_audit).await;
+            continue;
+        }
+
+        let deleted_name = format!("deleted-{uid}");
+        let acc_counts: Map<String, Value> = info
+            .counts
+            .iter()
+            .map(|(k, v)| (k.clone(), json!(v)))
+            .collect();
+        let acc_detail = json!({
             "route": "cli:privacy_purge",
-            "counts": {
-                "member_messages": c_member_messages,
-                "member_ai_assists": c_member_ai_assists,
-                "member_ai_turns": c_member_ai_turns,
-                "member_ai_threads": c_member_ai_threads,
-                "community_messages": c_community_messages,
-                "community_gpt_turns": c_community_gpt_turns,
-                "community_ai_log": c_community_ai_log,
-                "community_ai_requests": c_community_ai_requests,
-                "memory_posts": c_memory_posts,
-                "travel_plans": c_travel_plans,
-                "audit_logs": c_audit_logs,
-                "invite_requests": invite_count,
-            },
-            "expired_files": expired_file_count,
-            "attachment_files": att_removed,
-            "accounts": account_audit_events,
+            "counts": acc_counts,
+            "files": info.files,
         });
-        let allow_audit = AuditInput {
+        let summary = format!(
+            "배치가 탈퇴 처리 30일이 지난 계정 「{deleted_name}」 을(를) 익명화하고 개인 공간 자료를 삭제했습니다 (건수는 상세 기록)"
+        );
+        let acc_audit = AuditInput {
             request_id: Uuid::new_v4(),
             actor_id: None,
             actor_name: Some("batch:privacy_purge"),
             actor_role: Some("System"),
-            action: "privacy.purge",
-            target_type: Some("system"),
-            target_id: None,
-            target_name: Some("privacy_retention"),
+            action: "account.purge",
+            target_type: Some("user"),
+            target_id: Some(*uid),
+            target_name: Some(&deleted_name),
             access_level: None,
             result: "allow",
             reason: None,
             ip: None,
             user_agent: None,
-            detail: Some(&detail),
-            summary: "배치가 보관 기간이 지난 기록을 파기했습니다 (종류별 건수는 상세 기록)",
+            detail: Some(&acc_detail),
+            summary: &summary,
         };
-        if let Err(e) = insert_audit_with_pool(&owner_pool, &cfg.audit_log_file, &allow_audit).await {
-            eprintln!("[privacy_purge] audit failed: {e}");
+        if let Err(e) = insert_audit_with_pool(&owner_pool, &cfg.audit_log_file, &acc_audit).await {
+            eprintln!("[privacy_purge] account.purge audit failed: {e}");
             return super::EXIT_FAIL;
         }
+    }
+
+    if !att_failures.is_empty() {
+        log_privacy_purge_failed(
+            &owner_pool,
+            &cfg.audit_log_file,
+            max_rows,
+            max_accounts,
+            Some(("attachment_failures", att_failures.len() as i64)),
+        )
+        .await;
+        return super::EXIT_FAIL;
     }
 
     super::EXIT_OK
@@ -3673,4 +3627,80 @@ pub async fn cmd_diagnostics_rollup(args: &[String]) -> i32 {
         json!({ "ok": true, "created": created, "busy": false })
     );
     super::EXIT_OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn privacy_purge_row_classification_captures_memory_and_assist_files() {
+        let expired = vec![
+            ExpiredPurgeRow {
+                item: "member_messages".to_string(),
+                n: 0,
+                ref_name: None,
+            },
+            ExpiredPurgeRow {
+                item: "memory_posts".to_string(),
+                n: 1,
+                ref_name: None,
+            },
+            ExpiredPurgeRow {
+                item: "memory_file".to_string(),
+                n: 1,
+                ref_name: Some("453ede6c-a3b8-4015-a5e0-eeeb04cd1b70".to_string()),
+            },
+            ExpiredPurgeRow {
+                item: "assist_file".to_string(),
+                n: 1,
+                ref_name: Some("a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d.png".to_string()),
+            },
+        ];
+        let (counts, files) = classify_expired_rows(&expired);
+        assert_eq!(counts.get("member_messages"), Some(&0));
+        assert_eq!(counts.get("memory_posts"), Some(&1));
+        assert!(!counts.contains_key("memory_file"));
+        assert!(!counts.contains_key("assist_file"));
+        assert_eq!(
+            files,
+            vec![
+                (
+                    "memory_file".to_string(),
+                    "453ede6c-a3b8-4015-a5e0-eeeb04cd1b70".to_string()
+                ),
+                (
+                    "assist_file".to_string(),
+                    "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d.png".to_string()
+                ),
+            ]
+        );
+
+        let account_rows = vec![
+            AccountPurgeRow {
+                account_id: 42,
+                item: "memory_posts".to_string(),
+                n: 2,
+                ref_name: None,
+            },
+            AccountPurgeRow {
+                account_id: 42,
+                item: "memory_file".to_string(),
+                n: 1,
+                ref_name: Some("453ede6c-a3b8-4015-a5e0-eeeb04cd1b70".to_string()),
+            },
+            AccountPurgeRow {
+                account_id: 99,
+                item: "still_active".to_string(),
+                n: 1,
+                ref_name: None,
+            },
+        ];
+        let (groups, acc_files) = classify_account_rows(&account_rows);
+        assert_eq!(groups[&42].counts.get("memory_posts"), Some(&2));
+        assert_eq!(groups[&42].files, 1);
+        assert_eq!(groups[&42].skip, None);
+        assert_eq!(groups[&99].skip.as_deref(), Some("still_active"));
+        assert_eq!(acc_files.len(), 1);
+    }
 }

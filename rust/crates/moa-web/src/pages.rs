@@ -4,6 +4,7 @@ use crate::html::{
 
 #[derive(Debug, Clone)]
 pub struct PageUser {
+    pub id: i64,
     pub username: String,
     pub display_name: Option<String>,
     pub role: String,
@@ -1657,6 +1658,7 @@ mod tests {
     #[test]
     fn settings_page_contains_qr_enrollment_elements_without_inline_scripts() {
         let user = PageUser {
+            id: 1,
             username: "admin01".to_string(),
             display_name: Some("관리자".to_string()),
             role: "Admin".to_string(),
@@ -1678,6 +1680,7 @@ mod tests {
     #[test]
     fn files_page_renders_workspace_and_dialogs_without_inline_code() {
         let user = PageUser {
+            id: 1,
             username: "admin01".to_string(),
             display_name: Some("관리자".to_string()),
             role: "Admin".to_string(),
@@ -1698,6 +1701,7 @@ mod tests {
     #[test]
     fn admin_m3_pages_match_original_ids_and_strict_csp() {
         let admin = PageUser {
+            id: 1,
             username: "admin01".to_string(),
             display_name: Some("관리자".to_string()),
             role: "Admin".to_string(),
@@ -1751,6 +1755,7 @@ mod tests {
         assert!(!public_footer.contains(r##"href="/tbox/login""##));
 
         let user = PageUser {
+            id: 1,
             username: "admin01".to_string(),
             display_name: Some("관리자".to_string()),
             role: "Admin".to_string(),

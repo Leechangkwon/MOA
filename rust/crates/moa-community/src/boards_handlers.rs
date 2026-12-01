@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::fmt::Write as _;
 
 use axum::extract::{Extension, Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode};
@@ -13,16 +12,9 @@ use uuid::Uuid;
 
 use moa_core::authz::{can_admin, can_community_write, PermissionSpec, ROLE_MANAGER};
 use moa_core::search_text::{long_enough, SEARCH_BUSY_MSG, SEARCH_SHORT_MSG, SEARCH_TIMEOUT_MSG};
-use moa_core::security::csrf_token;
 use moa_core::RequestContext;
-use moa_db::auth::SessionUser;
 use moa_db::models::UserRow;
-use moa_web::assets::{asset_url, load_apps};
-use moa_web::html::escape_html;
-use moa_web::shell::{
-    render_changelog_dialog, render_design_dialog, render_help_dialog, render_icon_templates,
-    render_moa_icon, render_moa_wordmark, render_shell_tools_for_app,
-};
+use moa_web::shell::ShellModule;
 
 use crate::authz::{
     authz_error_message, decide_board_moderate, decide_board_read, decide_board_write,
@@ -34,8 +26,8 @@ use crate::board_cursor::{
 };
 use crate::comments_notify::community_notify;
 use crate::context::{
-    audit_community, bad_req, json_err, no_store_html, parse_design_prefs, parse_pos_num,
-    parse_uuid_str, require_community, sidebar_collapsed, to_page_user, CommunityState,
+    audit_community, bad_req, json_err, no_store_html, parse_pos_num, parse_uuid_str,
+    require_community, CommunityState,
 };
 use crate::doc::{self};
 use crate::palette::{self, PaletteRow};
@@ -44,6 +36,7 @@ use crate::shared_sql::{
     community_page_row_by_id, community_page_tags, community_rewrite_derived, doc::extract_doc,
     effective_share_viewer_id, load_user_permissions, PageRow, SpaceRow,
 };
+use crate::shell_views::{render_community_app_shell, CommunityAppShellParams};
 
 /// Maximum board name length in characters.
 const MAX_BOARD_NAME_LEN: usize = 50;
@@ -495,245 +488,6 @@ pub async fn community_board_create(
     Ok(summary)
 }
 
-/// Shared shell renderer for Community pages expecting `shell_top.php` + `shell_bottom.php`
-/// DOM IDs (`#sidebar`, `#msg`, `#notify-dialog`, `#app-script`, `#palette-css`, `data-page`,
-/// `data-area`, `data-base`, `data-community-base`). Zero inline `<script>` or `style=`.
-pub struct CafeShellParams<'a> {
-    pub title: &'a str,
-    pub page_key: &'a str,
-    pub area: &'a str,
-    pub help_key: &'a str,
-    pub active_nav: &'a str,
-    pub board_title: Option<(i64, &'a str)>,
-    pub extra_css: &'a [&'a str],
-    pub extra_scripts_defer: &'a [&'a str],
-    pub extra_scripts_module: &'a [&'a str],
-    pub body_html: &'a str,
-}
-
-pub async fn render_cafe_or_board_shell(
-    state: &CommunityState,
-    headers: &HeaderMap,
-    session: &SessionUser,
-    params: CafeShellParams<'_>,
-) -> String {
-    let prefs = parse_design_prefs(headers, true);
-    let collapsed = sidebar_collapsed(headers);
-    let page_user = to_page_user(&session.user);
-    let csrf = csrf_token(&session.session_id, &state.config.app_secret);
-
-    let app_css = asset_url(&state.config.public_assets_dir, "app.css");
-    let comm_css = asset_url(&state.config.public_assets_dir, "community/community.css");
-    let palette_ver = palette_version_from_db(state.db.pool()).await;
-    let palette_href = format!("/community/palette.css?v={}", escape_html(&palette_ver));
-
-    let mut extra_css_links = String::new();
-    for rel in params.extra_css {
-        if *rel == "community/community.css" {
-            continue;
-        }
-        let u = asset_url(&state.config.public_assets_dir, rel);
-        let _ = writeln!(extra_css_links, r#"  <link rel="stylesheet" href="{u}">"#);
-    }
-
-    let search_js = asset_url(&state.config.public_assets_dir, "search.js");
-    let passkey_js = asset_url(&state.config.public_assets_dir, "passkey.js");
-    let app_js = asset_url(&state.config.public_assets_dir, "app.js");
-
-    let mut extra_script_tags = String::new();
-    for rel in params.extra_scripts_defer {
-        let u = asset_url(&state.config.public_assets_dir, rel);
-        let _ = writeln!(extra_script_tags, r#"  <script defer src="{u}"></script>"#);
-    }
-    for rel in params.extra_scripts_module {
-        let u = asset_url(&state.config.public_assets_dir, rel);
-        let _ = writeln!(
-            extra_script_tags,
-            r#"  <script type="module" src="{u}"></script>"#
-        );
-    }
-
-    let apps = load_apps(&state.config.repo_root);
-    let mut rail_links = String::new();
-    let mut mobile_links = String::new();
-    for app in &apps {
-        let active_attr = if app.key == "community" {
-            r#" aria-current="page""#
-        } else {
-            ""
-        };
-        let path_esc = escape_html(&app.path);
-        let name_esc = escape_html(&app.name);
-        let desc_esc = escape_html(&app.desc);
-        let icon_svg = render_moa_icon(&app.icon);
-        let _ = write!(
-            rail_links,
-            r#"<a class="app-rail__item" href="{path_esc}" title="{name_esc} — {desc_esc}"{active_attr}>{icon_svg}<span class="app-rail__label">{name_esc}</span></a>"#
-        );
-        let _ = write!(
-            mobile_links,
-            r#"<a class="mobile-app-menu__item" href="{path_esc}"{active_attr}><span>{name_esc}</span><small>{desc_esc}</small></a>"#
-        );
-    }
-
-    let shell_tools = render_shell_tools_for_app(
-        &page_user,
-        params.active_nav,
-        "community",
-        session.acting,
-        &state.config.repo_root,
-    );
-    let design_dialog = render_design_dialog(&prefs);
-    let help_dialog = render_help_dialog(Some(params.help_key));
-    let changelog_dialog =
-        render_changelog_dialog(&state.config.repo_root, can_admin(&session.user.role));
-    let icon_templates = render_icon_templates();
-
-    let collapsed_attr = if collapsed {
-        r#" data-sidebar-collapsed="1""#
-    } else {
-        ""
-    };
-    let can_write_attr = if can_community_write(&session.user.role) {
-        "1"
-    } else {
-        "0"
-    };
-
-    let nav_board_row = match params.board_title {
-        Some((bid, bname)) => format!(
-            r#"<a class="nav__item nav__item--sub" href="/community/b/{bid}" aria-current="page"><span id="nav-community-board-title">{}</span></a>"#,
-            escape_html(bname)
-        ),
-        None => String::new(),
-    };
-    let act_cafe = if params.active_nav == "cafe" {
-        r#" aria-current="page""#
-    } else {
-        ""
-    };
-    let act_boards = if params.active_nav == "boards" {
-        r#" aria-current="page""#
-    } else {
-        ""
-    };
-    let act_reports = if params.active_nav == "community-reports" {
-        r#" aria-current="page""#
-    } else {
-        ""
-    };
-    let act_requests = if params.active_nav == "community-board-requests" {
-        r#" aria-current="page""#
-    } else {
-        ""
-    };
-
-    let admin_nav = if can_admin(&session.user.role) {
-        format!(
-            r#"<div id="nav-cafe-admin" class="sidebar__section">
-          <div class="sidebar__label">카페 운영</div>
-          <nav class="nav" aria-label="카페 운영 메뉴">
-            <a class="nav__item" href="/community/reports"{act_reports}><span>신고 처리</span></a>
-            <a class="nav__item" href="/community/board-requests"{act_requests}><span>게시판 요청</span></a>
-          </nav>
-        </div>"#
-        )
-    } else {
-        String::new()
-    };
-
-    let home_href = if params.area == "cafe" {
-        "/community/cafe"
-    } else {
-        "/community/"
-    };
-
-    format!(
-        r##"<!doctype html>
-<html lang="ko" data-theme="{theme}" data-theme-explicit="{theme_exp}" data-contrast="{contrast}" data-wordmark="{wordmark}" data-motion="{motion}"{collapsed_attr}>
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{title} — 모아 커뮤니티</title>
-  <meta name="csrf-token" content="{csrf}">
-  <link rel="stylesheet" href="{app_css}">
-  <link id="palette-css" rel="stylesheet" href="{palette_href}">
-  <link rel="stylesheet" href="{comm_css}">
-{extra_css_links}
-  <script defer src="{search_js}"></script>
-  <script defer src="{passkey_js}"></script>
-  <script id="app-script" defer src="{app_js}" data-csrf="{csrf}" data-user-id="{uid}" data-role="{role}" data-username="{uname}" data-base="/tbox"></script>
-{extra_script_tags}
-</head>
-<body class="community-body" data-service="work" data-app="community" data-page="{page_key}" data-area="{area}" data-help-key="{help_key}" data-base="/tbox" data-community-base="/community" data-can-write="{can_write_attr}" data-user-id="{uid}" data-user-role="{role}">
-  <a class="skip-link" href="#main-content">본문으로 건너뛰기</a>
-  <div class="shell">
-    <nav class="app-rail" aria-label="모아 앱">{rail_links}</nav>
-    <header class="topbar">
-      <div class="topbar__left">
-        <button id="sidebar-toggle" class="btn btn--icon btn--quiet" type="button" aria-label="사이드바 접기/펼치기" aria-expanded="true"><span class="icon" data-icon="menu"></span></button>
-        <a class="brand" href="{home_href}" aria-label="모아 커뮤니티 홈">{wordmark_html}</a>
-        <div class="mobile-app-switcher">
-          <button id="mobile-app-menu-btn" class="btn btn--quiet btn--small" type="button" aria-haspopup="menu" aria-expanded="false">모아 커뮤니티 ▾</button>
-          <div id="mobile-app-menu" class="mobile-app-menu" role="menu" hidden>{mobile_links}</div>
-        </div>
-      </div>
-      <div class="topbar__right">
-        <button id="comm-search-btn" class="btn btn--quiet btn--small" type="button" aria-keyshortcuts="Control+k Meta+k"><span class="icon" data-icon="search"></span><span>검색</span></button>
-        <button id="nav-community-bell" class="btn btn--icon btn--quiet" type="button" aria-label="받은 알림" aria-haspopup="dialog" aria-controls="notify-dialog"><span class="icon" data-icon="bell"></span><span id="nav-community-bell-count" class="badge badge--internal" hidden></span></button>
-        {shell_tools}
-      </div>
-    </header>
-    <aside id="sidebar" class="sidebar" aria-label="커뮤니티 탐색">
-      <div class="sidebar__section">
-        <nav class="nav" aria-label="주요 메뉴">
-          <a class="nav__item" href="/community/cafe"{act_cafe}><span>우리 공간 · 카페</span></a>
-          <a class="nav__item" href="/community/boards"{act_boards}><span>전체 게시판</span></a>
-          <a class="nav__item" href="/community/"><span>업무 홈</span></a>
-        </nav>
-      </div>
-      <div id="nav-community-boards" class="sidebar__section">
-        <div class="sidebar__label">게시판</div>
-        {nav_board_row}
-      </div>
-      {admin_nav}
-    </aside>
-    <main id="main-content" class="main" tabindex="-1">
-      {body}
-    </main>
-  </div>
-  <dialog id="notify-dialog" class="modal modal--form" aria-labelledby="notify-dialog-title">
-    <div class="modal__head">
-      <h2 id="notify-dialog-title" class="modal__title">받은 알림</h2>
-      <button type="button" class="btn btn--quiet btn--small" id="notify-read-all">모두 읽음</button>
-      <button type="button" class="btn btn--icon btn--plain" data-dialog-close aria-label="닫기"><span class="icon" data-icon="x"></span></button>
-    </div>
-    <div id="notify-list" class="modal__body"></div>
-  </dialog>
-  {design_dialog}
-  {help_dialog}
-  {changelog_dialog}
-  {icon_templates}
-</body>
-</html>"##,
-        theme = escape_html(prefs.theme.as_deref().unwrap_or("")),
-        theme_exp = if prefs.theme.is_some() { "1" } else { "0" },
-        contrast = if prefs.high_contrast { "high" } else { "normal" },
-        wordmark = escape_html(&prefs.wordmark),
-        motion = escape_html(&prefs.motion),
-        title = escape_html(params.title),
-        csrf = escape_html(&csrf),
-        uid = session.user.id,
-        role = escape_html(&session.user.role),
-        uname = escape_html(&session.user.username),
-        page_key = escape_html(params.page_key),
-        area = escape_html(params.area),
-        help_key = escape_html(params.help_key),
-        wordmark_html = render_moa_wordmark(),
-        body = params.body_html,
-    )
-}
-
 /// Builds a parameter-free, SQL-injection-safe visibility WHERE clause matching
 /// `push_visible_pages_where` for use inside `build_board_cursor_sql` (`LATERAL` without `sr`).
 pub fn build_visible_pages_where_literal(
@@ -981,27 +735,9 @@ pub async fn community_page_hide_write(
     }))
 }
 
-fn board_level_label(level: &str) -> &'static str {
-    match level {
-        "public" => "전체 공개",
-        "internal" => "사내 전체",
-        "team" => "팀 전용",
-        "admin-only" => "관리자 전용",
-        _ => "비공개",
-    }
-}
-
-fn board_level_badge_class(level: &str) -> &'static str {
-    match level {
-        "public" => "badge badge--public",
-        "internal" => "badge badge--internal",
-        "team" => "badge badge--team",
-        "admin-only" => "badge badge--admin",
-        _ => "badge",
-    }
-}
-
-/// `GET /community/b/{id}` — Renders a single board HTML page.
+/// `GET /community/b/{id}` — Renders a single board HTML skeleton matching `board_view.php`.
+/// Zero disclosure: unreadable/non-existent boards render the exact same work-shell skeleton (`200 OK`)
+/// and let `GET /api/boards/{num}/pages` perform authorization.
 pub async fn board_view(
     State(state): State<CommunityState>,
     Extension(ctx): Extension<RequestContext>,
@@ -1029,222 +765,171 @@ pub async fn board_view(
     };
 
     let pool = state.db.pool();
-    let board = match community_board_row(pool, board_id).await {
-        Ok(Some(b)) => b,
-        Ok(None) => {
-            return no_store_html(StatusCode::NOT_FOUND, "게시판을 찾을 수 없습니다.".to_string());
+    let mut cafe_area = false;
+    if let Ok(Some(board)) = community_board_row(pool, board_id).await {
+        if let Ok(perms) = load_user_permissions(pool, &session.user.role).await {
+            let auth_user = to_auth_user(&session.user);
+            let auth_board = to_auth_board_row(&board);
+            if decide_board_read(&auth_user, &auth_board, &perms).0 && board.area == "cafe" {
+                cafe_area = true;
+            }
         }
-        Err(_) => {
-            return no_store_html(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "게시판을 불러오지 못했습니다.".to_string(),
-            );
-        }
-    };
-
-    let perms = match load_user_permissions(pool, &session.user.role).await {
-        Ok(p) => p,
-        Err(_) => {
-            return no_store_html(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "권한을 확인하지 못했습니다.".to_string(),
-            );
-        }
-    };
-
-    let auth_user = to_auth_user(&session.user);
-    let auth_board = to_auth_board_row(&board);
-    let (ok, reason) = decide_board_read(&auth_user, &auth_board, &perms);
-    if !ok {
-        audit_community(
-            &state,
-            &ctx,
-            Some(&session.user),
-            "board.view",
-            Some("board"),
-            Some(board.id),
-            Some(&board.name),
-            "deny",
-            Some(reason),
-            None,
-            "게시판 열람 거부",
-        )
-        .await;
-        return no_store_html(StatusCode::NOT_FOUND, "게시판을 찾을 수 없습니다.".to_string());
     }
 
-    audit_community(
-        &state,
-        &ctx,
-        Some(&session.user),
-        "board.view",
-        Some("board"),
-        Some(board.id),
-        Some(&board.name),
-        "allow",
-        None,
-        Some(&json!({ "granted_by": reason })),
-        "게시판 열람",
-    )
-    .await;
-
-    let shell_area = if board.area == "cafe" { "cafe" } else { "work" };
-    let inactive_attr = if board.is_active { " hidden" } else { "" };
-    let kind_attr = if board.board_kind.as_deref() == Some("anonymous") {
-        ""
-    } else {
-        " hidden"
-    };
-    let lvl_label = board_level_label(&board.access_level);
-    let lvl_cls = board_level_badge_class(&board.access_level);
-
     let body_html = format!(
-        r##"<section class="comm-board-head">
-  <div class="comm-board-head__top">
-    <div>
-      <h1 id="board-title">{name}</h1>
-      <p id="board-sub" class="muted">{desc}</p>
-    </div>
-    <div class="comm-board-head__actions">
-      <span id="board-level" class="{lvl_cls}">{lvl_label}</span>
-      <span id="board-kind" class="badge badge--public"{kind_attr}>익명</span>
-      <span id="board-inactive" class="badge badge--archived"{inactive_attr}>운영 중지</span>
-      <button type="button" id="board-manage" class="btn btn--quiet" hidden>게시판 관리</button>
-      <button type="button" id="board-new" class="btn" hidden>+ 새 글</button>
-    </div>
-  </div>
-</section>
-<div id="msg" class="msg" hidden></div>
-<div class="comm-board-controls">
-  <input type="search" id="board-search" placeholder="제목·본문 검색 (2글자 이상)" aria-label="게시판 내 검색" maxlength="100">
-  <input type="text" id="board-tag" list="board-tag-options" placeholder="태그 필터" aria-label="태그 필터" maxlength="40">
-  <datalist id="board-tag-options"></datalist>
-  <select id="board-sort" aria-label="정렬 기준">
-    <option value="new">최신 글</option>
-    <option value="updated">최근 수정</option>
-    <option value="views">조회순</option>
-  </select>
-</div>
-<div id="board-tags" class="comm-board-tags" hidden></div>
-<div class="table-wrap">
-  <table class="table">
-    <thead>
-      <tr>
-        <th scope="col">제목</th>
-        <th scope="col">작성자</th>
-        <th scope="col">작성일</th>
-        <th scope="col">태그</th>
-        <th scope="col">조회</th>
-      </tr>
-    </thead>
-    <tbody id="board-body" aria-live="polite"></tbody>
-  </table>
-</div>
-<p id="board-empty" class="muted" hidden>조건에 맞는 글이 없습니다.</p>
-<nav class="comm-board-pager" aria-label="게시판 페이지 이동">
-  <span id="board-page-info" class="muted"></span>
-  <div>
-    <button type="button" id="board-prev" class="btn btn--quiet" disabled>이전</button>
-    <button type="button" id="board-next" class="btn btn--quiet" disabled>다음</button>
-  </div>
-</nav>
-<dialog id="board-new-dialog" class="modal modal--form" aria-labelledby="board-new-title">
-  <div class="modal__head">
-    <h2 id="board-new-title" class="modal__title">새 글 쓰기</h2>
-    <button type="button" class="btn btn--icon btn--plain" data-board-new-close aria-label="닫기"><span class="icon" data-icon="x"></span></button>
-  </div>
-  <div class="modal__body">
-    <div id="board-new-msg" class="msg" hidden></div>
-    <label class="field">
-      <span class="field__label">제목</span>
-      <input type="text" id="board-new-input" maxlength="120" placeholder="제목을 입력하세요">
-    </label>
-    <label class="field">
-      <span class="field__label">태그 (쉼표로 구분, 최대 10개)</span>
-      <input type="text" id="board-new-tags" maxlength="200" placeholder="공지, 질문">
-    </label>
-  </div>
-  <div class="modal__foot">
-    <button type="button" class="btn btn--quiet" data-board-new-close>취소</button>
-    <button type="button" id="board-new-save" class="btn">만들기</button>
-  </div>
-</dialog>
-<dialog id="board-manage-dialog" class="modal modal--form" aria-labelledby="board-manage-title">
-  <div class="modal__head">
-    <h2 id="board-manage-title" class="modal__title">게시판 관리</h2>
-    <button type="button" class="btn btn--icon btn--plain" data-board-manage-close aria-label="닫기"><span class="icon" data-icon="x"></span></button>
-  </div>
-  <div class="modal__body">
-    <div id="board-manage-msg" class="msg" hidden></div>
-    <div id="board-manage-list" class="board-manage-list"></div>
-    <input type="hidden" id="board-manage-mode" value="create">
-    <label class="field">
-      <span class="field__label">게시판 이름</span>
-      <input type="text" id="board-manage-name" maxlength="80">
-    </label>
-    <label class="field">
-      <span class="field__label">설명</span>
-      <textarea id="board-manage-desc" rows="2" maxlength="500"></textarea>
-    </label>
-    <label id="board-manage-level-field" class="field">
-      <span class="field__label">열람 등급</span>
-      <select id="board-manage-level">
-        <option value="internal">사내 전체</option>
-        <option value="public">전체 공개</option>
-        <option value="team">팀 전용</option>
-        <option value="admin-only">관리자 전용</option>
+        r##"    <header class="page-head">
+      <div class="page-head__text">
+        <h1 id="board-title" class="page-head__title">게시판</h1>
+        <p id="board-sub" class="page-head__sub"></p>
+      </div>
+      <div class="page-head__actions">
+        <button type="button" class="btn btn--quiet" data-help-open>
+          <span class="icon" data-icon="help"></span><span>사용 방법</span>
+        </button>
+        <span id="board-level" class="badge" hidden></span>
+        <span id="board-kind" class="badge" hidden></span>
+        <span id="board-inactive" class="badge badge--off" hidden>보관</span>
+        <button id="board-manage" class="btn btn--quiet" type="button" aria-haspopup="dialog" hidden>
+          <span class="icon" data-icon="settings"></span>게시판 관리
+        </button>
+        <button id="board-new" class="btn" type="button" aria-haspopup="dialog" hidden>
+          <span class="icon" data-icon="plus"></span>새 글
+        </button>
+      </div>
+    </header>
+
+    <p id="msg" class="msg" role="alert" aria-live="polite"></p>
+
+    <div class="toolbar">
+      <input id="board-search" type="search" placeholder="제목·내용으로 찾기" maxlength="100"
+             autocomplete="off" spellcheck="false" aria-label="게시판에서 찾기">
+      <input id="board-tag" type="search" placeholder="태그로 거르기" maxlength="30"
+             autocomplete="off" spellcheck="false" list="board-tag-options" aria-label="태그로 거르기">
+      <datalist id="board-tag-options"></datalist>
+      <label class="muted" for="board-sort">정렬</label>
+      <select id="board-sort" aria-label="정렬">
+        <option value="new">최근 올린 순</option>
+        <option value="updated">최근 고친 순</option>
+        <option value="views">조회수 순</option>
       </select>
-    </label>
-    <label id="board-manage-team-field" class="field" hidden>
-      <span class="field__label">팀</span>
-      <select id="board-manage-team"></select>
-    </label>
-    <label id="board-manage-kind-field" class="field">
-      <span class="field__label">게시판 유형</span>
-      <select id="board-manage-kind">
-        <option value="discussion">토론</option>
-        <option value="notice">공지</option>
-        <option value="qa">질문·답변</option>
-        <option value="anonymous">익명</option>
-      </select>
-    </label>
-    <label id="board-manage-active-field" class="field" hidden>
-      <input type="checkbox" id="board-manage-active" checked>
-      <span>운영 중</span>
-    </label>
-  </div>
-  <div class="modal__foot">
-    <button type="button" id="board-manage-reset" class="btn btn--quiet">새 게시판</button>
-    <button type="button" class="btn btn--quiet" data-board-manage-close>닫기</button>
-    <button type="button" id="board-manage-save" class="btn">저장</button>
-  </div>
-</dialog>
-<span id="board-meta" hidden data-board-id="{board_id}"></span>"##,
-        name = escape_html(&board.name),
-        desc = escape_html(&board.description),
-        lvl_cls = lvl_cls,
-        lvl_label = lvl_label,
-        kind_attr = kind_attr,
-        inactive_attr = inactive_attr,
-        board_id = board.id,
+    </div>
+    <div id="board-tags" class="toolbar" hidden></div>
+
+    <div class="table-wrap">
+      <table class="files">
+        <thead>
+          <tr><th>제목</th><th>쓴 사람</th><th>올린 때</th><th>태그</th><th>조회</th></tr>
+        </thead>
+        <tbody id="board-body"></tbody>
+      </table>
+    </div>
+    <p id="board-empty" class="muted" hidden>아직 글이 없습니다.</p>
+    <div class="table-foot">
+      <span id="board-page-info" class="muted" aria-live="polite"></span>
+      <div class="pager">
+        <button id="board-prev" class="btn btn--small btn--quiet" type="button" disabled>이전</button>
+        <button id="board-next" class="btn btn--small btn--quiet" type="button" disabled>다음</button>
+      </div>
+    </div>
+
+    <dialog id="board-new-dialog" class="modal modal--form" aria-labelledby="board-new-title">
+      <div class="modal__head">
+        <h2 id="board-new-title" class="modal__title">새 글</h2>
+        <button class="btn btn--icon btn--plain" type="button" data-board-new-close aria-label="닫기">
+          <span class="icon" data-icon="x"></span>
+        </button>
+      </div>
+      <div class="modal__body">
+        <p id="board-new-msg" class="msg" role="alert" aria-live="polite"></p>
+        <label class="field field--full">
+          <span class="field__label">제목 (필수)</span>
+          <input id="board-new-input" type="text" maxlength="200" autocomplete="off" spellcheck="false">
+        </label>
+        <label class="field field--full">
+          <span class="field__label">태그</span>
+          <input id="board-new-tags" type="text" maxlength="340" autocomplete="off" spellcheck="false"
+                 list="board-tag-options" placeholder="쉼표로 나눠 적습니다 — 예: 안내, 일정">
+        </label>
+        <p class="help">태그는 10개까지, 하나에 30자까지입니다. 이 게시판에서 쓰인 태그가 추천됩니다.</p>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn--quiet" type="button" data-board-new-close>닫기</button>
+        <button id="board-new-save" class="btn" type="button">만들고 쓰기</button>
+      </div>
+    </dialog>
+
+    <dialog id="board-manage-dialog" class="modal modal--form modal--stack" aria-labelledby="board-manage-title">
+      <div class="modal__head">
+        <h2 id="board-manage-title" class="modal__title">게시판 관리</h2>
+        <button class="btn btn--icon btn--plain" type="button" data-board-manage-close aria-label="닫기">
+          <span class="icon" data-icon="x"></span>
+        </button>
+      </div>
+      <div class="modal__body">
+        <p id="board-manage-msg" class="msg" role="alert" aria-live="polite"></p>
+        <ul id="board-manage-list" class="list list--scroll" aria-label="게시판 목록"></ul>
+        <p id="board-manage-mode" class="field__label">새 게시판 만들기</p>
+        <label class="field field--full">
+          <span class="field__label">이름 (필수)</span>
+          <input id="board-manage-name" type="text" maxlength="50" autocomplete="off" spellcheck="false">
+        </label>
+        <label class="field field--full">
+          <span class="field__label">설명</span>
+          <input id="board-manage-desc" type="text" maxlength="200" autocomplete="off" spellcheck="false">
+        </label>
+        <label class="field field--full" id="board-manage-level-field">
+          <span class="field__label">등급 (만든 뒤에는 바꿀 수 없습니다)</span>
+          <select id="board-manage-level">
+            <option value="public">공개 — 손님까지 모두</option>
+            <option value="internal" selected>사내 — 사내 구성원 모두</option>
+            <option value="team">팀 — 고른 팀만</option>
+            <option value="admin-only">관리자 — 관리자만</option>
+          </select>
+        </label>
+        <label class="field field--full" id="board-manage-team-field" hidden>
+          <span class="field__label">팀 (팀 등급이면 필수)</span>
+          <select id="board-manage-team"></select>
+        </label>
+        <label class="field field--full" id="board-manage-kind-field">
+          <span class="field__label">종류 (만든 뒤에는 바꿀 수 없습니다)</span>
+          <select id="board-manage-kind">
+            <option value="discussion" selected>토론 — 자유롭게 이야기합니다</option>
+            <option value="qa">질문과 답변 — 쓴 사람이 「해결됨」을 켭니다</option>
+            <option value="notice">공지 — 관리자만 씁니다</option>
+          </select>
+        </label>
+        <label class="field field--full" id="board-manage-active-field" hidden>
+          <span class="field__label">
+            <input id="board-manage-active" type="checkbox"> 쓰는 중 (끄면 읽기 전용으로 보관합니다)
+          </span>
+        </label>
+      </div>
+      <div class="form-actions">
+        <button id="board-manage-reset" class="btn btn--quiet" type="button" hidden>새로 만들기로</button>
+        <button class="btn btn--quiet" type="button" data-board-manage-close>닫기</button>
+        <button id="board-manage-save" class="btn" type="button">만들기</button>
+      </div>
+    </dialog>
+
+    <span id="board-meta" hidden data-board-id="{board_id}"></span>"##
     );
 
-    let title = format!("{} — 게시판", board.name);
-    let html = render_cafe_or_board_shell(
+    let html = render_community_app_shell(
         &state,
         &headers,
         &session,
-        CafeShellParams {
-            title: &title,
+        CommunityAppShellParams {
+            module: ShellModule::Community,
+            cafe_area,
+            title: "게시판",
+            active_nav: "community-board",
             page_key: "community-board",
-            area: shell_area,
-            help_key: "community-board",
-            active_nav: "boards",
-            board_title: Some((board.id, &board.name)),
-            extra_css: &[],
-            extra_scripts_defer: &[],
-            extra_scripts_module: &["community/editor.js"],
+            help_key: Some("community-board"),
+            msg_top: true,
+            page_kind: None,
             body_html: &body_html,
+            extra_defer_scripts: &[],
+            page_css: &["community/community.css"],
         },
     )
     .await;

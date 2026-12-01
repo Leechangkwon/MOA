@@ -200,8 +200,8 @@ pub fn p4_router(db: Database, config: Arc<AppConfig>) -> Router {
         .route("/community/api/forms/{id}/{view}/submit", post(forms_handlers::form_submit))
         // P5-B: Portfolios, Project Status, Templates, Procedures & Automations
         .route("/community/portfolios/{id}", get(portfolios_templates::portfolio_page))
-        .route("/community/procedures", get(automations_handlers::procedures_page))
-        .route("/community/automations", get(automations_handlers::automations_page))
+        .route("/community/procedures", get(workspace_page))
+        .route("/community/automations", get(workspace_page))
         .route("/community/admin/community/automations", get(automations_handlers::admin_automations_page))
         .route("/community/api/projects/{id}/status", get(portfolios_templates::project_status_list).post(portfolios_templates::project_status_create))
         .route("/community/api/spaces/{num}/portfolios", get(portfolios_templates::portfolios_space_list))

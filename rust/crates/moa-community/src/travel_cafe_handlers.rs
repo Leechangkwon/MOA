@@ -17,9 +17,11 @@ use moa_core::security::csrf_token;
 use moa_core::RequestContext;
 use moa_db::models::UserRow;
 
+use moa_web::shell::ShellModule;
+
 use crate::anon::{community_anon_label, community_page_is_anon_fields};
 use crate::authz::{decide_board_request, MSG_BAD_REQUEST, MSG_NOT_FOUND};
-use crate::boards_handlers::{render_cafe_or_board_shell, to_auth_user, CafeShellParams};
+use crate::boards_handlers::to_auth_user;
 use crate::context::{
     audit_community, bad_req, json_err, no_store_html, require_community, CommunityState,
 };
@@ -28,6 +30,7 @@ use crate::shared_sql::{
     community_run_without_jit, community_search_pages_where, effective_share_viewer_id,
     load_user_permissions, push_board_read_sql, push_share_rank_join,
 };
+use crate::shell_views::{render_community_app_shell, CommunityAppShellParams};
 
 const KST_OFFSET_SECS: i32 = 9 * 3600;
 const TRAVEL_CREATE_MAX_BYTES: usize = 250_000;
@@ -187,24 +190,24 @@ pub async fn cafe_page(
         <section aria-labelledby="cafe-recent-title"><h2 id="cafe-recent-title">새 글</h2><ul id="cafe-recent"></ul><p id="cafe-recent-empty" class="help" hidden>아직 글이 없어요 — 첫 글을 써 보세요</p></section>
         <section aria-labelledby="cafe-popular-title"><h2 id="cafe-popular-title">인기 글</h2><ul id="cafe-popular"></ul><p id="cafe-popular-empty" class="help" hidden>아직 글이 없어요 — 첫 글을 써 보세요</p></section>
       </div>
-    </section>
-    <p id="msg" class="msg" role="alert" aria-live="polite"></p>"#;
+    </section>"#;
 
-    let html = render_cafe_or_board_shell(
+    let html = render_community_app_shell(
         &state,
         &headers,
         &session,
-        CafeShellParams {
+        CommunityAppShellParams {
+            module: ShellModule::Community,
+            cafe_area: true,
             title: "우리 공간",
+            active_nav: "community-cafe",
             page_key: "community-cafe",
-            area: "cafe",
-            help_key: "community-board",
-            active_nav: "cafe",
-            board_title: None,
-            extra_css: &[],
-            extra_scripts_defer: &[],
-            extra_scripts_module: &["community/editor.js"],
+            help_key: Some("community-board"),
+            msg_top: false,
+            page_kind: None,
             body_html,
+            extra_defer_scripts: &[],
+            page_css: &["community/community.css"],
         },
     )
     .await;

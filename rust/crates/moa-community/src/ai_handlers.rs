@@ -25,35 +25,29 @@ use moa_core::authz::{can_admin, can_community_write, can_read_item, PermissionS
 use moa_core::fetch_guard::FetchDenied;
 use moa_core::gemini::{gemini_describe, gemini_generate, valid_gemini_key};
 use moa_core::search_text::{like_pattern, query_terms, tsquery};
-use moa_core::security::{constant_time_eq, csrf_token, random_hex_token};
+use moa_core::security::{constant_time_eq, random_hex_token};
 use moa_core::storage::storage_path_for;
 use moa_core::upload::verify_magic_and_mime;
 use moa_core::RequestContext;
 use moa_db::auth::SessionUser;
 use moa_db::models::UserRow;
-use moa_web::assets::{asset_url, load_apps, load_legal_docs_config};
-use moa_web::html::escape_html;
-use moa_web::shell::{
-    render_changelog_dialog, render_design_dialog, render_help_dialog, render_icon_templates,
-    render_moa_icon, render_moa_wordmark, render_shell_tools_for_app,
-};
+use moa_web::assets::load_legal_docs_config;
+use moa_web::shell::ShellModule;
 
 use crate::anon::community_anon_audit_detail;
 use crate::authz::{
     decide_ai_input, decide_page_change, decide_page_manage, decide_page_read,
     PageRow as AuthPageRow, CODE_ADMIN_ALL, CODE_BOARD_MODERATOR,
 };
-use crate::boards_handlers::{palette_version_from_db, to_auth_page_row, to_auth_user};
-use crate::context::{
-    audit_community, no_store_html, parse_design_prefs, require_community, sidebar_collapsed,
-    to_page_user, CommunityState,
-};
+use crate::boards_handlers::{to_auth_page_row, to_auth_user};
+use crate::context::{audit_community, no_store_html, require_community, CommunityState};
 use crate::doc::extract as extract_doc;
 use crate::save_doc::{community_save_doc_in_tx, SaveDocInput, SaveDocOptions};
 use crate::shared_sql::{
     community_page_row, community_search_pages_where, effective_share_viewer_id,
     load_user_permissions, push_share_rank_join, PageRow,
 };
+use crate::shell_views::{render_community_app_shell, CommunityAppShellParams};
 use crate::travel_cafe_handlers::collect_briefing;
 
 const AI_MODEL: &str = "gemini-3.6-flash";
@@ -1301,140 +1295,33 @@ pub async fn ai_page(
         Err(resp) => return resp,
     };
 
-    let prefs = parse_design_prefs(&headers, true);
-    let collapsed = sidebar_collapsed(&headers);
-    let page_user = to_page_user(&session.user);
-    let csrf = csrf_token(&session.session_id, &state.config.app_secret);
-
-    let app_css = asset_url(&state.config.public_assets_dir, "app.css");
-    let comm_css = asset_url(&state.config.public_assets_dir, "community/community.css");
-    let palette_ver = palette_version_from_db(state.db.pool()).await;
-    let palette_href = format!("/community/palette.css?v={}", escape_html(&palette_ver));
-
-    let search_js = asset_url(&state.config.public_assets_dir, "search.js");
-    let passkey_js = asset_url(&state.config.public_assets_dir, "passkey.js");
-    let app_js = asset_url(&state.config.public_assets_dir, "app.js");
-    let editor_js = asset_url(&state.config.public_assets_dir, "community/editor.js");
-
-    let apps = load_apps(&state.config.repo_root);
-    let mut rail_links = String::new();
-    let mut mobile_links = String::new();
-    for app in &apps {
-        let active_attr = if app.key == "community" {
-            r#" aria-current="page""#
-        } else {
-            ""
-        };
-        let path_esc = escape_html(&app.path);
-        let name_esc = escape_html(&app.name);
-        let desc_esc = escape_html(&app.desc);
-        let icon_svg = render_moa_icon(&app.icon);
-        let _ = write!(
-            rail_links,
-            r#"<a class="app-rail__item" href="{path_esc}" title="{name_esc} — {desc_esc}"{active_attr}>{icon_svg}<span class="app-rail__label">{name_esc}</span></a>"#
-        );
-        let _ = write!(
-            mobile_links,
-            r#"<a class="mobile-app-menu__item" href="{path_esc}"{active_attr}><span>{name_esc}</span><small>{desc_esc}</small></a>"#
-        );
-    }
-
-    let shell_tools = render_shell_tools_for_app(
-        &page_user,
-        "community-ai",
-        "community",
-        session.acting,
-        &state.config.repo_root,
-    );
-    let design_dialog = render_design_dialog(&prefs);
-    let help_dialog = render_help_dialog(Some("community-ai"));
-    let changelog_dialog =
-        render_changelog_dialog(&state.config.repo_root, can_admin(&session.user.role));
-    let icon_templates = render_icon_templates();
-    let collapsed_attr = if collapsed {
-        r#" data-sidebar-collapsed="1""#
-    } else {
-        ""
-    };
-    let can_write_attr = if can_community_write(&session.user.role) {
-        "1"
-    } else {
-        "0"
-    };
-    let wordmark = render_moa_wordmark();
-
-    let html = format!(
-        r##"<!doctype html>
-<html lang="ko" data-theme="{}" data-theme-explicit="{}" data-contrast="{}" data-wordmark="{}" data-motion="{}"{collapsed_attr}>
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>문서 AI — 모아 업무</title>
-  <meta name="csrf-token" content="{}">
-  <link rel="stylesheet" href="{app_css}">
-  <link id="palette-css" rel="stylesheet" href="{palette_href}">
-  <link rel="stylesheet" href="{comm_css}">
-  <script defer src="{search_js}"></script>
-  <script defer src="{passkey_js}"></script>
-  <script id="app-script" defer src="{app_js}" data-csrf="{}" data-user-id="{}" data-role="{}" data-username="{}" data-base="/tbox"></script>
-  <script type="module" src="{editor_js}"></script>
-</head>
-<body class="community-body" data-service="work" data-app="community" data-page="community-ai" data-area="work" data-help-key="community-ai" data-base="/tbox" data-community-base="/community" data-can-write="{can_write_attr}" data-user-id="{}" data-user-role="{}">
-  <a class="skip-link" href="#main-content">본문으로 건너뛰기</a>
-  <div class="shell">
-    <nav class="app-rail" aria-label="모아 앱">{rail_links}</nav>
-    <header class="topbar">
-      <div class="topbar__left">
-        <button id="sidebar-toggle" class="btn btn--icon btn--quiet" type="button" aria-label="사이드바 접기/펼치기" aria-expanded="true"><span class="icon" data-icon="menu"></span></button>
-        <a class="brand" href="/community/" aria-label="모아 업무 홈">{wordmark}</a>
-        <div class="mobile-app-switcher">
-          <button id="mobile-app-menu-btn" class="btn btn--quiet btn--small" type="button" aria-haspopup="menu" aria-expanded="false">모아 업무 ▾</button>
-          <div id="mobile-app-menu" class="mobile-app-menu" role="menu" hidden>{mobile_links}</div>
-        </div>
-      </div>
-      <div class="topbar__right">
-        <button id="comm-search-btn" class="btn btn--quiet btn--small" type="button" aria-keyshortcuts="Control+k Meta+k"><span class="icon" data-icon="search"></span><span>검색</span></button>
-        <button id="comm-notify-btn" class="btn btn--icon btn--quiet" type="button" aria-label="받은 알림" aria-haspopup="dialog" aria-controls="notify-dialog"><span class="icon" data-icon="bell"></span><span id="comm-notify-badge" class="badge badge--internal" hidden></span></button>
-        {shell_tools}
+    let body_html = r##"    <header class="page-head">
+      <div class="page-head__text">
+        <h1 class="page-head__title">문서 AI</h1>
+        <p class="page-head__sub">허용한 자료에서 찾아보고, 초안을 확인한 뒤 문서에 넣으세요.</p>
       </div>
     </header>
-    <aside id="comm-sidebar" class="sidebar" aria-label="업무 탐색">
-      <div class="sidebar__section">
-        <nav class="nav" aria-label="주요 메뉴">
-          <a class="nav__item" href="/community/"><span>업무 홈</span></a>
-          <a class="nav__item" href="/community/my-tasks"><span>내 작업</span></a>
-          <a class="nav__item" href="/community/workspace"><span>문서 · 공간</span></a>
-          <a class="nav__item" href="/community/suggestions"><span>내 제안</span></a>
-          <a class="nav__item" href="/community/cafe"><span>우리 공간 · 카페</span></a>
-        </nav>
-      </div>
-      <div id="nav-community-tree" class="sidebar__section"></div>
-    </aside>
-    <main id="main-content" class="main" tabindex="-1">
-      <header class="page-head"><div class="page-head__text"><h1 class="page-head__title">문서 AI</h1><p class="page-head__sub">허용한 자료에서 찾아보고, 초안을 확인한 뒤 문서에 넣으세요.</p></div></header>
-      <div id="community-ai-center"></div>
-      <p id="msg" class="msg" role="alert" aria-live="polite"></p>
-    </main>
-  </div>
-  {design_dialog}
-  {help_dialog}
-  {changelog_dialog}
-  {icon_templates}
-</body>
-</html>"##,
-        escape_html(prefs.theme.as_deref().unwrap_or("")),
-        if prefs.theme.is_some() { "1" } else { "0" },
-        if prefs.high_contrast { "high" } else { "normal" },
-        escape_html(&prefs.wordmark),
-        escape_html(&prefs.motion),
-        escape_html(&csrf),
-        escape_html(&csrf),
-        session.user.id,
-        escape_html(&session.user.role),
-        escape_html(&session.user.username),
-        session.user.id,
-        escape_html(&session.user.role),
-    );
+    <div id="community-ai-center"></div>"##;
+
+    let html = render_community_app_shell(
+        &state,
+        &headers,
+        &session,
+        CommunityAppShellParams {
+            module: ShellModule::Community,
+            cafe_area: false,
+            title: "문서 AI",
+            active_nav: "community-ai",
+            page_key: "community-ai",
+            help_key: Some("community-ai"),
+            msg_top: false,
+            page_kind: None,
+            body_html,
+            extra_defer_scripts: &[],
+            page_css: &["community/community.css"],
+        },
+    )
+    .await;
 
     no_store_html(StatusCode::OK, html)
 }

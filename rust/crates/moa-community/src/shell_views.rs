@@ -1,37 +1,38 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
-use axum::extract::{Extension, Path as AxumPath, State};
+use axum::extract::{Extension, Path as AxumPath, Query, State};
 use axum::http::header::{
     HeaderMap, HeaderValue, CACHE_CONTROL, CONTENT_SECURITY_POLICY, REFERRER_POLICY,
     X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
 };
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use chrono::{Datelike, FixedOffset, TimeZone, Utc};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use moa_core::authz::{can_admin, can_community_write, can_manage_users, PermissionSpec};
-use moa_core::security::csrf_token;
+use moa_core::authz::{can_community_write, PermissionSpec};
 use moa_core::RequestContext;
 use moa_db::auth::SessionUser;
-use moa_web::assets::{asset_url, load_apps};
+use moa_web::assets::asset_url;
 use moa_web::html::{escape_html, DesignPrefs};
 use moa_web::shell::{
-    render_changelog_dialog, render_design_dialog, render_icon_templates, render_moa_icon,
-    render_moa_wordmark, render_shell_tools_for_app,
+    render_moa_usage_guide, render_module_shell, ModuleShellExtra, ShellModule, ShellOptions,
+    ShellProjectItem,
 };
 
 use crate::context::{
-    audit_community, no_store_html, parse_design_prefs, parse_uuid_str, redirect_permanent,
-    require_community, sidebar_collapsed, to_page_user, CommunityState,
+    audit_community, no_store_html, parse_design_prefs, parse_uuid_str, require_community,
+    sidebar_collapsed, to_page_user, CommunityState,
 };
 use crate::shared_sql::{
     community_attachment_titles, community_authz, community_embed_csp_header,
     community_embed_hosts_allowed, community_file_titles, community_link_titles,
     community_mask_anon_page, community_mention_labels, community_page_is_anon,
-    community_page_row, community_page_row_nodoc, community_palette_css_version, doc,
-    load_user_permissions, AttachmentInfo, FileTitleInfo, LinkTitleRow, PageRow,
+    community_page_row, community_page_row_nodoc,
+    community_progress_step, doc, load_shell_work_projects, load_user_permissions, AttachmentInfo,
+    FileTitleInfo, LinkTitleRow, PageRow,
 };
 
 /// Maximum export / print HTML payload size (20 MiB), matching `DocExport::MAX_BYTES`.
@@ -705,476 +706,124 @@ fn format_bytes(bytes: i64) -> String {
     }
 }
 
-fn community_help_content(key: &str) -> (&'static str, Vec<(&'static str, Vec<&'static str>)>) {
-    match key {
-        "community-today" => (
-            "업무 홈 · 내 작업 · 포트폴리오",
-            vec![
-                (
-                    "내 작업",
-                    vec![
-                        "나에게 맡겨진 작업과, 맡긴 사람이 없는 내 작업 중 상태나 기한이 있는 것을 기한으로 묶어 보여 줍니다 — 지난 기한 · 오늘 · 이번 주 · 나중에 · 기한 없음.",
-                        "줄 맨 앞 동그라미를 누르면 완료, 다시 누르면 할 일로 돌아갑니다. 「끝난 작업 보기」로 끝낸 작업을 다시 볼 수 있습니다.",
-                        "「오늘」과 「기한 없음」 끝의 「＋ 작업 추가」에서 바로 적고 Enter 를 누르면 저장하고 다음 줄로 갑니다. 프로젝트 없이 적은 작업은 나만 보는 「내 할 일」에 모입니다.",
-                        "지금 볼 수 없는 작업은 나에게 맡겨져 있어도 목록에 나오지 않습니다.",
-                    ],
-                ),
-                (
-                    "업무 홈과 포트폴리오",
-                    vec![
-                        "업무 홈은 내 작업 요약(지난 기한 · 오늘 · 이번 주), 내 프로젝트의 진행률, 아직 읽지 않은 공지 한 줄을 보여 줍니다.",
-                        "포트폴리오는 팀 공간에 두고 팀이 함께 보는 프로젝트 묶음입니다. 내가 볼 수 있는 프로젝트와 작업만 보이고, 진행률도 내가 볼 수 있는 작업만 세어 사람마다 숫자가 다를 수 있습니다.",
-                    ],
-                ),
-            ],
-        ),
-        "community-page" => (
-            "페이지",
-            vec![
-                (
-                    "프로젝트 화면",
-                    vec![
-                        "프로젝트는 섹션으로 묶인 작업 목록과 보드 · 타임라인 · 달력 보기로 보입니다. 섹션 끝 「＋ 작업 추가」에서 바로 적고, 「＋ 섹션 추가」로 섹션을 더합니다.",
-                        "작업을 누르면 목록은 그대로 두고 오른쪽 칸에 상세가 열립니다. 하위 작업이 있으면 줄 앞 ▸ 로 펼칩니다.",
-                    ],
-                ),
-                (
-                    "읽기와 편집",
-                    vec![
-                        "처음에는 읽기 모드입니다. 오른쪽 위 「편집」을 누르면 고칠 수 있고, 「편집 끝」을 누르면 다시 읽기 모드가 됩니다.",
-                        "적는 동안 자동으로 저장됩니다. 오른쪽 위에 「저장 중」·「저장됨」이 잠깐 나옵니다.",
-                        "로그인이 끊겨도 쓰던 글은 이 브라우저에 7일까지 암호화해 남습니다. 로그아웃하면 지워집니다.",
-                    ],
-                ),
-                (
-                    "내보내기 · 인쇄",
-                    vec![
-                        "「더보기 → 내보내기」에서 Markdown·HTML 파일을 받거나 인쇄 화면을 엽니다. 인쇄에서 「PDF로 저장」도 선택할 수 있습니다.",
-                        "한 번에 200개 문서·20MB까지입니다. 한도를 넘으면 하위 페이지를 나누어 내보내 주세요.",
-                    ],
-                ),
-            ],
-        ),
-        _ => (
-            "업무 문서 활용하기",
-            vec![
-                (
-                    "무엇부터 시작할까요?",
-                    vec![
-                        "소식이나 질문은 게시판에서 나누세요. 첫 화면의 게시판 이름을 누르면 해당 게시판으로 이동합니다.",
-                        "회의 메모·업무 방법·인수인계는 왼쪽 「＋ 새로 만들기」 → 「문서」(또는 화면 위 「새 페이지」)로 작성하세요.",
-                        "업무 문서에 담당자·기한·상태를 정하면 왼쪽 「내 작업」에서 다시 확인할 수 있습니다. 파일 원본은 자료실에 보관하고 문서에 링크와 설명을 함께 남겨 보세요.",
-                    ],
-                ),
-                (
-                    "즐겨찾기 · 최근",
-                    vec![
-                        "왼쪽 「즐겨찾기」에는 내가 즐겨찾기에 넣은 페이지가, 그 아래 「최근」에는 최근에 연 페이지 5개가 보입니다.",
-                        "지금 볼 수 있는 페이지만 나옵니다. 볼 수 없게 된 페이지는 저절로 빠집니다.",
-                    ],
-                ),
-            ],
-        ),
-    }
+pub struct CommunityAppShellParams<'a> {
+    pub module: ShellModule,
+    pub cafe_area: bool,
+    pub title: &'a str,
+    pub active_nav: &'a str,
+    pub page_key: &'a str,
+    pub help_key: Option<&'a str>,
+    pub msg_top: bool,
+    pub page_kind: Option<&'a str>,
+    pub body_html: &'a str,
+    pub extra_defer_scripts: &'a [&'a str],
+    pub page_css: &'a [&'a str],
 }
 
-fn render_community_help_dialog(help_key: &str) -> String {
-    let (title, sections) = community_help_content(help_key);
-    let mut body = String::new();
-    for (h, items) in sections {
-        let _ = write!(
-            body,
-            r##"<h3 class="help-dialog__title">{}</h3><ul class="help-dialog__list">"##,
-            escape_html(h)
-        );
-        for item in items {
-            let _ = write!(body, "<li>{}</li>", escape_html(item));
-        }
-        body.push_str("</ul>");
-    }
-    format!(
-        r##"<dialog id="help-dialog" class="modal help-dialog" aria-labelledby="help-title">
-  <div class="modal__head">
-    <h2 id="help-title" class="modal__title">{}</h2>
-    <button class="btn btn--icon btn--plain" type="button" data-help-close aria-label="닫기"><span class="icon" data-icon="x"></span></button>
-  </div>
-  <div class="modal__body">{body}</div>
-  <div class="modal__foot"><button class="btn btn--quiet" type="button" data-help-close>닫기</button></div>
-</dialog>"##,
-        escape_html(title)
-    )
-}
-
-fn render_document_trash_dialogs() -> &'static str {
-    r##"<dialog id="document-trash-dialog" class="modal modal--form" aria-labelledby="document-trash-title">
-  <div class="modal__head"><h2 id="document-trash-title" class="modal__title">휴지통으로 옮기기</h2></div>
-  <div class="modal__body">
-    <p id="document-trash-lead"></p>
-    <ul id="document-trash-items"></ul>
-    <p class="help">선택한 문서의 하위 문서도 함께 이동합니다. 30일 동안 휴지통에서 복원할 수 있습니다.</p>
-    <p id="document-trash-msg" class="notice" role="status"></p>
-  </div>
-  <div class="modal__foot">
-    <button type="button" class="btn btn--quiet" id="document-trash-cancel">취소</button>
-    <button type="button" class="btn" id="document-trash-confirm">휴지통으로 옮기기</button>
-  </div>
-</dialog>
-<dialog id="document-trash-results" class="modal modal--form" aria-label="문서 휴지통 진행">
-  <section id="document-trash-panel" hidden>
-    <div class="modal__head"><h2 id="document-trash-progress-title" class="modal__title" tabindex="-1"></h2></div>
-    <div class="modal__body">
-      <table class="upload-status"><thead><tr><th>문서</th><th>결과</th></tr></thead><tbody id="document-trash-body"></tbody></table>
-      <div id="document-trash-stop" hidden>
-        <p id="document-trash-stop-text" role="status"></p>
-        <a id="document-trash-login" target="_blank" rel="noopener" href="/tbox/login" hidden>로그인 화면 열기</a>
-        <button class="btn" id="document-trash-resume" type="button">이어서 하기</button>
-      </div>
-      <p id="document-trash-summary" role="status"></p>
-    </div>
-    <div class="modal__foot">
-      <button class="btn btn--quiet" id="document-trash-undo" type="button" hidden>되돌리기</button>
-      <button class="btn btn--quiet" id="document-trash-close" type="button">닫기</button>
-    </div>
-  </section>
-</dialog>"##
-}
-
-fn render_usage_guide_root(state: &CommunityState) -> String {
-    let css = asset_url(&state.config.public_assets_dir, "usage-guide.css");
-    let js = asset_url(&state.config.public_assets_dir, "usage-guide.js");
-    format!(
-        r##"<link rel="stylesheet" href="{css}">
-<div id="usage-guide-root" data-base="/community" data-app-base="/tbox">
-  <button class="usage-guide-launch" type="button" data-usage-guide-open aria-label="사용 안내 열기">? <span>사용 안내</span></button>
-  <p class="usage-guide-notice" id="usage-guide-notice" role="status" hidden></p>
-</div>
-<script defer src="{js}"></script>"##
-    )
-}
-
-fn render_messenger_fragment(state: &CommunityState, session: &SessionUser) -> String {
-    if can_community_write(&session.user.role) && !session.acting {
-        let ma = asset_url(&state.config.public_assets_dir, "member-ai.js");
-        let ms = asset_url(&state.config.public_assets_dir, "member-assist.js");
-        let mj = asset_url(&state.config.public_assets_dir, "messenger.js");
-        let settings_link = if can_manage_users(&session.user.role) {
-            r##"<a href="/tbox/users#member-ai-settings">AI 연결 설정 ↗</a>"##
-        } else {
-            ""
-        };
-        let assist_settings = if can_manage_users(&session.user.role) {
-            r##"<a id="assist-settings" class="moa-assist-settings" href="/tbox/users#member-ai-settings">Gemini 사용·이미지 생성 설정 ↗</a>"##
-        } else {
-            ""
-        };
-        format!(
-            r##"<dialog id="messenger-window" class="floating" aria-labelledby="messenger-window-title" data-view="list">
-  <div class="modal__head">
-    <button type="button" id="messenger-back" class="btn btn--quiet btn--small" hidden>‹ 목록</button>
-    <h2 id="messenger-window-title" class="modal__title"><span id="messenger-move-handle" class="messenger-move-handle" tabindex="0" role="button" aria-label="메신저 창 이동" aria-describedby="messenger-move-help">메신저</span></h2>
-    <button type="button" id="messenger-position-reset" class="btn btn--quiet btn--small" aria-label="메신저 창을 기본 위치와 크기로">기본</button>
-    <button type="button" class="btn btn--quiet btn--small messenger-help" data-usage-guide-open aria-label="메신저 사용 안내">?</button>
-    <a class="btn btn--quiet btn--small" href="/tbox/messages">크게 보기</a>
-    <button type="button" class="btn btn--icon btn--plain" data-messenger-close aria-label="닫기"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
-  </div>
-  <span id="messenger-move-help" class="sr-only">창 제목을 끌거나 방향키로 이동하세요. Shift와 방향키를 함께 누르면 크게 이동합니다.</span>
-  <span id="messenger-resize-help" class="sr-only">창 테두리를 끌거나 손잡이에서 방향키로 크기를 조절하세요. Shift와 방향키는 크게 조절합니다. 휴대폰에서는 위쪽 손잡이로 높이를 조절합니다.</span>
-  <p id="messenger-window-status" role="status" aria-live="polite"></p>
-  <div class="moa-messenger">
-    <aside class="moa-people" aria-label="대화 상대">
-      <button id="message-ai" class="moa-person moa-person--ai" type="button" aria-pressed="false">
-        <span class="moa-avatar moa-ai-spark" aria-hidden="true">✦</span><span>모아 AI <b class="moa-ai-badge">AI</b></span><small>회사 공용 AI · 내 대화는 나만 봐요</small>
-      </button>
-      <label class="field"><span>동료 · 1:1 대화</span><input type="search" id="message-search" placeholder="이름 또는 아이디" maxlength="64"></label>
-      <div id="message-people"></div>
-    </aside>
-    <section class="moa-conversation" aria-label="대화">
-      <header>
-        <div class="moa-chat-heading"><div><h3 id="message-peer-name">대화 상대를 선택하세요</h3><p id="message-peer-meta" class="moa-muted">대화 상대를 골라 주세요.</p></div><button id="message-ai-new" type="button" class="btn btn--quiet btn--small" hidden>＋ 새 대화</button></div>
-        <div id="message-ai-tools" class="moa-ai-tools" hidden><label><span class="sr-only">내 AI 대화 기록</span><select id="message-ai-threads" aria-label="내 AI 대화 기록"><option value="0">새 대화</option></select></label><span id="message-ai-remaining"></span></div>
-      </header>
-      <details id="message-ai-notice" class="moa-ai-notice" hidden><summary>Google 전송 · 개인정보·기밀 주의</summary><div id="message-ai-notice-details"><p>AI에게 보낸 내용과 최근 AI 대화가 Google로 전송됩니다. 무료 API에는 개인정보·기밀을 입력하지 마세요.</p>{settings_link}</div></details>
-      <button class="btn btn--quiet" id="message-older" type="button" hidden>이전 대화 불러오기</button>
-      <div id="message-list" class="moa-message-list" role="log" aria-label="메시지" aria-live="polite"></div>
-    </section>
-  </div>
-  <div id="message-assist-toolbar" class="moa-compose-tools" hidden><button id="message-assist" type="button" class="btn btn--quiet btn--small" aria-haspopup="dialog">✦ AI 도구</button><span>문장 다듬기 · 맞춤법 · 번역 · 이미지</span><button id="message-assist-undo" type="button" class="btn btn--quiet btn--small" hidden>적용 전으로</button></div>
-  <form id="message-form" class="moa-compose"><div id="message-attachment" class="moa-attachment-draft" hidden><img id="message-attachment-image" alt="보낼 AI 이미지"><div><strong>AI 이미지 첨부</strong><small>보내기를 누르면 상대에게 전달됩니다.</small></div><button id="message-attachment-remove" type="button" class="btn btn--quiet btn--small">첨부 취소</button></div><label class="field"><span class="sr-only">메시지</span><textarea id="message-text" rows="2" placeholder="메시지를 입력하세요. Enter로 전송, Shift+Enter로 줄바꿈" required disabled></textarea></label><button type="button" class="btn btn--quiet" data-messenger-close>닫기</button><button id="message-send" class="btn" type="submit" disabled>보내기 ↑</button></form>
-</dialog>
-<dialog id="message-assist-dialog" data-pc-user="{uid}" class="moa-assist-dialog" aria-labelledby="assist-title">
-  <header class="moa-assist-head modal__head"><div><p class="moa-kicker">모아 AI 로 다듬기</p><h2 id="assist-title">말이 조금 더 잘 전해지도록</h2><p id="assist-recipient" class="moa-muted"></p></div><button id="assist-close" type="button" class="btn btn--icon btn--plain" aria-label="닫기"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>
-  <div class="moa-assist-body">
-    <div class="moa-assist-providers" role="group" aria-label="AI 사용 방법 선택">
-      <button type="button" data-assist-provider="gemini" aria-pressed="true"><strong>모아 AI · 기본</strong><small>Gemini · 모아에서 바로 처리</small></button>
-      <button type="button" data-assist-provider="local" aria-pressed="false"><strong>GPT · 내 ChatGPT</strong><small>내 구독 · Windows PC 연결</small></button>
-      <button type="button" data-assist-provider="web" aria-pressed="false"><strong>ChatGPT 웹</strong><small>새 창에서 직접 작업</small></button>
-    </div>
-    <div class="moa-assist-actions" role="group" aria-label="AI 도구 선택">
-      <button type="button" data-assist-action="polish" aria-pressed="true"><b aria-hidden="true">✎</b><strong>문장 다듬기</strong><small>자연스럽고 정중하게</small></button>
-      <button type="button" data-assist-action="spelling" aria-pressed="false"><b aria-hidden="true">✓</b><strong>맞춤법</strong><small>오탈자·띄어쓰기 확인</small></button>
-      <button type="button" data-assist-action="translate" aria-pressed="false"><b aria-hidden="true">A↔가</b><strong>번역</strong><small>읽기도, 답장도 편하게</small></button>
-      <button type="button" data-assist-action="image" aria-pressed="false"><b aria-hidden="true">▧</b><strong>이미지 만들기</strong><small>설명을 그림으로 · 유료</small></button>
-    </div>
-    <div class="moa-assist-options">
-      <label id="assist-language-field" class="field" hidden><span>번역할 언어</span><select id="assist-language"><option value="en">영어</option><option value="ko">한국어</option><option value="ja">일본어</option><option value="zh">중국어</option><option value="vi">베트남어</option><option value="es">스페인어</option></select></label>
-      <label id="assist-aspect-field" class="field" hidden><span>이미지 비율</span><select id="assist-aspect"><option value="1:1">정사각형</option><option value="16:9">가로로 넓게</option><option value="9:16">세로로 길게</option></select></label>
-      <label id="assist-history-field" class="field"><span>이 대화에서 내가 쓴 Gemini 도구</span><select id="assist-history"><option value="">최근 결과 다시 보기</option></select></label>
-    </div>
-    <label class="field"><span id="assist-input-label">다듬을 문장</span><textarea id="assist-input" rows="4" aria-describedby="assist-input-count" placeholder="동료에게 전하고 싶은 내용을 적어 주세요."></textarea></label>
-    <div class="moa-assist-run"><small id="assist-input-count" class="moa-muted">0 / 4,000자</small><button id="assist-restore-input" type="button" class="btn btn--quiet btn--small">처음 원문으로</button></div>
-    <p id="assist-source-note" class="moa-muted" hidden>선택한 메시지만 번역합니다. 결과는 나에게만 보입니다.</p>
-    <p id="assist-disclosure" class="moa-assist-disclosure">위 내용만 Google AI로 보냅니다. 무료 API에는 개인정보·기밀을 입력하지 마세요.</p>
-    <div id="assist-gemini-run" class="moa-assist-run"><button type="button" id="assist-run" class="btn btn--quiet" disabled>문장 다듬기</button><span id="assist-quota" class="moa-muted"></span></div>
-    <p id="assist-status" role="status" aria-live="polite"></p>
-    {assist_settings}
-    <section id="assist-result" class="moa-assist-result" aria-label="AI 결과 미리보기" hidden>
-      <div class="moa-assist-result-head"><h3>보내기 전에 확인해 주세요.</h3><span>나에게만 보이는 미리보기</span></div>
-      <p id="assist-result-origin" class="moa-muted"></p>
-      <label id="assist-text-result" class="field"><span class="sr-only">AI가 제안한 문장</span><textarea id="assist-output" rows="5" readonly></textarea></label>
-      <img id="assist-image" alt="AI로 만든 이미지 미리보기" hidden>
-      <div class="moa-assist-result-actions"><button type="button" id="assist-apply" class="btn btn--quiet">작성란에 넣기</button><button type="button" id="assist-copy" class="btn btn--quiet">결과 복사</button></div>
-    </section>
-  </div>
-  <form method="dialog" class="modal__foot"><button type="submit" class="btn btn--quiet">닫기</button></form>
-</dialog>
-<script defer src="{ma}"></script>
-<script defer src="{ms}"></script>
-<script type="module" src="{mj}"></script>"##,
-            uid = session.user.id
-        )
-    } else {
-        let js = asset_url(&state.config.public_assets_dir, "messenger-access.js");
-        format!(
-            r##"<dialog id="messenger-unavailable" class="modal modal--form" aria-labelledby="messenger-unavailable-title" data-path="/tbox/messages">
-  <div class="modal__head"><h2 class="modal__title" id="messenger-unavailable-title">메신저 이용 안내</h2></div>
-  <div class="modal__body"><p>메신저는 동료와 1:1로 대화하는 기능입니다.</p><p>현재 계정 또는 역할로 보기 상태에서는 이용할 수 없습니다.</p></div>
-  <form method="dialog" class="modal__foot"><button class="btn" autofocus>확인</button></form>
-</dialog>
-<script defer src="{js}"></script>"##
-        )
-    }
-}
-
-struct CommunityShellParams<'a> {
-    title: &'a str,
-    active_nav: &'a str,
-    help_key: &'a str,
-    area: &'a str,
-    page_kind: Option<&'a str>,
-    body_html: &'a str,
-    extra_scripts: &'a [&'a str],
-    extra_css: &'a [&'a str],
-}
-
-async fn render_community_shell(
+pub async fn render_community_app_shell(
     state: &CommunityState,
     headers: &HeaderMap,
     session: &SessionUser,
-    params: CommunityShellParams<'_>,
+    params: CommunityAppShellParams<'_>,
 ) -> String {
     let prefs: DesignPrefs = parse_design_prefs(headers, session.user.high_contrast);
     let collapsed = sidebar_collapsed(headers);
     let page_user = to_page_user(&session.user);
-    let csrf = csrf_token(&session.session_id, &state.config.app_secret);
+    let pool = state.db.pool();
 
-    let app_css = asset_url(&state.config.public_assets_dir, "app.css");
-    let comm_css = asset_url(&state.config.public_assets_dir, "community/community.css");
-    let palette_ver = community_palette_css_version(state.db.pool())
-        .await
-        .unwrap_or_else(|_| "0".to_string());
-    let palette_href = format!("/community/palette.css?v={palette_ver}");
-
-    let mut extra_css_links = String::new();
-    for rel in params.extra_css {
-        let u = asset_url(&state.config.public_assets_dir, rel);
-        let _ = writeln!(extra_css_links, r##"  <link rel="stylesheet" href="{u}">"##);
+    let palette_ver = Some(crate::boards_handlers::palette_version_from_db(pool).await);
+    let mut sidebar_projects = Vec::new();
+    let mut sidebar_projects_more = false;
+    if params.module == ShellModule::Community && !params.cafe_area {
+        if let Ok(perms) = load_user_permissions(pool, &session.user.role).await {
+            if let Ok((items, more)) =
+                load_shell_work_projects(pool, &session.user, &perms, 10, false, false).await
+            {
+                sidebar_projects = items
+                    .into_iter()
+                    .map(|p| ShellProjectItem {
+                        id: p.id,
+                        title: p.title,
+                        color: p.color,
+                        purpose: p.purpose,
+                        can_delete: p.can_delete,
+                    })
+                    .collect();
+                sidebar_projects_more = more;
+            }
+        }
     }
 
-    let app_js = asset_url(&state.config.public_assets_dir, "app.js");
-    let mut extra_script_tags = String::new();
-    for rel in params.extra_scripts {
-        let u = asset_url(&state.config.public_assets_dir, rel);
-        let _ = writeln!(extra_script_tags, r##"  <script defer src="{u}"></script>"##);
-    }
-
-    let apps = load_apps(&state.config.repo_root);
-    let mut rail_links = String::new();
-    let mut mobile_links = String::new();
-    for app in &apps {
-        let active_attr = if app.key == "community" {
-            r#" aria-current="page""#
+    let acting_team_name = if session.acting {
+        if let Some(tid) = session.user.team_id {
+            sqlx::query_scalar::<_, String>("SELECT name FROM teams WHERE id = $1")
+                .bind(tid)
+                .fetch_optional(pool)
+                .await
+                .ok()
+                .flatten()
         } else {
-            ""
-        };
-        let path_esc = escape_html(&app.path);
-        let name_esc = escape_html(&app.name);
-        let desc_esc = escape_html(&app.desc);
-        let icon_svg = render_moa_icon(&app.icon);
-        let _ = write!(
-            rail_links,
-            r##"<a class="app-rail__item" href="{path_esc}" title="{name_esc} — {desc_esc}"{active_attr}>{icon_svg}<span class="app-rail__label">{name_esc}</span></a>"##
-        );
-        let _ = write!(
-            mobile_links,
-            r##"<a class="mobile-app-menu__item" href="{path_esc}"{active_attr}><span>{name_esc}</span><small>{desc_esc}</small></a>"##
-        );
-    }
+            None
+        }
+    } else {
+        None
+    };
 
-    let shell_tools = render_shell_tools_for_app(
-        &page_user,
-        params.active_nav,
-        "community",
-        session.acting,
+    let real_role = session.real_role.as_str();
+    let opts = ShellOptions {
+        title: params.title,
+        active_nav: params.active_nav,
+        page_key: params.page_key,
+        msg_top: params.msg_top,
+        help_key: params.help_key,
+        alerts_pwa: false,
+        acting: session.acting,
+        real_role,
+        acting_team_name: acting_team_name.as_deref(),
+        sidebar_collapsed: collapsed,
+    };
+    let extra = ModuleShellExtra {
+        module: params.module,
+        cafe_area: params.cafe_area,
+        palette_ver: palette_ver.as_deref(),
+        page_css: params.page_css,
+        extra_defer_scripts: params.extra_defer_scripts,
+        page_kind: params.page_kind,
+        sidebar_projects: &sidebar_projects,
+        sidebar_projects_more,
+    };
+
+    render_module_shell(
+        &state.config.public_assets_dir,
         &state.config.repo_root,
-    );
-    let design_dialog = render_design_dialog(&prefs);
-    let help_dialog = render_community_help_dialog(params.help_key);
-    let changelog_dialog =
-        render_changelog_dialog(&state.config.repo_root, can_admin(&session.user.role));
-    let icon_templates = render_icon_templates();
-    let trash_dialogs = render_document_trash_dialogs();
-    let usage_guide = render_usage_guide_root(state);
-    let messenger = render_messenger_fragment(state, session);
-
-    let act_home = if params.active_nav == "work-home" {
-        r#" aria-current="page""#
-    } else {
-        ""
-    };
-    let act_tasks = if params.active_nav == "my-tasks" {
-        r#" aria-current="page""#
-    } else {
-        ""
-    };
-    let act_ws = if params.active_nav == "workspace" {
-        r#" aria-current="page""#
-    } else {
-        ""
-    };
-    let act_sug = if params.active_nav == "suggestions" {
-        r#" aria-current="page""#
-    } else {
-        ""
-    };
-    let collapsed_attr = if collapsed {
-        r#" data-sidebar-collapsed="1""#
-    } else {
-        ""
-    };
-    let kind_attr = params
-        .page_kind
-        .map(|k| format!(r#" data-page-kind="{}""#, escape_html(k)))
-        .unwrap_or_default();
-    let can_write_attr = if can_community_write(&session.user.role) {
-        "1"
-    } else {
-        "0"
-    };
-
-    format!(
-        r##"<!doctype html>
-<html lang="ko" data-theme="{}" data-theme-explicit="{}" data-contrast="{}" data-wordmark="{}" data-motion="{}"{collapsed_attr}>
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{} — 모아 업무</title>
-  <meta name="csrf-token" content="{}">
-  <link rel="stylesheet" href="{app_css}">
-  <link rel="stylesheet" href="{palette_href}">
-  <link rel="stylesheet" href="{comm_css}">
-{extra_css_links}
-  <script defer src="{app_js}"></script>
-{extra_script_tags}
-</head>
-<body class="community-body" data-app="community" data-area="{}" data-help-key="{}" data-can-write="{can_write_attr}" data-user-id="{}" data-user-role="{}"{kind_attr}>
-  <a class="skip-link" href="#main-content">본문으로 건너뛰기</a>
-  <div class="shell">
-    <nav class="app-rail" aria-label="모아 앱">{rail_links}</nav>
-    <header class="topbar">
-      <div class="topbar__left">
-        <button id="sidebar-toggle" class="btn btn--icon btn--quiet" type="button" aria-label="사이드바 접기/펼치기" aria-expanded="true"><span class="icon" data-icon="menu"></span></button>
-        <a class="brand" href="/community/" aria-label="모아 업무 홈">{}</a>
-        <div class="mobile-app-switcher">
-          <button id="mobile-app-menu-btn" class="btn btn--quiet btn--small" type="button" aria-haspopup="menu" aria-expanded="false">모아 업무 ▾</button>
-          <div id="mobile-app-menu" class="mobile-app-menu" role="menu" hidden>{mobile_links}</div>
-        </div>
-      </div>
-      <div class="topbar__right">
-        <button id="comm-search-btn" class="btn btn--quiet btn--small" type="button" aria-keyshortcuts="Control+k Meta+k"><span class="icon" data-icon="search"></span><span>검색</span></button>
-        <button id="comm-notify-btn" class="btn btn--icon btn--quiet" type="button" aria-label="받은 알림" aria-haspopup="dialog" aria-controls="notify-dialog"><span class="icon" data-icon="bell"></span><span id="comm-notify-badge" class="badge badge--internal" hidden></span></button>
-        {shell_tools}
-      </div>
-    </header>
-    <aside id="comm-sidebar" class="sidebar" aria-label="업무 탐색">
-      <div class="sidebar__section">
-        <button id="comm-new-btn" class="btn btn--small sidebar__new" type="button" hidden>＋ 새로 만들기</button>
-        <nav class="nav" aria-label="주요 메뉴">
-          <a class="nav__item" href="/community/"{act_home}><span>업무 홈</span></a>
-          <a class="nav__item" href="/community/my-tasks"{act_tasks}><span>내 작업</span></a>
-          <a class="nav__item" href="/community/workspace"{act_ws}><span>문서 · 공간</span></a>
-          <a class="nav__item" href="/community/suggestions"{act_sug}><span>내 제안</span></a>
-          <a class="nav__item" href="/community/cafe"><span>우리 공간 · 카페</span></a>
-        </nav>
-      </div>
-      <div id="comm-tree-favorites" class="sidebar__section" hidden></div>
-      <div id="comm-tree-recent" class="sidebar__section" hidden></div>
-      <div id="comm-tree-spaces" class="sidebar__section"></div>
-      <div class="sidebar__footer">
-        <button id="comm-recent-open" class="btn btn--quiet btn--small" type="button">최근 본 문서</button>
-        <button id="comm-trash-open" class="btn btn--quiet btn--small" type="button">내 휴지통</button>
-      </div>
-    </aside>
-    <main id="main-content" class="main" tabindex="-1">
-      {}
-    </main>
-  </div>
-  <dialog id="notify-dialog" class="modal modal--form" aria-labelledby="notify-dialog-title">
-    <div class="modal__head">
-      <h2 id="notify-dialog-title" class="modal__title">받은 알림</h2>
-      <button type="button" class="btn btn--quiet btn--small" id="notify-read-all">모두 읽음</button>
-      <button type="button" class="btn btn--icon btn--plain" data-dialog-close aria-label="닫기"><span class="icon" data-icon="x"></span></button>
-    </div>
-    <div id="notify-list" class="modal__body"></div>
-  </dialog>
-  <dialog id="recent-dialog" class="modal modal--form" aria-labelledby="recent-dialog-title">
-    <div class="modal__head">
-      <h2 id="recent-dialog-title" class="modal__title">최근 본 페이지</h2>
-      <button type="button" class="btn btn--quiet btn--small" id="recent-clear-btn">최근 기록 지우기</button>
-      <button type="button" class="btn btn--icon btn--plain" data-dialog-close aria-label="닫기"><span class="icon" data-icon="x"></span></button>
-    </div>
-    <div id="recent-list" class="modal__body"></div>
-  </dialog>
-  {trash_dialogs}
-  {usage_guide}
-  {design_dialog}
-  {help_dialog}
-  {changelog_dialog}
-  {messenger}
-  {icon_templates}
-</body>
-</html>"##,
-        escape_html(prefs.theme.as_deref().unwrap_or("")),
-        if prefs.theme.is_some() { "1" } else { "0" },
-        if prefs.high_contrast { "high" } else { "normal" },
-        escape_html(&prefs.wordmark),
-        escape_html(&prefs.motion),
-        escape_html(params.title),
-        escape_html(&csrf),
-        escape_html(params.area),
-        escape_html(params.help_key),
-        session.user.id,
-        escape_html(&session.user.role),
-        render_moa_wordmark(),
+        &prefs,
+        &page_user,
+        &opts,
+        &extra,
         params.body_html,
     )
 }
 
-/// Renders Community Work Home (`GET /community/`).
+/// Renders Community Work Home (`GET /community/`), mirroring `src/community/handlers/work_home_page.php`.
 pub async fn work_home_page(
     State(state): State<CommunityState>,
     Extension(ctx): Extension<RequestContext>,
     headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
 ) -> Response {
+    if matches!(
+        query.get("view").map(String::as_str),
+        Some("mine" | "feed" | "shared" | "discover")
+    ) {
+        return crate::memories_handlers::memories_page(State(state), Extension(ctx), headers).await;
+    }
+    if ["space", "space_id", "q", "trash", "page", "database"]
+        .iter()
+        .any(|k| query.contains_key(*k))
+    {
+        return home_page(State(state), Extension(ctx), headers, false).await;
+    }
+
     let session = match require_community(
         &state,
         &ctx,
@@ -1191,54 +840,164 @@ pub async fn work_home_page(
         Err(resp) => return resp,
     };
 
-    let body = r##"<section id="work-home" class="work-home" data-work-home="1">
-  <header class="work-home__head">
-    <div>
-      <h1>업무 홈</h1>
-      <p class="muted">내 작업, 프로젝트 진행률, 읽지 않은 공지를 한눈에 봅니다.</p>
-    </div>
-    <div class="work-home__actions">
-      <a class="btn btn--quiet" href="/community/my-tasks">내 작업 보기</a>
-      <a class="btn btn--quiet" href="/community/workspace">문서 · 공간</a>
-    </div>
-  </header>
-  <div id="work-home-notices" class="work-home__notices" hidden></div>
-  <div class="work-home__grid">
-    <section id="work-home-tasks" class="work-card" aria-labelledby="work-home-tasks-title">
-      <h2 id="work-home-tasks-title">내 작업 요약</h2>
-      <div id="work-home-tasks-body" class="muted">불러오는 중…</div>
-    </section>
-    <section id="work-home-projects" class="work-card" aria-labelledby="work-home-projects-title">
-      <h2 id="work-home-projects-title">내 프로젝트</h2>
-      <div id="work-home-projects-body" class="muted">불러오는 중…</div>
-    </section>
-    <section id="work-home-recent" class="work-card" aria-labelledby="work-home-recent-title">
-      <h2 id="work-home-recent-title">최근 본 문서</h2>
-      <div id="work-home-recent-body" class="muted">불러오는 중…</div>
-    </section>
-  </div>
-</section>"##;
+    let can_write = can_community_write(&session.user.role);
+    let work_name = session
+        .user
+        .display_name
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&session.user.username);
+    let kst = FixedOffset::east_opt(9 * 3600).expect("KST offset");
+    let now_kst = kst.from_utc_datetime(&Utc::now().naive_utc());
+    let weekday_kr = match now_kst.weekday() {
+        chrono::Weekday::Mon => "월",
+        chrono::Weekday::Tue => "화",
+        chrono::Weekday::Wed => "수",
+        chrono::Weekday::Thu => "목",
+        chrono::Weekday::Fri => "금",
+        chrono::Weekday::Sat => "토",
+        chrono::Weekday::Sun => "일",
+    };
+    let work_day = format!("{} ({weekday_kr})", now_kst.format("%Y-%m-%d"));
 
-    let html = render_community_shell(
+    let perms = match load_user_permissions(state.db.pool(), &session.user.role).await {
+        Ok(p) => p,
+        Err(_) => return no_store_html(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류".to_string()),
+    };
+    let (projects, projects_more) =
+        load_shell_work_projects(state.db.pool(), &session.user, &perms, 24, false, true)
+            .await
+            .unwrap_or_default();
+
+    let add_btn = if can_write {
+        r##"          <button id="work-home-add" class="btn" type="button" data-work-new-task aria-haspopup="dialog">
+            <span class="icon" data-icon="plus"></span><span>작업 추가</span>
+          </button>
+"##
+    } else {
+        ""
+    };
+    let new_project_btn = if can_write {
+        r##"          <button id="work-home-new-project" class="btn btn--quiet btn--small" type="button" data-work-new-project aria-haspopup="dialog">
+            <span class="icon" data-icon="plus"></span><span>프로젝트</span>
+          </button>
+"##
+    } else {
+        ""
+    };
+
+    let projects_body = if projects.is_empty() {
+        let msg = if can_write {
+            "아직 프로젝트가 없어요. 「＋ 프로젝트」로 섹션과 보기가 갖춰진 프로젝트를 만들어 보세요."
+        } else {
+            "볼 수 있는 프로젝트가 없어요."
+        };
+        format!(r#"        <p class="muted">{msg}</p>"#)
+    } else {
+        let mut cards = String::from(r#"        <div class="card-grid">"#);
+        cards.push('\n');
+        for p in &projects {
+            let pid = escape_html(&p.id);
+            let ptitle = escape_html(&p.title);
+            let color_cls = match p.color.as_deref() {
+                Some(c) if matches!(c, "peach" | "lilac" | "mint" | "sand") => format!(" moa-{c}"),
+                _ => String::new(),
+            };
+            let step = community_progress_step(p.done, p.total);
+            let _ = writeln!(
+                cards,
+                r##"          <a class="card card--link" href="/community/p/{pid}">
+            <span class="task-color task-color--lg{color_cls}" aria-hidden="true"></span>
+            <span class="card__body">
+              <span class="card__title">{ptitle}</span>
+              <span class="progress-line">
+                <span class="progress {step}" role="progressbar" aria-valuemin="0" aria-valuemax="{total}" aria-valuenow="{done}" aria-label="완료 {done}/{total}"></span>
+                <span class="progress__text">{done}/{total}</span>
+              </span>
+            </span>
+          </a>"##,
+                done = p.done,
+                total = p.total
+            );
+        }
+        cards.push_str("        </div>");
+        if projects_more {
+            cards.push_str("\n        <p class=\"help\">더 많은 프로젝트는 검색(Ctrl K)으로 찾을 수 있어요.</p>");
+        }
+        cards
+    };
+
+    let name_esc = escape_html(work_name);
+    let day_esc = escape_html(&work_day);
+    let body = format!(
+        r##"    <div id="work-home" class="work-stack">
+      <header class="page-head" id="work-home-welcome">
+        <div class="page-head__text">
+          <h1 id="work-home-title" class="page-head__title">안녕하세요, {name_esc} 님</h1>
+          <p class="page-head__sub">{day_esc} · 오늘 할 일과 프로젝트를 한눈에 봐요.</p>
+        </div>
+        <div class="page-head__actions">
+          <button type="button" class="btn btn--quiet" data-usage-guide-open>
+            <span class="icon" data-icon="help"></span><span>사용 방법</span>
+          </button>
+          <a id="work-home-docs" class="btn btn--quiet" href="/community/workspace">
+            <span class="icon" data-icon="files"></span><span>내 문서</span>
+          </a>
+{add_btn}        </div>
+      </header>
+
+      <p id="msg" class="msg" role="alert" aria-live="polite"></p>
+
+      <section id="work-home-tasks" class="panel" aria-labelledby="work-home-tasks-title">
+        <div class="toolbar">
+          <h2 id="work-home-tasks-title" class="panel__title">내 작업</h2>
+          <a id="work-home-all" class="btn btn--quiet btn--small" href="/community/my-tasks">모두 보기</a>
+        </div>
+        <section class="task-list task-inbox" aria-label="업무함 — 중요 순">
+          <ul id="work-home-rows" class="task-list__rows"></ul>
+          <p id="work-home-empty" class="muted" hidden></p>
+        </section>
+      </section>
+
+      <section id="work-projects" class="panel" aria-labelledby="work-projects-title">
+        <div class="toolbar">
+          <h2 id="work-projects-title" class="panel__title">내 프로젝트</h2>
+{new_project_btn}        </div>
+{projects_body}
+        <p class="help">진행률은 내가 볼 수 있는 작업만 세요 — 사람마다 숫자가 다를 수 있어요.</p>
+      </section>
+
+      <p id="work-home-notice" class="notice notice--recommend" hidden>
+        <span class="badge">공지</span>
+        <a id="work-home-notice-link" href="/community/"></a>
+      </p>
+    </div>
+    <aside id="task-pane" class="task-pane" aria-label="작업 상세" hidden></aside>"##
+    );
+
+    let html = render_community_app_shell(
         &state,
         &headers,
         &session,
-        CommunityShellParams {
-            title: "업무 홈",
-            active_nav: "work-home",
-            help_key: "community-today",
-            area: "work",
+        CommunityAppShellParams {
+            module: ShellModule::Community,
+            cafe_area: false,
+            title: "홈",
+            active_nav: "community-overview",
+            page_key: "community-overview",
+            help_key: Some("community-today"),
+            msg_top: true,
             page_kind: None,
-            body_html: body,
-            extra_scripts: &["community/work.js", "community/briefing.js"],
-            extra_css: &[],
+            body_html: &body,
+            extra_defer_scripts: &[],
+            page_css: &["community/community.css"],
         },
     )
     .await;
     no_store_html(StatusCode::OK, html)
 }
 
-/// Renders Community Workspace or Suggestions page (`GET /community/workspace`, `GET /community/suggestions`).
+/// Renders Community Workspace / Suggestions / Procedures / Automations (`src/community/handlers/home_page.php`).
 pub async fn home_page(
     State(state): State<CommunityState>,
     Extension(ctx): Extension<RequestContext>,
@@ -1266,66 +1025,392 @@ pub async fn home_page(
         Err(resp) => return resp,
     };
 
-    let (title, active_nav, body, scripts): (&str, &str, &str, &[&str]) = if is_suggestions {
-        (
-            "내 제안",
-            "suggestions",
-            r##"<section id="suggestions-page" class="comm-workspace" data-view="suggestions">
-  <header class="comm-workspace__head">
-    <h1>내 수정 제안</h1>
-    <p class="muted">다른 사람의 문서에 보낸 수정 제안과 처리 결과를 확인합니다.</p>
-  </header>
-  <div id="suggestions-root" class="muted">불러오는 중…</div>
-</section>"##,
-            &["community/suggestions.js"],
-        )
+    let can_write = can_community_write(&session.user.role);
+    let write_hidden = if can_write { "" } else { " hidden" };
+    let space_sub = if can_write {
+        "메모·업무 방법·인수인계를 문서로 남기세요. 개인 문서는 비공개로 시작하고, 문서마다 공개 범위를 고를 수 있어요."
     } else {
-        (
-            "문서 · 공간",
-            "workspace",
-            r##"<section id="workspace" class="comm-workspace" data-view="workspace">
-  <header class="comm-workspace__head">
-    <div id="ws-space-tabs" class="space-tabs" role="tablist" aria-label="공간 선택"></div>
-    <div class="ws-controls">
-      <label class="field"><span class="sr-only">문서 검색</span><input id="ws-search" type="search" placeholder="제목 · 내용 검색" maxlength="100"></label>
-      <label class="field"><span class="sr-only">상태 거르기</span><select id="ws-status"><option value="">모든 상태</option><option value="todo">할 일</option><option value="doing">진행</option><option value="review">검토</option><option value="done">완료</option><option value="hold">보류</option><option value="none">없음</option></select></label>
-      <button id="ws-select-toggle" class="btn btn--quiet btn--small" type="button">선택하기</button>
-      <button id="ws-new-page" class="btn btn--small" type="button" hidden>새 페이지</button>
-    </div>
-  </header>
-  <div id="ws-shared-strip" class="ws-shared" hidden></div>
-  <div id="ws-recent-strip" class="ws-recent" hidden></div>
-  <div id="ws-pages-list" class="ws-pages">불러오는 중…</div>
-</section>"##,
-            &["community/work.js", "community/templates.js", "community/palettes.js"],
-        )
+        "손님 계정은 읽기만 합니다. 공유받은 페이지와 볼 수 있는 게시판 글을 읽을 수 있습니다."
     };
+    let moa_usage = render_moa_usage_guide(true, can_write);
 
-    let html = render_community_shell(
+    let body = format!(
+        r##"    <header class="page-head">
+      <div class="page-head__text">
+        <h1 class="page-head__title" id="community-space-title">내 문서</h1>
+        <p id="community-space-sub" class="page-head__sub">{space_sub}</p>
+      </div>
+      <div class="page-head__actions">
+        <button type="button" class="btn btn--quiet" data-help-open>
+          <span class="icon" data-icon="help"></span><span>사용 방법</span>
+        </button>
+        <details id="community-more" class="menu">
+          <summary class="btn btn--quiet"><span class="icon" data-icon="chevron"></span>더보기</summary>
+          <div class="menu__list">
+            <button id="community-template-new" class="menu__item" type="button" aria-haspopup="dialog"{write_hidden}>
+              <span class="icon" data-icon="files"></span>템플릿에서 만들기
+            </button>
+            <button id="community-trash" class="menu__item" type="button" aria-haspopup="dialog">
+              <span class="icon" data-icon="trash"></span>내 휴지통
+            </button>
+            <button id="community-popular" class="menu__item" type="button" aria-haspopup="dialog" hidden>
+              <span class="icon" data-icon="log"></span>많이 읽힌 문서
+            </button>
+            <button id="community-embed-admin" class="menu__item" type="button" aria-haspopup="dialog" hidden>
+              <span class="icon" data-icon="shield"></span>임베드 허용 목록
+            </button>
+            <button id="community-palettes" class="menu__item" type="button" aria-haspopup="dialog" hidden>
+              <span class="icon" data-icon="settings"></span>팔레트 관리
+            </button>
+          </div>
+        </details>
+        <button id="community-new" class="btn" type="button"{write_hidden}>
+          <span class="icon" data-icon="plus"></span>새 문서
+        </button>
+      </div>
+    </header>
+
+    {moa_usage}
+
+    <section class="panel panel--tight" id="community-home-fav" aria-labelledby="community-home-fav-title" hidden>
+      <div class="panel__head">
+        <h2 class="panel__title" id="community-home-fav-title">즐겨찾기</h2>
+      </div>
+      <div id="community-home-fav-list"></div>
+    </section>
+
+    <section class="panel panel--tight" id="community-home-recent" aria-labelledby="community-home-recent-title" hidden>
+      <div class="panel__head">
+        <h2 class="panel__title" id="community-home-recent-title">최근</h2>
+      </div>
+      <div id="community-home-recent-list"></div>
+    </section>
+
+    <p id="msg" class="msg" role="alert" aria-live="polite"></p>
+
+    <div class="moa-documents-heading" id="moa-my-documents"><h2>문서 목록</h2></div>
+    <div class="toolbar">
+      <label id="community-space-label" class="muted" for="community-space" hidden>공간</label>
+      <select id="community-space" hidden aria-label="공간 고르기"></select>
+      <input id="community-search" type="search" placeholder="제목·내용으로 찾기" maxlength="100"
+             autocomplete="off" spellcheck="false">
+      <label class="muted" for="community-verify">검증</label>
+      <select id="community-verify" aria-label="검증으로 거르기">
+        <option value="">전체</option><option value="verified">검증됨</option><option value="expired">검증 만료</option><option value="none">검증 없음</option>
+      </select>
+      <label class="muted" for="community-due">기한</label>
+      <select id="community-due" aria-label="기한으로 거르기">
+        <option value="">전체</option><option value="overdue">기한 지남</option><option value="today">오늘</option><option value="week">이번 7일</option>
+      </select>
+      <label id="community-status-label" class="muted" for="community-status">상태</label>
+      <select id="community-status" aria-label="상태로 거르기">
+        <option value="">전체</option>
+        <option value="none">없음</option>
+        <option value="todo">할 일</option>
+        <option value="doing">진행</option>
+        <option value="review">검토</option>
+        <option value="done">완료</option>
+        <option value="hold">보류</option>
+      </select>
+      <span id="community-count" class="muted"></span>
+      <button id="community-select" class="btn btn--quiet" type="button" aria-pressed="false" aria-controls="community-tree community-list"{write_hidden}>
+        <span class="icon" data-icon="check"></span><span id="community-select-label">선택하기</span>
+      </button>
+    </div>
+
+    <div class="toolbar" id="community-bulk-bar" role="group" aria-label="고른 페이지로 할 일" hidden>
+      <span id="community-bulk-count" aria-live="polite"></span>
+      <button id="community-bulk-all" class="btn btn--small btn--quiet" type="button">현재 목록 전체 선택</button>
+      <button id="community-bulk-clear" class="btn btn--small btn--quiet" type="button">선택 해제</button>
+      <button id="community-bulk-move" class="btn btn--icon" type="button" aria-label="옮기기" aria-haspopup="dialog">
+        <span class="icon" data-icon="files"></span>
+      </button>
+      <button id="community-bulk-fav" class="btn btn--icon" type="button" aria-label="즐겨찾기에 넣기">
+        <span class="icon" data-icon="star"></span>
+      </button>
+      <button id="community-bulk-trash" class="btn btn--icon" type="button" aria-label="지우기" aria-haspopup="dialog">
+        <span class="icon" data-icon="trash"></span>
+      </button>
+      <button id="community-bulk-done" class="btn btn--icon" type="button" aria-label="선택 끝내기" aria-keyshortcuts="Escape">
+        <span class="icon" data-icon="x"></span>
+      </button>
+    </div>
+    <p id="community-bulk-note" class="help" aria-live="polite" hidden></p>
+
+    <section class="panel panel--tight" id="community-bulk-panel" aria-labelledby="community-bulk-title" hidden>
+      <div class="panel__head">
+        <h2 class="panel__title" id="community-bulk-title" tabindex="-1"></h2>
+        <p class="panel__sub">한 번에 하나씩 차례로 보냅니다. 할 수 없는 페이지는 그 페이지만 거부되고 이유가 여기 남습니다.</p>
+      </div>
+      <div class="table-wrap list--scroll">
+        <table class="files upload-status">
+          <thead><tr><th scope="col">페이지</th><th scope="col">상태</th></tr></thead>
+          <tbody id="community-bulk-body"></tbody>
+        </table>
+      </div>
+      <div id="community-bulk-stop" class="notice" role="alert" hidden>
+        <p class="notice__title" id="community-bulk-stop-text"></p>
+        <div class="toolbar">
+          <a id="community-bulk-login" class="btn btn--quiet btn--small" href="/tbox/login?to=community" target="_blank" rel="noopener noreferrer">로그인 화면 열기</a>
+          <button id="community-bulk-resume" class="btn btn--quiet btn--small" type="button">이어서 하기</button>
+        </div>
+      </div>
+      <div class="table-foot">
+        <span id="community-bulk-summary" role="status" aria-live="polite"></span>
+        <div class="form-actions">
+          <button id="community-bulk-undo" class="btn btn--quiet btn--small" type="button" hidden>되돌리기</button>
+          <button id="community-bulk-close" class="btn btn--quiet btn--small" type="button">닫기</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="community-shared-wrap" hidden>
+      <div class="toolbar">
+        <p class="nav-title">공유받은 페이지</p>
+        <span id="community-shared-count" class="muted"></span>
+      </div>
+      <div id="community-shared" class="card-grid"></div>
+    </section>
+
+    <section id="community-tree" class="panel page-tree" aria-live="polite"></section>
+
+    <section id="community-list" class="card-grid" aria-live="polite" hidden></section>
+    <div class="q-empty-state"><span class="q-empty-icon" aria-hidden="true">✧</span><p id="community-empty" class="muted" hidden>아직 페이지가 없습니다. 「새 페이지」로 시작하세요.</p><button type="button" class="btn btn--quiet q-empty-community" data-ux-community-start{write_hidden}>새 페이지로 시작하기</button></div>
+
+    <dialog id="bulk-move-dialog" class="modal" aria-labelledby="bulk-move-title">
+      <div class="modal__head">
+        <h2 id="bulk-move-title" class="modal__title">고른 페이지 옮기기</h2>
+        <p id="bulk-move-meta" class="muted"></p>
+        <button class="btn btn--icon btn--plain" type="button" data-bulk-move-close aria-label="닫기">
+          <span class="icon" data-icon="x"></span>
+        </button>
+      </div>
+      <div class="modal__body">
+        <p class="muted">새 상위 페이지를 고르세요. 하위 페이지도 함께 따라갑니다. 부모와 그 하위를 함께 골랐으면 하위는 부모와 함께 옮겨집니다.</p>
+        <p id="bulk-move-msg" class="msg" role="alert" aria-live="polite"></p>
+        <div id="bulk-move-tree" class="move-tree" role="listbox" aria-label="새 상위 페이지"></div>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn--quiet" type="button" data-bulk-move-close>닫기</button>
+        <button id="bulk-move-confirm" class="btn" type="button">여기로 옮기기</button>
+      </div>
+    </dialog>
+
+    <dialog id="bulk-delete-dialog" class="modal" aria-labelledby="bulk-delete-title">
+      <div class="modal__head">
+        <h2 id="bulk-delete-title" class="modal__title">고른 페이지를 지울까요?</h2>
+        <button class="btn btn--icon btn--plain" type="button" data-bulk-delete-close aria-label="닫기">
+          <span class="icon" data-icon="x"></span>
+        </button>
+      </div>
+      <div class="modal__body">
+        <p id="bulk-delete-lead"></p>
+        <p class="muted">30일 안에는 휴지통에서 되살릴 수 있습니다. 하위 페이지도 함께 지워지고 함께 돌아옵니다. 지울 수 없는 페이지는 그 페이지만 거부되고 이유가 진행 표에 남습니다.</p>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn--quiet" type="button" data-bulk-delete-close>닫기</button>
+        <button id="bulk-delete-confirm" class="btn btn--danger" type="button">지우기</button>
+      </div>
+    </dialog>
+
+    <dialog id="trash-dialog" class="modal" aria-labelledby="trash-title">
+      <div class="modal__head">
+        <h2 id="trash-title" class="modal__title">내 휴지통</h2>
+        <p id="trash-meta" class="muted"></p>
+        <button class="btn btn--icon btn--plain" type="button" data-trash-close aria-label="닫기">
+          <span class="icon" data-icon="x"></span>
+        </button>
+      </div>
+      <div class="modal__body">
+        <p id="trash-msg" class="msg" role="alert" aria-live="polite"></p>
+        <div class="toolbar" id="trash-bulk-bar" role="group" aria-label="고른 페이지로 할 일" hidden>
+          <span id="trash-bulk-count" aria-live="polite"></span>
+          <button id="trash-bulk-restore" class="btn btn--quiet btn--small" type="button">
+            <span class="icon" data-icon="restore"></span>되살리기
+          </button>
+        </div>
+        <section id="trash-bulk-panel" aria-labelledby="trash-bulk-title" hidden>
+          <p class="nav-title" id="trash-bulk-title" tabindex="-1"></p>
+          <div class="table-wrap">
+            <table class="files upload-status">
+              <thead><tr><th scope="col">페이지</th><th scope="col">상태</th></tr></thead>
+              <tbody id="trash-bulk-body"></tbody>
+            </table>
+          </div>
+          <div id="trash-bulk-stop" class="notice" role="alert" hidden>
+            <p class="notice__title" id="trash-bulk-stop-text"></p>
+            <div class="toolbar">
+              <a id="trash-bulk-login" class="btn btn--quiet btn--small" href="/tbox/login?to=community" target="_blank" rel="noopener noreferrer">로그인 화면 열기</a>
+              <button id="trash-bulk-resume" class="btn btn--quiet btn--small" type="button">이어서 하기</button>
+            </div>
+          </div>
+          <p id="trash-bulk-summary" class="muted" role="status" aria-live="polite"></p>
+        </section>
+        <div class="table-wrap">
+          <table class="files">
+            <thead>
+              <tr><th aria-labelledby="trash-title-head"><input type="checkbox" id="trash-check-all" data-bulk aria-label="휴지통의 페이지 모두 고르기"><span id="trash-title-head">제목</span></th><th>공간</th><th>함께 지운 하위</th><th>지운 때</th><th></th></tr>
+            </thead>
+            <tbody id="trash-body"></tbody>
+          </table>
+        </div>
+        <p id="trash-empty" class="muted" hidden>휴지통이 비어 있습니다.</p>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn--quiet" type="button" data-trash-close>닫기</button>
+      </div>
+    </dialog>
+
+    <dialog id="popular-dialog" class="modal" aria-labelledby="popular-title">
+      <div class="modal__head">
+        <h2 id="popular-title" class="modal__title">많이 읽힌 문서</h2>
+        <p id="popular-meta" class="muted"></p>
+        <button class="btn btn--icon btn--plain" type="button" data-popular-close aria-label="닫기">
+          <span class="icon" data-icon="x"></span>
+        </button>
+      </div>
+      <div class="modal__body">
+        <p id="popular-msg" class="msg" role="alert" aria-live="polite"></p>
+        <div class="table-wrap">
+          <table class="files">
+            <thead>
+              <tr><th>순위</th><th>제목</th><th>공간</th><th>조회(사람 × 날)</th><th>읽은 사람</th></tr>
+            </thead>
+            <tbody id="popular-body"></tbody>
+          </table>
+        </div>
+        <p id="popular-empty" class="muted" hidden>지난 30일에 사내 공개 페이지를 읽은 기록이 없습니다.</p>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn--quiet" type="button" data-popular-close>닫기</button>
+      </div>
+    </dialog>
+
+    <dialog id="embed-dialog" class="modal" aria-labelledby="embed-title">
+      <div class="modal__head">
+        <h2 id="embed-title" class="modal__title">임베드 허용 목록</h2>
+        <p id="embed-meta" class="muted"></p>
+        <button class="btn btn--icon btn--plain" type="button" data-embed-close aria-label="닫기">
+          <span class="icon" data-icon="x"></span>
+        </button>
+      </div>
+      <div class="modal__body">
+        <p id="embed-msg" class="msg" role="alert" aria-live="polite"></p>
+        <div class="toolbar">
+          <label class="muted" for="embed-host">호스트</label>
+          <input id="embed-host" class="input" type="text" maxlength="253" autocomplete="off" spellcheck="false" placeholder="www.youtube.com">
+          <button id="embed-add" class="btn btn--quiet btn--small" type="button">더하기</button>
+        </div>
+        <p class="muted">사용자가 HTML·스크립트를 올릴 수 있는 사이트(codepen.io · jsfiddle.net · docs.google.com · sites.google.com 등)는 넣지 마세요 — 페이지를 고칠 수 있는 누구나 그 사이트에 만든, 스크립트가 도는 틀을 넣을 수 있습니다. 영상처럼 내용을 그 사이트가 관리하는 곳만 넣습니다.</p>
+        <div class="table-wrap">
+          <table class="files">
+            <thead>
+              <tr><th>호스트</th><th>더한 사람</th><th>더한 때</th><th></th></tr>
+            </thead>
+            <tbody id="embed-body"></tbody>
+          </table>
+        </div>
+        <p id="embed-empty" class="muted" hidden>허용한 사이트가 없습니다. 임베드를 넣을 수 없습니다.</p>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn--quiet" type="button" data-embed-close>닫기</button>
+      </div>
+    </dialog>
+
+    <dialog id="palette-dialog" class="modal modal--form modal--stack" aria-labelledby="palette-title">
+      <div class="modal__head">
+        <h2 id="palette-title" class="modal__title">팔레트 관리</h2>
+        <button class="btn btn--icon btn--plain" type="button" data-palette-close aria-label="닫기">
+          <span class="icon" data-icon="x"></span>
+        </button>
+      </div>
+      <div class="modal__body">
+        <p id="palette-msg" class="msg" role="alert" aria-live="polite"></p>
+        <p class="muted">회사 색을 이름으로 12개까지 등록합니다. 글에는 이름이 저장되어, 색을 고치면 그 색을 쓴 글이 모두 새 색으로 보이고, 빼면 색 없이 보입니다. 이름은 나중에 바꿀 수 없습니다.</p>
+        <ul id="palette-list" class="list list--scroll" aria-label="등록한 색" hidden></ul>
+        <p id="palette-empty" class="muted" hidden>등록한 색이 없습니다.</p>
+        <form id="palette-form" class="form form--grid" novalidate>
+          <label class="field">
+            <span class="field__label">이름 (필수 — 영어 소문자·숫자·붙임표)</span>
+            <input id="palette-name" type="text" pattern="[a-z0-9-]{{1,20}}" maxlength="20" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="brand-blue">
+          </label>
+          <label class="field">
+            <span class="field__label">밝은 화면 색</span>
+            <input id="palette-light" type="color">
+          </label>
+          <label class="field">
+            <span class="field__label">어두운 화면 색</span>
+            <input id="palette-dark" type="color">
+          </label>
+          <p id="palette-form-warn" class="field--full"></p>
+          <p id="palette-count" class="muted field--full"></p>
+        </form>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn--quiet" type="button" data-palette-close>닫기</button>
+        <button id="palette-add" class="btn" type="submit" form="palette-form">더하기</button>
+      </div>
+    </dialog>
+
+    <dialog id="template-dialog" class="modal" aria-labelledby="template-title">
+      <div class="modal__head">
+        <h2 id="template-title" class="modal__title">템플릿에서 새 페이지</h2>
+        <button class="btn btn--icon btn--plain" type="button" data-template-close aria-label="닫기">
+          <span class="icon" data-icon="x"></span>
+        </button>
+      </div>
+      <div class="modal__body">
+        <p id="template-msg" class="msg" role="alert" aria-live="polite"></p>
+        <section id="template-list-wrap">
+          <p class="muted">템플릿의 제목·본문으로 새 페이지를 만듭니다. 첨부 파일은 따라오지 않습니다.</p>
+          <div class="table-wrap">
+            <table class="files">
+              <thead>
+                <tr><th>이름</th><th>범위</th><th>만든 사람</th><th></th></tr>
+              </thead>
+              <tbody id="template-body"></tbody>
+            </table>
+          </div>
+          <p id="template-empty" class="muted" hidden>쓸 수 있는 템플릿이 없습니다.</p>
+        </section>
+        <section id="template-preview" hidden>
+          <div class="toolbar">
+            <p id="template-preview-title" class="nav-title"></p>
+            <button id="template-preview-back" class="btn btn--quiet" type="button">목록으로</button>
+            <button id="template-preview-use" class="btn" type="button">이 템플릿으로 만들기</button>
+          </div>
+          <article id="template-preview-doc" class="panel"></article>
+        </section>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn--quiet" type="button" data-template-close>닫기</button>
+      </div>
+    </dialog>"##
+    );
+
+    let html = render_community_app_shell(
         &state,
         &headers,
         &session,
-        CommunityShellParams {
-            title,
-            active_nav,
-            help_key: "community-home",
-            area: "work",
+        CommunityAppShellParams {
+            module: ShellModule::Community,
+            cafe_area: false,
+            title: "내 문서",
+            active_nav: "community-home",
+            page_key: "community-home",
+            help_key: Some("community-home"),
+            msg_top: true,
             page_kind: None,
-            body_html: body,
-            extra_scripts: scripts,
-            extra_css: &[],
+            body_html: &body,
+            extra_defer_scripts: &[],
+            page_css: &["community/community.css"],
         },
     )
     .await;
     no_store_html(StatusCode::OK, html)
 }
 
-/// Redirects legacy `/community/today` permanently (`308`) to `/community/my-tasks`.
-pub async fn today_page() -> Response {
-    redirect_permanent("/community/my-tasks")
-}
-
-/// Renders Community My Tasks page (`GET /community/my-tasks`).
+/// Renders Community My Tasks (`GET /community/my-tasks`), mirroring `src/community/handlers/my_tasks_page.php`.
 pub async fn my_tasks_page(
     State(state): State<CommunityState>,
     Extension(ctx): Extension<RequestContext>,
@@ -1347,43 +1432,73 @@ pub async fn my_tasks_page(
         Err(resp) => return resp,
     };
 
-    let body = r##"<section id="my-tasks" class="my-tasks" data-my-tasks="1">
-  <header class="my-tasks__head">
-    <div>
-      <h1>내 작업</h1>
-      <p class="muted">기한별로 묶어 보고 빠르게 완료하거나 새 할 일을 추가하세요.</p>
-    </div>
-    <div class="my-tasks__actions">
-      <label class="toggle"><input type="checkbox" id="my-tasks-show-done"> <span>끝난 작업 보기</span></label>
-    </div>
-  </header>
-  <div class="my-tasks__split">
-    <div id="my-tasks-buckets" class="my-tasks__list">불러오는 중…</div>
-    <aside id="task-detail-pane" class="task-detail" aria-label="작업 상세" hidden></aside>
-  </div>
-</section>"##;
+    let add_btn = if can_community_write(&session.user.role) {
+        r##"          <button id="my-tasks-add" class="btn" type="button" data-work-new-task aria-haspopup="dialog">
+            <span class="icon" data-icon="plus"></span><span>작업 추가</span>
+          </button>
+"##
+    } else {
+        ""
+    };
 
-    let html = render_community_shell(
+    let body = format!(
+        r##"    <div id="work-my-tasks" class="work-stack">
+      <header class="page-head">
+        <div class="page-head__text">
+          <h1 class="page-head__title">내 작업</h1>
+          <p class="page-head__sub">나에게 맡겨진 작업과, 맡긴 사람이 없는 내 작업 중 상태나 기한이 있는 것이에요.</p>
+        </div>
+        <div class="page-head__actions">
+          <button type="button" class="btn btn--quiet" data-help-open>
+            <span class="icon" data-icon="help"></span><span>사용 방법</span>
+          </button>
+{add_btn}        </div>
+      </header>
+
+      <div class="toolbar db-viewbar" role="group" aria-label="보는 모양">
+        <button class="btn btn--quiet btn--small db-type is-active" type="button" data-my-view="list" aria-pressed="true">목록</button>
+        <button class="btn btn--quiet btn--small db-type" type="button" data-my-view="board" aria-pressed="false">보드</button>
+        <button class="btn btn--quiet btn--small db-type" type="button" data-my-view="calendar" aria-pressed="false">달력</button>
+        <span class="editor-toolbar__sep" aria-hidden="true"></span>
+        <button id="my-tasks-done" class="btn btn--quiet btn--small db-type" type="button" aria-pressed="false">끝난 작업 보기</button>
+      </div>
+
+      <p id="msg" class="msg" role="alert" aria-live="polite"></p>
+
+      <section id="my-tasks-list" class="task-list task-inbox panel" aria-label="내 작업 목록">
+        <ul id="my-tasks-rows" class="task-list__rows"></ul>
+        <p id="my-tasks-empty" class="muted" hidden></p>
+      </section>
+      <div id="my-tasks-board" class="db-board" hidden></div>
+      <div id="my-tasks-calendar" class="panel" hidden></div>
+    </div>
+    <aside id="task-pane" class="task-pane" aria-label="작업 상세" hidden></aside>"##
+    );
+
+    let html = render_community_app_shell(
         &state,
         &headers,
         &session,
-        CommunityShellParams {
+        CommunityAppShellParams {
+            module: ShellModule::Community,
+            cafe_area: false,
             title: "내 작업",
-            active_nav: "my-tasks",
-            help_key: "community-today",
-            area: "work",
+            active_nav: "community-today",
+            page_key: "community-today",
+            help_key: Some("community-today"),
+            msg_top: true,
             page_kind: None,
-            body_html: body,
-            extra_scripts: &["community/work.js"],
-            extra_css: &[],
+            body_html: &body,
+            extra_defer_scripts: &[],
+            page_css: &["community/community.css"],
         },
     )
     .await;
     no_store_html(StatusCode::OK, html)
 }
 
-/// Renders a community page / project / task / database shell (`GET /community/p/:id`).
-/// Applies dynamic `frame-src` CSP when `COMMUNITY_EMBED_FRAMES=1` and records admin-all views.
+/// Renders Community page / project / task / database shell (`GET /community/p/:id`),
+/// mirroring `src/community/handlers/page_view.php` with identical HTML when unreadable/missing.
 pub async fn page_view(
     State(state): State<CommunityState>,
     Extension(ctx): Extension<RequestContext>,
@@ -1407,156 +1522,844 @@ pub async fn page_view(
     };
 
     let Some(public_id) = parse_uuid_str(&id_str) else {
-        return render_not_found_shell(&state, &headers, &session).await;
+        return no_store_html(StatusCode::NOT_FOUND, "찾을 수 없습니다".to_string());
     };
 
-    let row = match community_page_row_nodoc(state.db.pool(), public_id, &session.user).await {
-        Ok(Some(r)) => r,
-        Ok(None) => return render_not_found_shell(&state, &headers, &session).await,
-        Err(_) => return no_store_html(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류".to_string()),
-    };
-
-    let (ok, reason) = community_authz::decide_page_read(&session.user, &row);
-    if !ok {
-        audit_community(
-            &state,
-            &ctx,
-            Some(&session.user),
-            "page.view",
-            Some("page"),
-            Some(row.id),
-            Some(&row.title),
-            "deny",
-            Some(reason),
-            Some(&json!({ "public_id": public_id.to_string() })),
-            "페이지 열기 거부",
-        )
-        .await;
-        return render_not_found_shell(&state, &headers, &session).await;
+    let mut page_kind: Option<&'static str> = None;
+    let mut cafe_area = false;
+    if let Ok(Some(row)) = community_page_row_nodoc(state.db.pool(), public_id, &session.user).await {
+        if community_authz::decide_page_read(&session.user, &row).0 {
+            cafe_area = row.space_area == "cafe" || row.pub_area.as_deref() == Some("cafe");
+            if row.db_self_id.is_some() && row.db_self_purpose.is_some() {
+                page_kind = Some("project");
+            } else if row.database_id.is_some() && row.db_row_purpose.is_some() {
+                page_kind = Some("task");
+            } else {
+                page_kind = Some("doc");
+            }
+        }
     }
 
-    if reason == "admin_all" || reason == "board_moderator" {
-        audit_community(
-            &state,
-            &ctx,
-            Some(&session.user),
-            "page.view",
-            Some("page"),
-            Some(row.id),
-            Some(&row.title),
-            "allow",
-            None,
-            Some(&json!({ "public_id": public_id.to_string(), "granted_by": reason })),
-            "관리 권한으로 페이지 열기",
-        )
-        .await;
-    }
-
-    let page_kind = if row.db_self_purpose.as_deref() == Some("project") {
-        "project"
-    } else if matches!(
-        row.db_row_purpose.as_deref(),
-        Some("project") | Some("my_tasks")
-    ) {
-        "task"
-    } else if row.db_self_id.is_some() {
-        "db"
+    let task_full = if page_kind == Some("task") {
+        r##"    <section id="task-full" class="task-pane task-pane--full" aria-label="작업">
+      <div class="skeleton" aria-hidden="true"><span class="skeleton__bar skeleton__bar--head"></span><span class="skeleton__bar"></span><span class="skeleton__bar"></span><span class="skeleton__bar"></span></div>
+    </section>
+"##
     } else {
-        "doc"
+        ""
     };
-
-    let area = if row.space_area == "cafe" || row.pub_area.as_deref() == Some("cafe") {
-        "cafe"
+    let db_wrap_open = if page_kind == Some("project") {
+        r##"    <section id="db-wrap" class="panel" aria-labelledby="db-title">
+      <div class="skeleton" aria-hidden="true"><span class="skeleton__bar skeleton__bar--head"></span><span class="skeleton__bar"></span><span class="skeleton__bar"></span><span class="skeleton__bar"></span></div>"##
     } else {
-        "work"
+        r##"    <section id="db-wrap" class="panel" aria-labelledby="db-title" hidden>"##
     };
-
     let pid_esc = escape_html(&public_id.to_string());
-    let body = match page_kind {
-        "task" => format!(
-            r##"<section id="task-full" class="task-full" data-page-id="{pid_esc}" data-page-kind="task">
-  <div id="task-full-body" class="muted">작업을 불러오는 중…</div>
-</section>"##
-        ),
-        "project" | "db" => format!(
-            r##"<section id="page-root" class="page-root" data-page-id="{pid_esc}" data-page-kind="{page_kind}">
-  <div id="page-header"></div>
-  <div id="db-wrap" class="db-wrap"><div class="muted">데이터베이스를 불러오는 중…</div></div>
-  <div id="page-doc-wrap"></div>
-</section>"##
-        ),
-        _ => format!(
-            r##"<section id="page-root" class="page-root" data-page-id="{pid_esc}" data-page-kind="doc">
-  <div id="page-header"></div>
-  <div id="page-doc-wrap"><div class="muted">문서를 불러오는 중…</div></div>
-  <div id="page-children-wrap"></div>
-  <div id="page-backlinks-wrap"></div>
-  <div id="page-comments-wrap"></div>
-</section>"##
-        ),
-    };
 
-    let html = render_community_shell(
+    let body = format!(
+        r##"    <nav id="page-crumb" class="crumb" aria-label="페이지 경로" hidden></nav>
+{task_full}    <header class="page-head">
+      <div class="page-head__text">
+        <h1 id="page-title" class="page-head__title">페이지</h1>
+        <p id="page-sub" class="page-head__sub"></p>
+        <p id="page-state" class="page-head__sub toolbar" aria-live="polite" hidden>
+          <span id="page-editors" class="badge" hidden></span>
+          <span id="page-save-state" class="badge" hidden></span>
+        </p>
+      </div>
+      <div class="page-head__actions">
+        <button type="button" class="btn btn--quiet" data-help-open>
+          <span class="icon" data-icon="help"></span><span>사용 방법</span>
+        </button>
+        <button id="page-history" class="btn btn--quiet" type="button" aria-haspopup="dialog" hidden>
+          <span class="icon" data-icon="log"></span>이력
+        </button>
+        <details id="page-more" class="menu">
+          <summary class="btn btn--quiet"><span class="icon" data-icon="chevron"></span>더보기</summary>
+          <div class="menu__list">
+            <button id="page-more-help" class="menu__item" type="button" data-help-open aria-haspopup="dialog" hidden>
+              <span class="icon" data-icon="help"></span>사용 방법
+            </button>
+            <button id="page-more-history" class="menu__item" type="button" aria-haspopup="dialog" hidden>
+              <span class="icon" data-icon="log"></span>이력
+            </button>
+            <button id="page-fav" class="menu__item" type="button" aria-pressed="false" hidden>
+              <span class="icon" data-icon="star"></span><span id="page-fav-label">즐겨찾기에 넣기</span>
+            </button>
+            <button id="page-move" class="menu__item" type="button" hidden>
+              <span class="icon" data-icon="files"></span>옮기기
+            </button>
+            <button id="page-export" class="menu__item" type="button" aria-haspopup="dialog" hidden>
+              <span class="icon" data-icon="download"></span>내보내기
+            </button>
+            <button id="page-save-template" class="menu__item" type="button" aria-haspopup="dialog" hidden>
+              <span class="icon" data-icon="download"></span>템플릿으로 저장
+            </button>
+            <button id="page-publish" class="menu__item" type="button" aria-haspopup="dialog" hidden>
+              <span class="icon" data-icon="upload"></span>게시
+            </button>
+            <button id="page-unpublish" class="menu__item" type="button" hidden>게시 해제</button>
+            <button id="page-hide" class="menu__item" type="button" hidden>숨기기</button>
+            <button id="page-resolve" class="menu__item" type="button" hidden>해결됨으로 표시</button>
+            <button id="page-report" class="menu__item" type="button" aria-haspopup="dialog" hidden><span class="icon" data-icon="shield"></span>신고</button>
+            <button id="page-use-project" class="menu__item" type="button" hidden><span class="icon" data-icon="work"></span>프로젝트로 쓰기</button>
+            <button id="page-as-project" class="menu__item" type="button" hidden><span class="icon" data-icon="work"></span>프로젝트로 보기</button>
+            <hr class="menu__sep">
+            <button id="page-delete" class="menu__item menu__item--danger" type="button" hidden>
+              <span class="icon" data-icon="trash"></span>지우기
+            </button>
+          </div>
+        </details>
+        <button id="page-edit" class="btn" type="button" hidden>
+          <span class="icon" data-icon="edit"></span>편집
+        </button>
+      </div>
+    </header>
+
+    <header id="project-head" class="page-head" hidden>
+      <div class="page-head__text">
+        <div class="toolbar">
+          <span id="project-color" class="task-color task-color--lg" aria-hidden="true"></span>
+          <h1 id="project-title" class="page-head__title">프로젝트</h1>
+          <details id="project-menu" class="menu">
+            <summary class="btn btn--icon btn--plain" aria-label="프로젝트 메뉴"><span class="icon" data-icon="chevron"></span></summary>
+            <div class="menu__list">
+              <button id="project-as-doc" class="menu__item" type="button"><span class="icon" data-icon="files"></span>문서로 보기</button>
+              <button id="project-history" class="menu__item" type="button" aria-haspopup="dialog" hidden><span class="icon" data-icon="log"></span>이력</button>
+              <button id="project-as-table" class="menu__item" type="button" hidden><span class="icon" data-icon="files"></span>표로 쓰기</button>
+              <hr class="menu__sep">
+              <button id="project-delete" class="menu__item menu__item--danger" type="button" hidden><span class="icon" data-icon="trash"></span>지우기</button>
+            </div>
+          </details>
+          <button id="project-fav" class="btn btn--icon btn--plain" type="button" aria-pressed="false" aria-label="즐겨찾기에 넣기" hidden><span class="icon" data-icon="star"></span></button>
+          <button id="project-status" class="btn btn--quiet btn--small" type="button" aria-haspopup="dialog" aria-label="프로젝트 상태 바꾸기 — 지금 상태 없음">
+            <span id="project-status-dot" class="status-dot" aria-hidden="true"></span><span id="project-status-text">상태 없음</span>
+          </button>
+        </div>
+        <p id="project-sub" class="page-head__sub"></p>
+      </div>
+      <div class="page-head__actions">
+        <span id="project-members" class="task-avatars" hidden></span>
+        <button id="project-document" class="btn btn--quiet" type="button" hidden>
+          <span class="icon" data-icon="files"></span><span>프로젝트 문서</span>
+        </button>
+        <button id="project-share" class="btn btn--quiet" type="button" aria-haspopup="dialog" hidden>
+          <span class="icon" data-icon="users"></span><span>공유</span>
+        </button>
+        <button id="project-add-task" class="btn" type="button" hidden>
+          <span class="icon" data-icon="plus"></span><span>작업 추가</span>
+        </button>
+        <details id="project-add-task-pick" class="menu menu--picker" hidden>
+          <summary class="btn btn--icon btn--quiet" aria-label="템플릿 골라 작업 추가"><span class="icon" data-icon="chevron"></span></summary>
+          <div class="menu__list"></div>
+        </details>
+      </div>
+    </header>
+
+    <div id="page-props-summary" class="toolbar" hidden>
+      <span id="page-props-line" class="muted"></span>
+      <button id="page-props-toggle" class="btn btn--small btn--quiet" type="button" aria-expanded="false" aria-controls="page-props">
+        <span class="icon" data-icon="chevron"></span><span id="page-props-toggle-label">속성 더보기</span>
+      </button>
+    </div>
+    <div id="page-props" class="page-props" hidden>
+      <span class="page-props__group">
+        <span class="muted">상태</span>
+        <button id="page-status" class="btn btn--small btn--quiet" type="button" aria-haspopup="dialog">
+          <span id="page-status-badge" class="badge">없음</span>
+        </button>
+      </span>
+      <span class="page-props__group">
+        <span id="page-owner-label" class="muted">소유자</span>
+        <span id="page-owner-name">…</span>
+        <button id="page-handover" class="btn btn--small btn--quiet" type="button" aria-haspopup="dialog" hidden>
+          <span class="icon" data-icon="users"></span>넘기기
+        </button>
+      </span>
+      <span class="page-props__sep" aria-hidden="true"></span>
+      <span class="page-props__group">
+        <span class="muted">공개 범위</span>
+        <span id="page-visibility" class="badge" hidden></span>
+        <button id="page-visibility-edit" class="btn btn--small btn--quiet" type="button" aria-haspopup="dialog" hidden>
+          <span class="icon" data-icon="shield"></span>바꾸기
+        </button>
+        <span id="page-share-mine" class="badge" hidden></span>
+        <button id="page-share-open" class="btn btn--small btn--quiet" type="button" aria-haspopup="dialog" hidden>
+          <span class="icon" data-icon="users"></span><span id="page-share-open-label">공유 보기</span>
+        </button>
+      </span>
+      <span class="page-props__group" id="page-board-group" hidden>
+        <span class="muted">게시판</span>
+        <a id="page-board-link" href="#">게시판</a>
+        <span id="page-board-hidden" class="badge badge--off" hidden>숨김</span>
+        <span id="page-resolved-badge" class="badge" hidden>미해결</span>
+        <span id="page-reads" class="badge" hidden></span>
+      </span>
+      <span class="page-props__group" id="page-tags-group">
+        <span class="muted">태그</span>
+        <span id="page-tags"></span>
+        <input id="page-tag-input" type="text" maxlength="30" autocomplete="off" spellcheck="false"
+               list="page-tag-options" placeholder="태그 추가" aria-label="태그 추가 — Enter 로 붙입니다" hidden>
+        <datalist id="page-tag-options"></datalist>
+      </span>
+      <span id="page-views" class="muted" hidden></span>
+    </div>
+
+    <p id="page-anon-note" class="help" hidden>익명게시판 — 다른 사람에게 이름이 보이지 않아요. 신고가 들어오면 관리자가 확인할 수 있어요.</p>
+
+    <p id="msg" class="msg" role="alert" aria-live="polite"></p>
+
+    <label class="field" id="page-title-field" hidden>
+      <span class="field__label">제목</span>
+      <input id="page-title-input" type="text" maxlength="200" autocomplete="off" spellcheck="false" placeholder="제목" enterkeyhint="next">
+    </label>
+
+    <section id="row-props-wrap" class="panel" aria-label="속성" hidden>
+      <p id="row-props-msg" class="msg" role="alert" aria-live="polite"></p>
+      <dl id="row-props" class="db-props"></dl>
+    </section>
+
+    <article id="page-doc" class="page-doc" aria-live="polite"></article>
+
+    <h2 id="page-body-head" class="task-pane__section-head page-body-head" hidden>
+      <span>본문</span>
+      <button id="page-done" class="btn btn--quiet btn--small" type="button" hidden>편집 마침</button>
+    </h2>
+
+    <div id="inline-toolbar" class="panel editor-toolbar" hidden role="toolbar" aria-label="블록 추가와 글자 꾸미기">
+      <button id="page-add-block" class="btn btn--small btn--quiet" type="button" hidden>
+        <span class="icon" data-icon="plus"></span>블록 추가
+      </button>
+    </div>
+
+    <div id="page-editor" class="panel" hidden></div>
+
+    <section id="editor-starter" class="panel editor-starter" hidden aria-labelledby="editor-starter-title">
+      <p id="editor-starter-title" class="panel__title">빈 페이지입니다 — 줄마다 블록 하나로 씁니다</p>
+      <p class="muted">자주 쓰는 블록은 줄 맨 앞에서 글자를 치면 바뀝니다. 나머지는 위 「블록 추가」에서 고릅니다.</p>
+      <ul id="editor-starter-keys" class="editor-starter__keys"></ul>
+      <div class="editor-starter__actions">
+        <button id="editor-starter-apply" class="btn" type="button">
+          <span class="icon" data-icon="plus"></span>기본 구성 넣기
+        </button>
+        <span class="muted">제목 · 목차 · 개요 · 할 일 · 메모 뼈대를 넣습니다. 글자는 고쳐 쓰면 됩니다.</span>
+      </div>
+    </section>
+
+{db_wrap_open}
+      <div class="toolbar">
+        <p id="db-title" class="nav-title">데이터베이스</p>
+        <span id="db-count" class="muted"></span>
+        <button id="db-add-prop" class="btn btn--quiet btn--small" type="button" hidden>
+          <span class="icon" data-icon="plus"></span>속성 더하기
+        </button>
+      </div>
+      <div class="toolbar db-viewbar" role="group" aria-label="보는 모양">
+        <button class="btn btn--quiet btn--small db-type is-active" type="button" data-db-type="table" aria-pressed="true">표</button>
+        <button class="btn btn--quiet btn--small db-type" type="button" data-db-type="board" aria-pressed="false">보드</button>
+        <button class="btn btn--quiet btn--small db-type" type="button" data-db-type="list" aria-pressed="false">리스트</button>
+        <span class="editor-toolbar__sep" aria-hidden="true"></span>
+        <span id="db-saved" class="db-saved"></span>
+        <form id="db-view-form" class="db-view-form" hidden>
+          <input id="db-view-name" class="input" type="text" maxlength="50" autocomplete="off" placeholder="뷰 이름" aria-label="뷰 이름">
+          <button class="btn btn--quiet btn--small" type="submit">뷰 저장</button>
+        </form>
+      </div>
+      <div class="toolbar db-filter">
+        <select id="db-f-prop" class="input" aria-label="거를 속성"></select>
+        <select id="db-f-op" class="input" aria-label="조건"></select>
+        <span class="db-filter__value"><input id="db-f-val" class="input" type="text" aria-label="거를 값"></span>
+        <button id="db-f-apply" class="btn btn--quiet btn--small" type="button">거르기</button>
+        <button id="db-f-clear" class="btn btn--quiet btn--small" type="button" hidden>거르기 풀기</button>
+        <select id="db-sort" class="input" aria-label="정렬"></select>
+        <select id="db-sort-dir" class="input" aria-label="정렬 방향">
+          <option value="asc">오름차순</option>
+          <option value="desc">내림차순</option>
+        </select>
+      </div>
+      <p id="db-msg" class="msg" role="alert" aria-live="polite"></p>
+      <div id="db-table-wrap" class="doc-table-wrap">
+        <table id="db-table" class="doc-table db-table"></table>
+      </div>
+      <div id="db-board" class="db-board" hidden></div>
+      <p id="db-board-more" class="help" hidden>옆으로 밀면 열이 더 있습니다.</p>
+      <ul id="db-list" class="list db-list" hidden></ul>
+      <div id="project-list" class="task-list task-list--project" hidden></div>
+      <form id="db-add-row" class="toolbar" hidden>
+        <input id="db-add-row-title" class="input" type="text" maxlength="200" autocomplete="off" placeholder="새 행 제목" aria-label="새 행 제목">
+        <select id="db-add-row-template" aria-label="행 템플릿" hidden></select>
+        <button id="db-add-row-template-delete" class="btn btn--small btn--quiet btn--danger" type="button" hidden>템플릿 지우기</button>
+        <button class="btn btn--small" type="submit">새 행</button>
+      </form>
+    </section>
+
+    <section id="page-children-wrap" hidden>
+      <div class="toolbar">
+        <p class="nav-title">하위 페이지</p>
+        <span id="page-children-count" class="muted"></span>
+        <button id="page-new-child" class="btn btn--quiet btn--small" type="button" hidden>
+          <span class="icon" data-icon="plus"></span><span><span class="narrow-hide">하위 </span>페이지<span class="narrow-hide"> 만들기</span></span>
+        </button>
+        <button id="page-new-db" class="btn btn--quiet btn--small" type="button" hidden>
+          <span class="icon" data-icon="plus"></span><span><span class="narrow-hide">하위 </span>데이터베이스<span class="narrow-hide"> 만들기</span></span>
+        </button>
+      </div>
+      <div id="page-children" class="card-grid"></div>
+      <p id="page-children-empty" class="muted" hidden>아직 하위 페이지가 없습니다.</p>
+    </section>
+
+    <section id="page-backlinks-wrap" class="panel" aria-labelledby="page-backlinks-title" hidden>
+      <p id="page-backlinks-title" class="nav-title">이 페이지를 참조한 곳</p>
+      <ul id="page-backlinks" class="list" aria-label="이 페이지를 참조한 곳"></ul>
+    </section>
+
+    <section id="page-comments-wrap" class="page-comments" aria-labelledby="page-comments-title" hidden>
+      <div class="toolbar">
+        <p id="page-comments-title" class="nav-title">댓글</p>
+        <span id="page-comments-count" class="muted"></span>
+      </div>
+      <p id="comments-msg" class="msg" role="alert" aria-live="polite"></p>
+      <ul id="page-comments" class="list" aria-label="댓글"></ul>
+      <p id="page-comments-empty" class="muted" hidden>아직 댓글이 없습니다.</p>
+      <form id="comment-form" class="form" hidden>
+        <p id="comment-reply-to" class="help" hidden></p>
+        <p id="comment-quote" class="help" hidden></p>
+        <label class="field field--full">
+          <span class="field__label">댓글</span>
+          <textarea id="comment-input" rows="3" maxlength="2000" spellcheck="false"
+                    placeholder="@아이디 로 사람을 부를 수 있습니다"></textarea>
+        </label>
+        <div class="form-actions">
+          <button id="comment-quote-pick" class="btn btn--quiet btn--small" type="button">고른 문구 인용</button>
+          <button id="comment-cancel" class="btn btn--quiet btn--small" type="button" hidden>답글·인용 그만두기</button>
+          <button id="comment-submit" class="btn" type="submit">댓글 달기</button>
+        </div>
+      </form>
+    </section>
+
+    <dialog id="conflict-dialog" class="modal" aria-labelledby="conflict-title">
+      <div class="modal__head">
+        <h2 id="conflict-title" class="modal__title">다른 곳에서 수정됨</h2>
+        <button class="btn btn--icon btn--plain" type="button" data-conflict-close aria-label="닫기">
+          <span class="icon" data-icon="x"></span>
+        </button>
+      </div>
+      <div class="modal__body">
+        <p>이 페이지는 다른 창이나 다른 기기에서 먼저 저장되었습니다. 어떻게 할지 고르세요.</p>
+        <p class="muted">「새로 고침」은 지금 서버에 있는 내용을 가져옵니다 — 이 창에서 쓴 내용은 사라집니다.
+           「내 것으로 덮어쓰기」는 이 창의 내용을 새 판으로 저장합니다.</p>
+      </div>
+      <div class="form-actions">
+        <button id="conflict-reload" class="btn btn--quiet" type="button">새로 고침</button>
+        <button class="btn btn--quiet" type="button" data-conflict-close>닫기</button>
+        <button id="conflict-overwrite" class="btn" type="button">내 것으로 덮어쓰기</button>
+      </div>
+    </dialog>
+
+    <dialog id="delete-dialog" class="modal" aria-labelledby="delete-title">
+      <div class="modal__head">
+        <h2 id="delete-title" class="modal__title">페이지를 지울까요?</h2>
+        <button class="btn btn--icon btn--plain" type="button" data-delete-close aria-label="닫기">
+          <span class="icon" data-icon="x"></span>
+        </button>
+      </div>
+      <div class="modal__body">
+        <p>이 페이지와 하위 페이지가 목록에서 사라집니다.</p>
+        <p class="muted">30일 안에는 사이드바 「내 휴지통」에서 되살릴 수 있습니다. 하위 페이지도 함께 돌아옵니다.</p>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn--quiet" type="button" data-delete-close>닫기</button>
+        <button id="delete-confirm" class="btn btn--danger" type="button">지우기</button>
+      </div>
+    </dialog>
+
+    <dialog id="move-dialog" class="modal" aria-labelledby="move-title">
+      <div class="modal__head">
+        <h2 id="move-title" class="modal__title">페이지 옮기기</h2>
+        <button class="btn btn--icon btn--plain" type="button" data-move-close aria-label="닫기">
+          <span class="icon" data-icon="x"></span>
+        </button>
+      </div>
+      <div class="modal__body">
+        <p class="muted">새 상위 페이지를 고르세요. 하위 페이지도 함께 따라갑니다.</p>
+        <p id="move-msg" class="msg" role="alert" aria-live="polite"></p>
+        <div id="move-tree" class="move-tree" role="listbox" aria-label="새 상위 페이지"></div>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn--quiet" type="button" data-move-close>닫기</button>
+        <button id="move-confirm" class="btn" type="button">여기로 옮기기</button>
+      </div>
+    </dialog>
+
+    <dialog id="visibility-dialog" class="modal modal--form" aria-labelledby="visibility-title">
+      <div class="modal__head">
+        <h2 id="visibility-title" class="modal__title">공개 범위</h2>
+        <button class="btn btn--icon btn--plain" type="button" data-visibility-close aria-label="닫기">
+          <span class="icon" data-icon="x"></span>
+        </button>
+      </div>
+      <div class="modal__body">
+        <div id="visibility-choices">
+        <p class="muted">이 페이지를 누가 볼 수 있는지 고릅니다. 고치는 사람은 나와, 아래에서 「편집」으로 고른 사람입니다.</p>
+        <p id="visibility-msg" class="msg" role="alert" aria-live="polite"></p>
+        <label class="field field--full">
+          <span class="field__label">
+            <input type="radio" name="page-visibility" value="private" checked>
+            비공개 — 나와 관리자만 봅니다
+          </span>
+        </label>
+        <label class="field field--full">
+          <span class="field__label">
+            <input type="radio" name="page-visibility" value="team">
+            팀 — 내 팀 사람들이 봅니다
+          </span>
+        </label>
+        <label class="field field--full">
+          <span class="field__label">
+            <input type="radio" name="page-visibility" value="internal">
+            사내 — 로그인한 사내 구성원이 봅니다 (손님 제외)
+          </span>
+        </label>
+        <label class="field field--full">
+          <span class="field__label">
+            <input id="visibility-cascade" type="checkbox">
+            하위 페이지까지 함께 (하위 페이지 전부를 같은 공개 범위로 맞춥니다)
+          </span>
+        </label>
+        <p class="muted">하위 페이지는 상위보다 넓게 열 수 없습니다.</p>
+        </div>
+
+        <section id="share-section" aria-labelledby="share-title">
+          <p id="share-title" class="field__label">사람 추가</p>
+          <p id="share-msg" class="msg" role="alert" aria-live="polite"></p>
+          <div id="share-add" class="toolbar">
+            <input id="share-search" type="search" placeholder="아이디나 이름으로 찾기" maxlength="64"
+                   autocomplete="off" spellcheck="false" aria-label="공유할 사람 찾기">
+            <select id="share-level" aria-label="줄 권한">
+              <option value="view">보기</option>
+              <option value="edit">편집</option>
+            </select>
+          </div>
+          <p id="share-hint" class="muted" hidden>아이디나 이름을 입력하세요</p>
+          <ul id="share-candidates" class="list list--scroll" aria-label="찾은 사람" hidden></ul>
+          <p id="share-count" class="muted"></p>
+          <ul id="share-list" class="list" aria-label="공유한 사람"></ul>
+          <p class="muted">공유는 하위 페이지에도 미칩니다. 「편집」으로 받은 사람도 지우기·옮기기·공개 범위·공유·넘기기는 못 합니다.</p>
+          <p>
+            <button id="share-leave" class="btn btn--quiet btn--small btn--danger" type="button" hidden>내 공유 빼기</button>
+          </p>
+        </section>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn--quiet" type="button" data-visibility-close>닫기</button>
+        <button id="visibility-save" class="btn" type="button">바꾸기</button>
+      </div>
+    </dialog>
+
+    <dialog id="handover-dialog" class="modal modal--form" aria-labelledby="handover-title">
+      <div class="modal__head">
+        <h2 id="handover-title" class="modal__title">소유자 넘기기</h2>
+        <button class="btn btn--icon btn--plain" type="button" data-handover-close aria-label="닫기">
+          <span class="icon" data-icon="x"></span>
+        </button>
+      </div>
+      <div class="modal__body">
+        <p id="handover-lead" class="muted">이 페이지와 하위 페이지가 받는 사람의 공간 맨 위로 옮겨 갑니다.</p>
+        <p id="handover-msg" class="msg" role="alert" aria-live="polite"></p>
+        <label class="field field--full">
+          <span class="field__label">받는 사람</span>
+          <input id="handover-search" type="search" placeholder="아이디나 이름으로 찾기" maxlength="64"
+                 autocomplete="off" spellcheck="false">
+        </label>
+        <p id="handover-hint" class="muted">아이디나 이름을 입력하세요</p>
+        <ul id="handover-candidates" class="list list--scroll" aria-label="받을 수 있는 사람"></ul>
+        <p id="handover-picked" class="muted">받는 사람을 아직 고르지 않았습니다.</p>
+        <p class="field__label">기존 소유자에게 남길 권한</p>
+        <label class="field field--full">
+          <span class="field__label">
+            <input type="radio" name="handover-keep" value="none"> 없음 — 넘긴 뒤에는 볼 수 없습니다
+          </span>
+        </label>
+        <label class="field field--full">
+          <span class="field__label">
+            <input type="radio" name="handover-keep" value="view"> 보기 — 「공유받은 페이지」에서 읽기만 합니다
+          </span>
+        </label>
+        <label class="field field--full">
+          <span class="field__label">
+            <input type="radio" name="handover-keep" value="edit"> 편집 — 내용을 계속 고칠 수 있습니다
+          </span>
+        </label>
+        <p class="muted">내용·이력·체크 기록·작성자 이름은 그대로 따라갑니다.</p>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn--quiet" type="button" data-handover-close>닫기</button>
+        <button id="handover-confirm" class="btn btn--danger" type="button" disabled>넘기기</button>
+      </div>
+    </dialog>
+
+    <dialog id="template-save-dialog" class="modal modal--form" aria-labelledby="template-save-title">
+      <div class="modal__head">
+        <h2 id="template-save-title" class="modal__title">템플릿으로 저장</h2>
+        <button class="btn btn--icon btn--plain" type="button" data-template-save-close aria-label="닫기">
+          <span class="icon" data-icon="x"></span>
+        </button>
+      </div>
+      <div class="modal__body">
+        <p id="template-save-msg" class="msg" role="alert" aria-live="polite"></p>
+        <label class="field field--full">
+          <span class="field__label">템플릿 이름</span>
+          <input id="template-save-name" class="input" type="text" maxlength="60" autocomplete="off">
+        </label>
+        <div id="template-save-scopes"></div>
+        <p class="muted">첨부 파일 · 하위 페이지 · 댓글은 담지 않습니다. 템플릿을 지워도 이미 만든 페이지는 그대로입니다.</p>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn--quiet" type="button" data-template-save-close>닫기</button>
+        <button id="template-save-confirm" class="btn" type="button">저장</button>
+      </div>
+    </dialog>
+
+    <dialog id="history-dialog" class="modal" aria-labelledby="history-title">
+      <div class="modal__head">
+        <h2 id="history-title" class="modal__title">이력</h2>
+        <p id="history-meta" class="muted"></p>
+        <button class="btn btn--icon btn--plain" type="button" data-history-close aria-label="닫기">
+          <span class="icon" data-icon="x"></span>
+        </button>
+      </div>
+      <div class="modal__body">
+        <div class="toolbar" role="tablist" aria-label="이력 종류">
+          <button id="history-tab-versions" class="btn" type="button" role="tab"
+                  aria-selected="true" aria-controls="history-versions">버전</button>
+          <button id="history-tab-events" class="btn btn--quiet" type="button" role="tab"
+                  aria-selected="false" aria-controls="history-events">처리 이력</button>
+        </div>
+        <p id="history-msg" class="msg" role="alert" aria-live="polite"></p>
+        <div id="history-confirm" class="notice" role="status" hidden>
+          <p id="history-confirm-text" class="notice__title"></p>
+          <p class="muted">지금 내용은 새 판으로 남고, 지난 판도 그대로 남습니다. 지워지는 것은 없습니다.</p>
+          <p>
+            <button id="history-confirm-cancel" class="btn btn--quiet" type="button">그만두기</button>
+            <button id="history-confirm-ok" class="btn btn--danger" type="button">되돌리기</button>
+          </p>
+        </div>
+        <section id="history-versions" role="tabpanel" aria-labelledby="history-tab-versions">
+          <div class="table-wrap">
+            <table class="files">
+              <thead>
+                <tr><th>판</th><th>제목</th><th>바꾼 사람</th><th>시각</th><th>블록</th><th></th></tr>
+              </thead>
+              <tbody id="history-versions-body"></tbody>
+            </table>
+          </div>
+          <p id="history-versions-empty" class="muted" hidden>아직 지난 판이 없습니다.</p>
+        </section>
+        <section id="history-events" role="tabpanel" aria-labelledby="history-tab-events" hidden>
+          <ul id="history-events-list" class="list list--scroll"></ul>
+          <p id="history-events-empty" class="muted" hidden>아직 남은 기록이 없습니다.</p>
+        </section>
+        <section id="history-preview" hidden>
+          <div class="toolbar">
+            <p id="history-preview-title" class="nav-title"></p>
+            <button id="history-preview-back" class="btn btn--quiet" type="button">목록으로</button>
+          </div>
+          <article id="history-preview-doc" class="panel"></article>
+        </section>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn--quiet" type="button" data-history-close>닫기</button>
+      </div>
+    </dialog>
+
+    <dialog id="block-dialog" class="modal" aria-labelledby="block-dialog-title">
+      <div class="modal__head">
+        <h2 id="block-dialog-title" class="modal__title">블록 추가</h2>
+        <button class="btn btn--icon btn--plain" type="button" data-block-close aria-label="닫기">
+          <span class="icon" data-icon="x"></span>
+        </button>
+      </div>
+      <div class="modal__body block-picker">
+        <ul id="block-list" class="list" role="listbox" aria-label="블록 종류"></ul>
+        <div class="block-picker__detail">
+          <p id="block-preview-name" class="panel__title"></p>
+          <p id="block-desc" class="muted"></p>
+          <p id="block-keys" class="block-picker__keys"></p>
+          <div id="block-sample" class="block-picker__sample"></div>
+        </div>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn--quiet" type="button" data-block-close>닫기</button>
+        <button id="block-insert" class="btn" type="button">넣기</button>
+      </div>
+    </dialog>
+
+    <dialog id="db-prop-dialog" class="modal modal--form" aria-labelledby="db-prop-title">
+      <div class="modal__head">
+        <h2 id="db-prop-title" class="modal__title">속성 더하기</h2>
+        <button class="btn btn--icon btn--plain" type="button" data-db-prop-close aria-label="닫기">
+          <span class="icon" data-icon="x"></span>
+        </button>
+      </div>
+      <div class="modal__body form">
+        <p id="db-prop-msg" class="msg" role="alert" aria-live="polite"></p>
+        <label class="field field--full">
+          <span class="field__label">이름</span>
+          <input id="db-prop-name" type="text" maxlength="50" autocomplete="off" spellcheck="false">
+        </label>
+        <label id="db-prop-type-field" class="field field--full">
+          <span class="field__label">종류</span>
+          <select id="db-prop-type"></select>
+        </label>
+        <label id="db-prop-target-field" class="field field--full" hidden>
+          <span class="field__label">관계 맺을 데이터베이스 (같은 공간)</span>
+          <select id="db-prop-target"></select>
+        </label>
+        <label id="db-prop-options-field" class="field field--full" hidden>
+          <span class="field__label">선택지 — 한 줄에 하나</span>
+          <textarea id="db-prop-options" rows="5" spellcheck="false"></textarea>
+        </label>
+      </div>
+      <div class="form-actions">
+        <button id="db-prop-remove" class="btn btn--quiet btn--danger" type="button" hidden>지우기</button>
+        <button class="btn btn--quiet" type="button" data-db-prop-close>닫기</button>
+        <button id="db-prop-save" class="btn" type="button">더하기</button>
+      </div>
+    </dialog>
+
+    <dialog id="atom-dialog" class="modal modal--form" aria-labelledby="atom-dialog-title">
+      <div class="modal__head">
+        <h2 id="atom-dialog-title" class="modal__title">블록 고치기</h2>
+        <button class="btn btn--icon btn--plain" type="button" data-atom-close aria-label="닫기">
+          <span class="icon" data-icon="x"></span>
+        </button>
+      </div>
+      <div class="modal__body form">
+        <p id="atom-msg" class="msg" role="alert" aria-live="polite"></p>
+        <div id="atom-toggle" class="atom-pane" hidden>
+          <label class="field field--full">
+            <span class="field__label">제목 줄 (누르면 펼쳐진다)</span>
+            <input id="atom-toggle-summary" type="text" maxlength="500" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="field field--full">
+            <span class="field__label">펼치면 보이는 내용 — 한 줄이 한 문단</span>
+            <textarea id="atom-toggle-body" rows="6" spellcheck="false"></textarea>
+          </label>
+        </div>
+        <div id="atom-table" class="atom-pane" hidden>
+          <label class="field field--full">
+            <span class="field__label"><input id="atom-table-hrow" type="checkbox"> 첫 행을 머리로</span>
+          </label>
+          <label class="field field--full">
+            <span class="field__label"><input id="atom-table-hcol" type="checkbox"> 첫 열을 머리로</span>
+          </label>
+          <div class="doc-table-wrap">
+            <table class="doc-table atom-grid"><tbody id="atom-table-grid"></tbody></table>
+          </div>
+          <div class="toolbar">
+            <button id="atom-row-add" class="btn btn--quiet btn--small" type="button">행 더하기</button>
+            <button id="atom-row-del" class="btn btn--quiet btn--small" type="button">마지막 행 빼기</button>
+            <button id="atom-col-add" class="btn btn--quiet btn--small" type="button">열 더하기</button>
+            <button id="atom-col-del" class="btn btn--quiet btn--small" type="button">마지막 열 빼기</button>
+          </div>
+          <div class="toolbar atom-merge">
+            <label class="atom-merge__field">가로 <input id="atom-merge-cols" class="input" type="number" min="1" max="20" value="2"></label>
+            <label class="atom-merge__field">세로 <input id="atom-merge-rows" class="input" type="number" min="1" max="20" value="1"></label>
+            <button id="atom-merge" class="btn btn--quiet btn--small" type="button">고른 칸부터 합치기</button>
+            <button id="atom-unmerge" class="btn btn--quiet btn--small" type="button">고른 칸 풀기</button>
+          </div>
+          <p class="help">합칠 칸이 비어 있어야 합칩니다. 칸을 선택하면 아래에서 글자와 서식을 고칠 수 있습니다.</p>
+        </div>
+        <div id="atom-columns" class="atom-pane" hidden>
+          <label class="field">
+            <span class="field__label">단 수</span>
+            <select id="atom-columns-n"><option value="2">2단</option><option value="3">3단</option></select>
+          </label>
+          <div class="atom-columns">
+            <label class="field"><span class="field__label">1단</span><textarea id="atom-col-0" rows="6" spellcheck="false"></textarea></label>
+            <label class="field"><span class="field__label">2단</span><textarea id="atom-col-1" rows="6" spellcheck="false"></textarea></label>
+            <label id="atom-col-2-field" class="field"><span class="field__label">3단</span><textarea id="atom-col-2" rows="6" spellcheck="false"></textarea></label>
+          </div>
+        </div>
+        <div id="atom-link" class="atom-pane" hidden>
+          <label class="field field--full">
+            <span class="field__label">걸 페이지 찾기</span>
+            <input id="atom-link-q" type="search" maxlength="200" autocomplete="off" spellcheck="false" placeholder="제목이나 본문의 낱말">
+          </label>
+          <p id="atom-link-chosen" class="help"></p>
+          <ul id="atom-link-list" class="list" aria-label="찾은 페이지"></ul>
+        </div>
+        <div id="atom-embed" class="atom-pane" hidden>
+          <label class="field field--full">
+            <span class="field__label">주소 (https)</span>
+            <input id="atom-embed-url" class="input" type="url" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="https://">
+          </label>
+          <p id="atom-embed-hosts" class="help"></p>
+          <label class="field field--full">
+            <span class="field__label">설명 (선택)</span>
+            <input id="atom-embed-caption" class="input" type="text" maxlength="2000" autocomplete="off">
+          </label>
+        </div>
+        <div id="atom-file" class="atom-pane" hidden>
+          <label class="field field--full">
+            <span class="field__label">내 자료실 파일에서 고르기</span>
+            <input id="atom-file-q" type="search" maxlength="200" autocomplete="off" spellcheck="false" placeholder="파일 이름 (비우면 맨 위 폴더)">
+          </label>
+          <p id="atom-file-chosen" class="help"></p>
+          <ul id="atom-file-list" class="list" aria-label="고를 수 있는 파일"></ul>
+          <div class="toolbar">
+            <a id="atom-file-upload" class="btn btn--quiet btn--small" href="#" target="_blank" rel="noopener">자료실에 올리기</a>
+            <button id="atom-file-refresh" class="btn btn--quiet btn--small" type="button">목록 새로 고침</button>
+          </div>
+          <p class="help">페이지를 읽는 사람이 모두 볼 수 있는 등급의 파일만 붙습니다. 좁으면 저장할 때 알려 드립니다.</p>
+          <label class="field field--full">
+            <span class="field__label">설명 (선택)</span>
+            <input id="atom-file-caption" type="text" maxlength="500" autocomplete="off" spellcheck="false">
+          </label>
+          <label id="atom-image-width-field" class="field">
+            <span class="field__label">그림 폭</span>
+            <select id="atom-image-width">
+              <option value="small">작게</option>
+              <option value="normal">보통</option>
+              <option value="wide">넓게</option>
+              <option value="full">꽉 차게</option>
+            </select>
+          </label>
+        </div>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn--quiet" type="button" data-atom-close>닫기</button>
+        <button id="atom-commit" class="btn" type="button">넣기</button>
+      </div>
+    </dialog>
+
+    <dialog id="status-dialog" class="modal modal--form" aria-labelledby="status-title">
+      <div class="modal__head">
+        <h2 id="status-title" class="modal__title">상태</h2>
+        <button class="btn btn--icon btn--plain" type="button" data-status-close aria-label="닫기">
+          <span class="icon" data-icon="x"></span>
+        </button>
+      </div>
+      <div class="modal__body">
+        <p class="muted">이 페이지가 업무라면 지금 어디까지 왔는지 고릅니다. 업무가 아니면 「없음」으로 둡니다.</p>
+        <p id="status-msg" class="msg" role="alert" aria-live="polite"></p>
+        <label class="field field--full">
+          <span class="field__label">
+            <input type="radio" name="page-status" value="" checked> 없음 — 업무가 아닙니다
+          </span>
+        </label>
+        <label class="field field--full">
+          <span class="field__label">
+            <input type="radio" name="page-status" value="todo"> 할 일 — 아직 시작하지 않았습니다
+          </span>
+        </label>
+        <label class="field field--full">
+          <span class="field__label">
+            <input type="radio" name="page-status" value="doing"> 진행 — 하고 있습니다
+          </span>
+        </label>
+        <label class="field field--full">
+          <span class="field__label">
+            <input type="radio" name="page-status" value="review"> 검토 — 다 하고 확인을 기다립니다
+          </span>
+        </label>
+        <label class="field field--full">
+          <span class="field__label">
+            <input type="radio" name="page-status" value="done"> 완료 — 끝났습니다
+          </span>
+        </label>
+        <label class="field field--full">
+          <span class="field__label">
+            <input type="radio" name="page-status" value="hold"> 보류 — 멈춰 두었습니다
+          </span>
+        </label>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn--quiet" type="button" data-status-close>닫기</button>
+        <button id="status-save" class="btn" type="button">바꾸기</button>
+      </div>
+    </dialog>
+
+    <dialog id="publish-dialog" class="modal modal--form" aria-labelledby="publish-title">
+      <div class="modal__head">
+        <h2 id="publish-title" class="modal__title">게시판에 게시</h2>
+        <button class="btn btn--icon btn--plain" type="button" data-publish-close aria-label="닫기">
+          <span class="icon" data-icon="x"></span>
+        </button>
+      </div>
+      <div class="modal__body">
+        <p class="muted">이 페이지를 고른 게시판 목록에 겁니다. 원본은 내 공간에 그대로 있고, 고치면 게시판에도 그대로 보입니다.
+           게시하는 동안은 그 게시판을 볼 수 있는 사람이 이 페이지를 봅니다. 하위 페이지는 따라가지 않습니다.</p>
+        <p id="publish-msg" class="msg" role="alert" aria-live="polite"></p>
+        <div id="publish-choices"></div>
+        <p id="publish-empty" class="muted" hidden>글을 쓸 수 있는 게시판이 없습니다.</p>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn--quiet" type="button" data-publish-close>닫기</button>
+        <button id="publish-save" class="btn" type="button" disabled>게시</button>
+      </div>
+    </dialog>
+
+    <aside id="task-pane" class="task-pane" aria-label="작업 상세" hidden></aside>
+
+    <dialog id="project-status-dialog" class="modal modal--form" aria-labelledby="project-status-title">
+      <div class="modal__head">
+        <h2 id="project-status-title" class="modal__title">프로젝트 상태</h2>
+        <button class="btn btn--icon btn--plain" type="button" data-project-status-close aria-label="닫기"><span class="icon" data-icon="x"></span></button>
+      </div>
+      <form id="project-status-form" class="modal__body form" method="dialog">
+        <fieldset class="field field--full">
+          <legend class="field__label">지금 상태</legend>
+          <label><input type="radio" name="project-status" value="on_track" required> <span class="status-dot status-dot--on_track" aria-hidden="true"></span> 순조로움</label>
+          <label><input type="radio" name="project-status" value="at_risk"> <span class="status-dot status-dot--at_risk" aria-hidden="true"></span> 위험</label>
+          <label><input type="radio" name="project-status" value="off_track"> <span class="status-dot status-dot--off_track" aria-hidden="true"></span> 늦어짐</label>
+          <label><input type="radio" name="project-status" value="on_hold"> <span class="status-dot status-dot--on_hold" aria-hidden="true"></span> 보류</label>
+          <label><input type="radio" name="project-status" value="complete"> <span class="status-dot status-dot--complete" aria-hidden="true"></span> 완료</label>
+        </fieldset>
+        <label class="field field--full">
+          <span class="field__label">이번에 무엇이 바뀌었나요? (선택 · 280자까지)</span>
+          <textarea id="project-status-note" rows="3" maxlength="280" spellcheck="false"></textarea>
+        </label>
+        <p class="help">남긴 상태는 고치거나 지울 수 없어요 — 바뀌면 새 상태를 남기세요.</p>
+        <ul id="project-status-history" class="list" aria-label="지난 상태" hidden></ul>
+      </form>
+      <div class="form-actions">
+        <p id="project-status-msg" class="msg" role="alert" aria-live="polite"></p>
+        <button class="btn btn--quiet" type="button" data-project-status-close>닫기</button>
+        <button id="project-status-save" class="btn" type="submit" form="project-status-form">상태 남기기</button>
+      </div>
+    </dialog>
+
+    <span id="page-meta" hidden data-page-id="{pid_esc}"></span>"##
+    );
+
+    let html = render_community_app_shell(
         &state,
         &headers,
         &session,
-        CommunityShellParams {
-            title: &row.title,
-            active_nav: if page_kind == "task" {
-                "my-tasks"
-            } else {
-                "workspace"
-            },
-            help_key: "community-page",
-            area,
-            page_kind: Some(page_kind),
+        CommunityAppShellParams {
+            module: ShellModule::Community,
+            cafe_area,
+            title: "페이지",
+            active_nav: "community-page",
+            page_key: "community-page",
+            help_key: Some("community-page"),
+            msg_top: true,
+            page_kind,
             body_html: &body,
-            extra_scripts: &[
-                "community/doc-render.js",
-                "community/page.js",
-                "community/editor-loader.js",
-                "community/database.js",
-                "community/embeds.js",
-                "community/export.js",
-                "community/work.js",
-            ],
-            extra_css: &[],
+            extra_defer_scripts: &[],
+            page_css: &["community/community.css"],
         },
     )
     .await;
 
     let mut resp = no_store_html(StatusCode::OK, html);
-    let embed_frames = std::env::var("COMMUNITY_EMBED_FRAMES").ok().as_deref() == Some("1");
-    if let Ok(Some(csp)) = community_embed_csp_header(state.db.pool(), embed_frames).await {
+    if let Ok(Some(csp)) = community_embed_csp_header(state.db.pool(), true).await {
         if let Ok(hv) = HeaderValue::from_str(&csp) {
             resp.headers_mut().insert(CONTENT_SECURITY_POLICY, hv);
         }
     }
     resp
-}
-
-async fn render_not_found_shell(
-    state: &CommunityState,
-    headers: &HeaderMap,
-    session: &SessionUser,
-) -> Response {
-    let html = render_community_shell(
-        state,
-        headers,
-        session,
-        CommunityShellParams {
-            title: "페이지를 찾을 수 없습니다",
-            active_nav: "workspace",
-            help_key: "community-home",
-            area: "work",
-            page_kind: None,
-            body_html: r##"<section class="empty-state"><h1>페이지를 찾을 수 없습니다</h1><p class="muted">삭제되었거나 볼 수 있는 권한이 없습니다.</p><a class="btn" href="/community/">업무 홈으로</a></section>"##,
-            extra_scripts: &[],
-            extra_css: &[],
-        },
-    )
-    .await;
-    no_store_html(StatusCode::NOT_FOUND, html)
 }
 
 /// Renders a self-contained printable page view (`GET /community/p/:id/print`) with strict static CSP.

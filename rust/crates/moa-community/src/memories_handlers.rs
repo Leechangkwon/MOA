@@ -23,26 +23,23 @@ use sqlx::{FromRow, PgPool, Postgres, QueryBuilder};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use uuid::Uuid;
 
-use moa_core::authz::{can_admin, can_community_write};
+use moa_core::authz::can_community_write;
 use moa_core::gemini::{gemini_describe, valid_gemini_key};
 use moa_core::security::{constant_time_eq, csrf_token, sha256_hex};
 use moa_core::RequestContext;
 use moa_db::auth::SessionUser;
 use moa_db::models::UserRow;
 use moa_db::p3::ReserveAiTurnOutcome;
-use moa_web::assets::{asset_url, load_apps, load_legal_docs_config};
+use moa_web::assets::{asset_url, load_legal_docs_config};
 use moa_web::html::escape_html;
-use moa_web::shell::{
-    render_changelog_dialog, render_design_dialog, render_help_dialog, render_icon_templates,
-    render_moa_icon, render_moa_wordmark, render_shell_tools_for_app,
-};
+use moa_web::shell::ShellModule;
 
 use crate::authz::{MSG_BAD_REQUEST, MSG_FORBIDDEN, MSG_NOT_FOUND};
-use crate::boards_handlers::palette_version_from_db;
 use crate::context::{
-    audit_community, bad_req, is_valid_username_param, json_err, no_store_html, parse_design_prefs,
-    parse_uuid_str, require_community, sidebar_collapsed, to_page_user, CommunityState,
+    audit_community, bad_req, is_valid_username_param, json_err, no_store_html, parse_uuid_str,
+    require_community, CommunityState,
 };
+use crate::shell_views::{render_community_app_shell, CommunityAppShellParams};
 
 const MEMORIES_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 const VISIBILITIES: &[&str] = &["private", "followers", "community", "shared"];
@@ -1248,149 +1245,33 @@ async fn render_story_shell(
     profile_name: &str,
     post_id: &str,
 ) -> String {
-    let prefs = parse_design_prefs(headers, session.user.high_contrast);
-    let collapsed = sidebar_collapsed(headers);
-    let page_user = to_page_user(&session.user);
-    let csrf = csrf_token(&session.session_id, &state.config.app_secret);
-
-    let app_css = escape_html(&asset_url(&state.config.public_assets_dir, "app.css"));
-    let comm_css = escape_html(&asset_url(&state.config.public_assets_dir, "community/community.css"));
-    let mem_css = escape_html(&asset_url(&state.config.public_assets_dir, "community/memories.css"));
-    let trv_css = escape_html(&asset_url(&state.config.public_assets_dir, "community/travel-plans.css"));
-    let palette_ver = palette_version_from_db(state.db.pool()).await;
-    let palette_href = format!("/community/palette.css?v={}", escape_html(&palette_ver));
-
-    let search_js = escape_html(&asset_url(&state.config.public_assets_dir, "search.js"));
-    let passkey_js = escape_html(&asset_url(&state.config.public_assets_dir, "passkey.js"));
-    let app_js = escape_html(&asset_url(&state.config.public_assets_dir, "app.js"));
-    let mem_js = escape_html(&asset_url(&state.config.public_assets_dir, "community/memories.js"));
-    let trv_js = escape_html(&asset_url(&state.config.public_assets_dir, "community/travel-plans.js"));
-
-    let apps = load_apps(&state.config.repo_root);
-    let mut rail_links = String::new();
-    let mut mobile_links = String::new();
-    for app in &apps {
-        let active_attr = if app.key == "story" {
-            r#" aria-current="page""#
-        } else {
-            ""
-        };
-        let path_esc = escape_html(&app.path);
-        let name_esc = escape_html(&app.name);
-        let desc_esc = escape_html(&app.desc);
-        let icon_svg = render_moa_icon(&app.icon);
-        let _ = write!(
-            rail_links,
-            r#"<a class="app-rail__item" href="{path_esc}" title="{name_esc} — {desc_esc}"{active_attr}>{icon_svg}<span class="app-rail__label">{name_esc}</span></a>"#
-        );
-        let _ = write!(
-            mobile_links,
-            r#"<a class="mobile-app-menu__item" href="{path_esc}"{active_attr}><span>{name_esc}</span><small>{desc_esc}</small></a>"#
-        );
-    }
-
     let can_write = can_community_write(&session.user.role);
     let threads_messenger = can_write && !session.acting;
-    let shell_tools = render_shell_tools_for_app(
-        &page_user,
-        "community-threads",
-        "story",
-        session.acting,
-        &state.config.repo_root,
-    );
-    let design_dialog = render_design_dialog(&prefs);
-    let help_dialog = render_help_dialog(Some("community-threads"));
-    let changelog_dialog =
-        render_changelog_dialog(&state.config.repo_root, can_admin(&session.user.role));
-    let icon_templates = render_icon_templates();
-    let collapsed_attr = if collapsed {
-        r#" data-sidebar-collapsed="1""#
-    } else {
-        ""
-    };
-    let can_write_attr = if can_write { "1" } else { "0" };
-    let new_story_btn = if can_write {
-        r##"<button id="nav-story-new" class="btn" type="button" data-story-compose aria-haspopup="dialog" aria-controls="compose-dialog" data-tip="새 이야기"><span class="icon" data-icon="plus"></span><span>새 이야기</span></button>"##
-    } else {
-        ""
-    };
-    let travel_nav = if can_write {
-        r##"<a id="nav-story-travel" class="nav__item" href="/community/memories?travel=1" data-tip="여행 계획"><span class="icon" data-icon="log"></span><span>여행 계획</span></a>"##
-    } else {
-        ""
-    };
     let body = render_memories_section("", profile_name, post_id, threads_messenger);
-    let wordmark = render_moa_wordmark();
 
-    format!(
-        r##"<!doctype html>
-<html lang="ko" data-theme="{theme}" data-theme-explicit="{theme_exp}" data-contrast="{contrast}" data-wordmark="{wordmark_pref}" data-motion="{motion}"{collapsed_attr}>
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>스레드 — 모아 이야기</title>
-  <meta name="csrf-token" content="{csrf}">
-  <link rel="stylesheet" href="{app_css}">
-  <link id="palette-css" rel="stylesheet" href="{palette_href}">
-  <link rel="stylesheet" href="{comm_css}">
-  <link rel="stylesheet" href="{mem_css}">
-  <link rel="stylesheet" href="{trv_css}">
-  <script defer src="{search_js}"></script>
-  <script defer src="{passkey_js}"></script>
-  <script id="app-script" defer src="{app_js}" data-csrf="{csrf}" data-user-id="{uid}" data-role="{role}" data-username="{uname}" data-base="/tbox"></script>
-  <script defer src="{mem_js}"></script>
-  <script defer src="{trv_js}"></script>
-</head>
-<body class="community-body" data-service="story" data-app="community" data-page="community-threads" data-help-key="community-threads" data-base="/tbox" data-community-base="/community" data-can-write="{can_write_attr}" data-user-id="{uid}" data-user-role="{role}">
-  <a class="skip-link" href="#main-content">본문으로 건너뛰기</a>
-  <div class="shell">
-    <nav class="app-rail" aria-label="모아 앱">{rail_links}</nav>
-    <header class="topbar">
-      <div class="topbar__left">
-        <button id="sidebar-toggle" class="btn btn--icon btn--quiet" type="button" aria-label="사이드바 접기/펼치기" aria-expanded="true"><span class="icon" data-icon="menu"></span></button>
-        <a class="brand" href="/community/memories" aria-label="모아 이야기 홈">{wordmark}</a>
-        <div class="mobile-app-switcher">
-          <button id="mobile-app-menu-btn" class="btn btn--quiet btn--small" type="button" aria-haspopup="menu" aria-expanded="false">모아 이야기 ▾</button>
-          <div id="mobile-app-menu" class="mobile-app-menu" role="menu" hidden>{mobile_links}</div>
-        </div>
-      </div>
-      <div class="topbar__right">
-        <button id="comm-search-btn" class="btn btn--quiet btn--small" type="button" aria-keyshortcuts="Control+k Meta+k"><span class="icon" data-icon="search"></span><span>검색</span></button>
-        {shell_tools}
-      </div>
-    </header>
-    <aside id="sidebar" class="sidebar" aria-label="이야기 탐색">
-      <div class="sidebar__section">
-        {new_story_btn}
-        <nav class="nav" aria-label="이야기">
-          <a class="nav__item" data-thread-nav="feed" href="/community/memories" data-tip="팔로잉 스레드"><span class="icon" data-icon="home"></span><span>팔로잉 스레드</span></a>
-          <a class="nav__item" data-thread-nav="mine" href="/community/memories?view=mine" data-tip="나의 스레드"><span class="icon" data-icon="users"></span><span>나의 스레드</span></a>
-          <a class="nav__item" data-thread-nav="discover" href="/community/memories?view=discover" data-tip="새로운 이야기 발견"><span class="icon" data-icon="search"></span><span>새로운 이야기 발견</span></a>
-          {travel_nav}
-        </nav>
-      </div>
-    </aside>
-    <main id="main-content" class="main" tabindex="-1">
-      {body}
-      <p id="msg" class="msg" role="alert" aria-live="polite"></p>
-    </main>
-  </div>
-  {design_dialog}
-  {help_dialog}
-  {changelog_dialog}
-  {icon_templates}
-</body>
-</html>"##,
-        theme = escape_html(prefs.theme.as_deref().unwrap_or("")),
-        theme_exp = if prefs.theme.is_some() { "1" } else { "0" },
-        contrast = if prefs.high_contrast { "high" } else { "normal" },
-        wordmark_pref = escape_html(&prefs.wordmark),
-        motion = escape_html(&prefs.motion),
-        csrf = escape_html(&csrf),
-        uid = session.user.id,
-        role = escape_html(&session.user.role),
-        uname = escape_html(&session.user.username),
+    render_community_app_shell(
+        state,
+        headers,
+        session,
+        CommunityAppShellParams {
+            module: ShellModule::Story,
+            cafe_area: false,
+            title: "스레드",
+            active_nav: "community-threads",
+            page_key: "community-threads",
+            help_key: Some("community-threads"),
+            msg_top: false,
+            page_kind: None,
+            body_html: &body,
+            extra_defer_scripts: &["community/memories.js", "community/travel-plans.js"],
+            page_css: &[
+                "community/community.css",
+                "community/memories.css",
+                "community/travel-plans.css",
+            ],
+        },
     )
+    .await
 }
 
 fn with_memories_html_headers(mut resp: Response, is_shared: bool) -> Response {
@@ -1537,7 +1418,7 @@ pub async fn memories_shared_page(
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>공유 이야기 · 모아</title>
 <link rel="icon" type="image/svg+xml" href="{fav}">
-<link rel="manifest" href="/app.webmanifest">
+<link rel="manifest" href="/tbox/app.webmanifest">
 <link rel="apple-touch-icon" href="{icon192}">
 <link rel="stylesheet" href="{mem_css}">
 </head>

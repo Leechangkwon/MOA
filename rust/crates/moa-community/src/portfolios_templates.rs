@@ -11,17 +11,11 @@ use serde_json::{json, Map, Value};
 use sqlx::{FromRow, PgPool, Postgres, QueryBuilder};
 use uuid::Uuid;
 
-use moa_core::authz::{can_admin, can_community_write, PermissionSpec};
-use moa_core::security::csrf_token;
+use moa_core::authz::{can_community_write, PermissionSpec};
 use moa_core::RequestContext;
-use moa_db::auth::SessionUser;
 use moa_db::models::UserRow;
-use moa_web::assets::{asset_url, load_apps};
 use moa_web::html::escape_html;
-use moa_web::shell::{
-    render_changelog_dialog, render_design_dialog, render_help_dialog, render_icon_templates,
-    render_moa_icon, render_moa_wordmark, render_shell_tools_for_app,
-};
+use moa_web::shell::ShellModule;
 
 use crate::authz::{
     decide_page_change, decide_page_read, decide_portfolio_add, decide_portfolio_manage,
@@ -32,16 +26,17 @@ use crate::authz::{
 };
 use crate::boards_handlers::{target_title_30, to_auth_page_row, to_auth_user};
 use crate::context::{
-    audit_community, bad_req, json_err, no_store_html, parse_design_prefs, parse_pos_num,
-    parse_uuid_str, require_community, sidebar_collapsed, to_page_user, CommunityState,
+    audit_community, bad_req, json_err, no_store_html, parse_pos_num, parse_uuid_str,
+    require_community, CommunityState,
 };
 use crate::doc;
 use crate::shared_sql::{
     community_embed_hosts_allowed, community_page_row, community_page_row_nodoc,
-    community_palette_css_version, community_palette_names, community_search_pages_where,
-    community_space_row, effective_share_viewer_id, load_user_permissions, push_share_rank_join,
-    PageRow,
+    community_palette_names, community_search_pages_where, community_space_row,
+    effective_share_viewer_id, load_shell_work_projects, load_user_permissions,
+    push_share_rank_join, PageRow,
 };
+use crate::shell_views::{render_community_app_shell, CommunityAppShellParams};
 
 const COMMUNITY_DOC_STAGE: i32 = 10;
 
@@ -131,242 +126,6 @@ fn check_allowed_keys(obj: &Map<String, Value>, allowed: &[&str]) -> bool {
     obj.keys().all(|k| allowed.contains(&k.as_str()))
 }
 
-// ─── HTML Shell for Portfolio Page ───────────────────────────────────────────
-
-#[derive(Debug, FromRow)]
-struct PickerProjectRow {
-    public_id: Uuid,
-    title: String,
-}
-
-async fn load_portfolio_picker_projects(
-    pool: &PgPool,
-    viewer: &UserRow,
-    perms: &[PermissionSpec],
-) -> Result<Vec<PickerProjectRow>, sqlx::Error> {
-    let mut qb: QueryBuilder<'_, Postgres> = QueryBuilder::new(
-        "SELECT p.public_id, p.title \
-           FROM community.databases d \
-           JOIN community.pages p ON p.id = d.page_id \
-           JOIN community.spaces s ON s.id = p.space_id \
-           LEFT JOIN public.users owner ON owner.id = s.owner_user_id \
-           LEFT JOIN community.spaces pb ON pb.id = p.published_board_id \
-           LEFT JOIN community.page_favorites fav ON fav.page_id = p.id AND fav.user_id = ",
-    );
-    qb.push_bind(viewer.id);
-    qb.push(" LEFT JOIN community.page_recent rec ON rec.page_id = p.id AND rec.user_id = ");
-    qb.push_bind(viewer.id);
-    qb.push(" ");
-    push_share_rank_join(&mut qb, effective_share_viewer_id(viewer));
-    qb.push(" WHERE d.purpose = 'project' AND p.deleted_at IS NULL AND ");
-    community_search_pages_where(&mut qb, viewer, perms);
-    qb.push(
-        " ORDER BY (fav.page_id IS NULL), fav.position, rec.last_viewed_at DESC NULLS LAST, \
-                   p.updated_at DESC, p.id DESC \
-          LIMIT 100",
-    );
-    qb.build_query_as::<PickerProjectRow>().fetch_all(pool).await
-}
-
-async fn render_work_portfolio_shell(
-    state: &CommunityState,
-    headers: &HeaderMap,
-    session: &SessionUser,
-    title: &str,
-    body_html: &str,
-) -> String {
-    let prefs = parse_design_prefs(headers, session.user.high_contrast);
-    let collapsed = sidebar_collapsed(headers);
-    let page_user = to_page_user(&session.user);
-    let csrf = csrf_token(&session.session_id, &state.config.app_secret);
-
-    let app_css = asset_url(&state.config.public_assets_dir, "app.css");
-    let comm_css = asset_url(&state.config.public_assets_dir, "community/community.css");
-    let palette_ver = community_palette_css_version(state.db.pool())
-        .await
-        .unwrap_or_else(|_| "0".to_string());
-    let palette_href = format!("/community/palette.css?v={}", escape_html(&palette_ver));
-
-    let search_js = asset_url(&state.config.public_assets_dir, "search.js");
-    let passkey_js = asset_url(&state.config.public_assets_dir, "passkey.js");
-    let app_js = asset_url(&state.config.public_assets_dir, "app.js");
-    let editor_js = asset_url(&state.config.public_assets_dir, "community/editor.js");
-
-    let apps = load_apps(&state.config.repo_root);
-    let mut rail_links = String::new();
-    let mut mobile_links = String::new();
-    for app in &apps {
-        let active_attr = if app.key == "community" {
-            r#" aria-current="page""#
-        } else {
-            ""
-        };
-        let path_esc = escape_html(&app.path);
-        let name_esc = escape_html(&app.name);
-        let desc_esc = escape_html(&app.desc);
-        let icon_svg = render_moa_icon(&app.icon);
-        let _ = write!(
-            rail_links,
-            r#"<a class="app-rail__item" href="{path_esc}" title="{name_esc} — {desc_esc}"{active_attr}>{icon_svg}<span class="app-rail__label">{name_esc}</span></a>"#
-        );
-        let _ = write!(
-            mobile_links,
-            r#"<a class="mobile-app-menu__item" href="{path_esc}"{active_attr}><span>{name_esc}</span><small>{desc_esc}</small></a>"#
-        );
-    }
-
-    let shell_tools = render_shell_tools_for_app(
-        &page_user,
-        "community-overview",
-        "community",
-        session.acting,
-        &state.config.repo_root,
-    );
-    let design_dialog = render_design_dialog(&prefs);
-    let help_dialog = render_help_dialog(Some("community-today"));
-    let changelog_dialog =
-        render_changelog_dialog(&state.config.repo_root, can_admin(&session.user.role));
-    let icon_templates = render_icon_templates();
-
-    let collapsed_attr = if collapsed {
-        r#" data-sidebar-collapsed="1""#
-    } else {
-        ""
-    };
-    let can_write_attr = if can_community_write(&session.user.role) {
-        "1"
-    } else {
-        "0"
-    };
-    let write_hidden = if can_community_write(&session.user.role) {
-        ""
-    } else {
-        " hidden"
-    };
-
-    format!(
-        r##"<!doctype html>
-<html lang="ko" data-theme="{theme}" data-theme-explicit="{theme_exp}" data-contrast="{contrast}" data-wordmark="{wordmark}" data-motion="{motion}"{collapsed_attr}>
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
-  <title>{title} — 모아 업무</title>
-  <meta name="csrf-token" content="{csrf}">
-  <link rel="stylesheet" href="{app_css}">
-  <link id="palette-css" rel="stylesheet" href="{palette_href}">
-  <link rel="stylesheet" href="{comm_css}">
-  <script type="module" src="{editor_js}"></script>
-  <script defer src="{search_js}"></script>
-  <script defer src="{passkey_js}"></script>
-  <script id="app-script" defer src="{app_js}" data-csrf="{csrf}" data-user-id="{uid}" data-role="{role}" data-username="{uname}" data-base="/tbox"></script>
-</head>
-<body class="community-body" data-service="work" data-app="community" data-page="community-overview" data-area="work" data-help-key="community-today" data-base="/tbox" data-community-base="/community" data-can-write="{can_write_attr}" data-user-id="{uid}" data-user-role="{role}">
-  <a class="skip-link" href="#main-content">본문으로 건너뛰기</a>
-  <div class="shell">
-    <nav class="app-rail" aria-label="모아 앱">{rail_links}</nav>
-    <header class="topbar">
-      <div class="topbar__left">
-        <button id="sidebar-toggle" class="btn btn--icon btn--quiet" type="button" aria-label="사이드바 접기/펼치기" aria-expanded="true"><span class="icon" data-icon="menu"></span></button>
-        <a class="brand" href="/community/" aria-label="모아 업무 홈">{wordmark_html}</a>
-        <div class="mobile-app-switcher">
-          <button id="mobile-app-menu-btn" class="btn btn--quiet btn--small" type="button" aria-haspopup="menu" aria-expanded="false">모아 업무 ▾</button>
-          <div id="mobile-app-menu" class="mobile-app-menu" role="menu" hidden>{mobile_links}</div>
-        </div>
-      </div>
-      <div class="topbar__right">
-        <button id="comm-search-btn" class="btn btn--quiet btn--small" type="button" aria-keyshortcuts="Control+k Meta+k"><span class="icon" data-icon="search"></span><span>검색</span></button>
-        <button id="nav-community-bell" class="btn btn--icon btn--quiet" type="button" aria-label="받은 알림" aria-haspopup="dialog" aria-controls="notify-dialog"><span class="icon" data-icon="bell"></span><span id="nav-community-bell-count" class="badge badge--internal" hidden></span></button>
-        {shell_tools}
-      </div>
-    </header>
-    <aside id="sidebar" class="sidebar" aria-label="업무 탐색">
-      <div class="sidebar__section">
-        <nav class="nav" aria-label="주요 메뉴">
-          <a class="nav__item" href="/community/"><span>업무 홈</span></a>
-          <a class="nav__item" href="/community/my-tasks"><span>내 작업</span></a>
-          <a class="nav__item" href="/community/workspace"><span>문서 · 공간</span></a>
-          <a class="nav__item" href="/community/cafe"><span>우리 공간 · 카페</span></a>
-        </nav>
-      </div>
-      <details id="nav-community-fav-box" data-sidebar-group open hidden>
-        <summary class="nav-title">즐겨찾기</summary>
-        <nav id="nav-community-fav" class="nav" aria-label="즐겨찾기"></nav>
-      </details>
-      <details id="nav-community-recent-group" data-sidebar-group>
-        <summary id="nav-community-recent-title" class="nav-title" hidden>최근</summary>
-        <nav id="nav-community-recent" class="nav" aria-label="최근 본 페이지" hidden></nav>
-      </details>
-      <details id="nav-work-projects-group" data-sidebar-group>
-        <summary id="nav-work-projects-title" class="nav-title" hidden>프로젝트</summary>
-        <nav id="nav-work-projects" class="nav" aria-label="프로젝트" hidden></nav>
-      </details>
-      <details id="nav-work-portfolios-group" data-sidebar-group open>
-        <summary id="nav-work-portfolios-title" class="nav-title" hidden>포트폴리오</summary>
-        <nav id="nav-work-portfolios" class="nav" aria-label="포트폴리오" hidden></nav>
-      </details>
-      <details id="nav-community-teams-group" data-sidebar-group open>
-        <summary id="nav-community-team-title" class="nav-title" hidden>팀</summary>
-        <nav id="nav-community-teams" class="nav" aria-label="팀 공간" hidden></nav>
-      </details>
-      <details id="nav-community-documents-box" data-sidebar-group>
-        <summary class="nav-title">문서</summary>
-        <nav class="nav" aria-label="문서">
-          <a id="nav-community-home" class="nav__item" href="/community/workspace"><span class="icon" data-icon="files"></span><span>내 문서</span></a>
-          <div id="nav-community-tree" class="nav-tree-box"></div>
-          <a class="nav__item" href="/community/procedures"><span class="icon" data-icon="log"></span><span>절차서</span></a>
-        </nav>
-      </details>
-      <details id="nav-community-boards-group" data-sidebar-group open>
-        <summary id="nav-community-board-title" class="nav-title" hidden>게시판</summary>
-        <nav id="nav-community-boards" class="nav" aria-label="게시판" hidden></nav>
-      </details>
-      <details id="nav-community-shared-group" data-sidebar-group open>
-        <summary id="nav-community-shared-title" class="nav-title" hidden>공유받은 페이지</summary>
-        <nav id="nav-community-shared" class="nav" aria-label="공유받은 페이지" hidden></nav>
-      </details>
-      <details id="nav-community-more-box" data-sidebar-group>
-        <summary class="nav-title">더보기</summary>
-        <nav class="nav" aria-label="더보기">
-          <a class="nav__item" href="/community/automations"><span class="icon" data-icon="log"></span><span>자동 작업</span></a>
-          <a class="nav__item" href="/community/suggestions"{write_hidden}><span class="icon" data-icon="files"></span><span>내 제안</span></a>
-          <a class="nav__item" href="/community/integrations"><span class="icon" data-icon="link"></span><span>공유·연동 설정</span></a>
-          <a id="nav-community-trash" class="nav__item" href="/community/workspace?trash=1"{write_hidden}><span class="icon" data-icon="trash"></span><span>내 휴지통</span></a>
-        </nav>
-      </details>
-    </aside>
-    <main id="main-content" class="main" tabindex="-1">
-      {body_html}
-    </main>
-  </div>
-  <dialog id="notify-dialog" class="modal modal--form" aria-labelledby="notify-dialog-title">
-    <div class="modal__head">
-      <h2 id="notify-dialog-title" class="modal__title">받은 알림</h2>
-      <button type="button" class="btn btn--quiet btn--small" id="notify-read-all">모두 읽음</button>
-      <button type="button" class="btn btn--icon btn--plain" data-dialog-close aria-label="닫기"><span class="icon" data-icon="x"></span></button>
-    </div>
-    <div id="notify-list" class="modal__body"></div>
-  </dialog>
-  {design_dialog}
-  {help_dialog}
-  {changelog_dialog}
-  {icon_templates}
-</body>
-</html>"##,
-        theme = escape_html(prefs.theme.as_deref().unwrap_or("")),
-        theme_exp = if prefs.theme.is_some() { "1" } else { "0" },
-        contrast = if prefs.high_contrast { "high" } else { "normal" },
-        wordmark = escape_html(&prefs.wordmark),
-        motion = escape_html(&prefs.motion),
-        title = escape_html(title),
-        csrf = escape_html(&csrf),
-        uid = session.user.id,
-        role = escape_html(&session.user.role),
-        uname = escape_html(&session.user.username),
-        wordmark_html = render_moa_wordmark(),
-    )
-}
-
 /// Renders the portfolio HTML skeleton (`GET /community/portfolios/{id}`).
 /// Matches `src/community/handlers/portfolio_page.php`.
 pub async fn portfolio_page(
@@ -392,12 +151,23 @@ pub async fn portfolio_page(
     };
 
     let Some(portfolio_uuid) = parse_uuid_str(&id_str) else {
-        let html = render_work_portfolio_shell(
+        let html = render_community_app_shell(
             &state,
             &headers,
             &session,
-            "포트폴리오",
-            r##"<section class="empty-state"><h1>찾을 수 없습니다</h1><p class="muted">삭제되었거나 볼 수 있는 권한이 없습니다.</p><a class="btn" href="/community/">업무 홈으로</a></section>"##,
+            CommunityAppShellParams {
+                module: ShellModule::Community,
+                cafe_area: false,
+                title: "포트폴리오",
+                active_nav: "",
+                page_key: "community-overview",
+                help_key: Some("community-today"),
+                msg_top: false,
+                page_kind: None,
+                body_html: r##"<section class="empty-state"><h1>찾을 수 없습니다</h1><p class="muted">삭제되었거나 볼 수 있는 권한이 없습니다.</p><a class="btn" href="/community/">업무 홈으로</a></section>"##,
+                extra_defer_scripts: &[],
+                page_css: &["community/community.css"],
+            },
         )
         .await;
         return no_store_html(StatusCode::NOT_FOUND, html);
@@ -411,8 +181,9 @@ pub async fn portfolio_page(
                 return no_store_html(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류".to_string())
             }
         };
-        load_portfolio_picker_projects(pool, &session.user, &perms)
+        load_shell_work_projects(pool, &session.user, &perms, 100, true, false)
             .await
+            .map(|(v, _)| v)
             .unwrap_or_default()
     } else {
         Vec::new()
@@ -423,7 +194,7 @@ pub async fn portfolio_page(
         let _ = writeln!(
             options_html,
             r#"              <option value="{}">{}</option>"#,
-            escape_html(&ch.public_id.to_string()),
+            escape_html(&ch.id),
             escape_html(&ch.title)
         );
     }
@@ -519,7 +290,25 @@ pub async fn portfolio_page(
     </div>"##
     );
 
-    let html = render_work_portfolio_shell(&state, &headers, &session, "포트폴리오", &body).await;
+    let html = render_community_app_shell(
+        &state,
+        &headers,
+        &session,
+        CommunityAppShellParams {
+            module: ShellModule::Community,
+            cafe_area: false,
+            title: "포트폴리오",
+            active_nav: "",
+            page_key: "community-overview",
+            help_key: Some("community-today"),
+            msg_top: true,
+            page_kind: None,
+            body_html: &body,
+            extra_defer_scripts: &[],
+            page_css: &["community/community.css"],
+        },
+    )
+    .await;
     no_store_html(StatusCode::OK, html)
 }
 

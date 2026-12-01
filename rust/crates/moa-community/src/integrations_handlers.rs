@@ -1,5 +1,3 @@
-use std::fmt::Write as _;
-
 use axum::extract::{Extension, Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
@@ -9,23 +7,19 @@ use serde_json::{json, Map, Value};
 use sqlx::FromRow;
 use uuid::Uuid;
 
-use moa_core::authz::{can_admin, can_community_write};
+use moa_core::authz::can_admin;
 use moa_core::fetch_guard::{is_valid_fetch_host_format, parse_target};
 use moa_core::security::csrf_token;
 use moa_core::RequestContext;
-use moa_web::assets::{asset_url, load_apps};
-use moa_web::html::escape_html;
-use moa_web::shell::{
-    render_changelog_dialog, render_design_dialog, render_help_dialog, render_icon_templates,
-    render_moa_icon, render_moa_wordmark, render_shell_tools_for_app,
-};
+use moa_web::shell::ShellModule;
 
 use crate::authz::{MSG_BAD_REQUEST, MSG_FORBIDDEN, MSG_NOT_FOUND};
 use crate::context::{
-    audit_community, bad_req, json_err, no_store_html, parse_design_prefs, parse_pos_num,
-    parse_uuid_str, require_community, sidebar_collapsed, to_page_user, CommunityState,
+    audit_community, bad_req, json_err, no_store_html, parse_pos_num, parse_uuid_str,
+    require_community, CommunityState,
 };
-use crate::shared_sql::{community_authz, community_page_row, community_palette_css_version};
+use crate::shared_sql::{community_authz, community_page_row};
+use crate::shell_views::{render_community_app_shell, CommunityAppShellParams};
 
 const ALLOWED_NOTIFICATION_KINDS: &[&str] = &[
     "mention",
@@ -321,144 +315,40 @@ pub async fn integrations_page(
         Err(resp) => return resp,
     };
 
-    let prefs = parse_design_prefs(&headers, session.user.high_contrast);
-    let collapsed = sidebar_collapsed(&headers);
-    let page_user = to_page_user(&session.user);
-    let csrf = csrf_token(&session.session_id, &state.config.app_secret);
-
-    let app_css = escape_html(&asset_url(&state.config.public_assets_dir, "app.css"));
-    let comm_css = escape_html(&asset_url(
-        &state.config.public_assets_dir,
-        "community/community.css",
-    ));
-    let palette_ver = community_palette_css_version(state.db.pool())
-        .await
-        .unwrap_or_else(|_| "0".to_string());
-    let palette_href = format!("/community/palette.css?v={palette_ver}");
-    let app_js = escape_html(&asset_url(&state.config.public_assets_dir, "app.js"));
-    let editor_js = escape_html(&asset_url(
-        &state.config.public_assets_dir,
-        "community/editor.js",
-    ));
-
-    let apps = load_apps(&state.config.repo_root);
-    let mut rail_links = String::new();
-    let mut mobile_links = String::new();
-    for app in &apps {
-        let active_attr = if app.key == "community" {
-            r#" aria-current="page""#
-        } else {
-            ""
-        };
-        let path_esc = escape_html(&app.path);
-        let name_esc = escape_html(&app.name);
-        let desc_esc = escape_html(&app.desc);
-        let icon_svg = render_moa_icon(&app.icon);
-        let _ = write!(
-            rail_links,
-            r#"<a class="app-rail__item" href="{path_esc}" title="{name_esc} — {desc_esc}"{active_attr}>{icon_svg}<span class="app-rail__label">{name_esc}</span></a>"#
-        );
-        let _ = write!(
-            mobile_links,
-            r#"<a class="mobile-app-menu__item" href="{path_esc}"{active_attr}><span>{name_esc}</span><small>{desc_esc}</small></a>"#
-        );
-    }
-
-    let shell_tools = render_shell_tools_for_app(
-        &page_user,
-        "community-home",
-        "community",
-        session.acting,
-        &state.config.repo_root,
-    );
-    let design_dialog = render_design_dialog(&prefs);
-    let help_dialog = render_help_dialog(Some("community-integrations"));
-    let changelog_dialog =
-        render_changelog_dialog(&state.config.repo_root, can_admin(&session.user.role));
-    let icon_templates = render_icon_templates();
-    let collapsed_attr = if collapsed {
-        r#" data-sidebar-collapsed="1""#
-    } else {
-        ""
-    };
-    let can_write_attr = if can_community_write(&session.user.role) {
-        "1"
-    } else {
-        "0"
-    };
     let admin_attr = if can_admin(&session.user.role) {
         "1"
     } else {
         "0"
     };
-    let wordmark = render_moa_wordmark();
-
-    let html = format!(
-        r##"<!doctype html>
-<html lang="ko" data-theme="{}" data-theme-explicit="{}" data-contrast="{}" data-wordmark="{}" data-motion="{}"{collapsed_attr}>
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>공유·연동 설정 — 모아 업무</title>
-  <meta name="csrf-token" content="{}">
-  <link rel="stylesheet" href="{app_css}">
-  <link rel="stylesheet" href="{palette_href}">
-  <link rel="stylesheet" href="{comm_css}">
-  <script defer src="{app_js}"></script>
-  <script type="module" src="{editor_js}"></script>
-</head>
-<body class="community-body" data-app="community" data-area="work" data-help-key="community-integrations" data-can-write="{can_write_attr}" data-user-id="{}" data-user-role="{}">
-  <a class="skip-link" href="#main-content">본문으로 건너뛰기</a>
-  <div class="shell">
-    <nav class="app-rail" aria-label="모아 앱">{rail_links}</nav>
-    <header class="topbar">
-      <div class="topbar__left">
-        <button id="sidebar-toggle" class="btn btn--icon btn--quiet" type="button" aria-label="사이드바 접기/펼치기" aria-expanded="true"><span class="icon" data-icon="menu"></span></button>
-        <a class="brand" href="/community/" aria-label="모아 업무 홈">{wordmark}</a>
-        <div class="mobile-app-switcher">
-          <button id="mobile-app-menu-btn" class="btn btn--quiet btn--small" type="button" aria-haspopup="menu" aria-expanded="false">모아 업무 ▾</button>
-          <div id="mobile-app-menu" class="mobile-app-menu" role="menu" hidden>{mobile_links}</div>
-        </div>
-      </div>
-      <div class="topbar__right">
-        <button id="comm-search-btn" class="btn btn--quiet btn--small" type="button" aria-keyshortcuts="Control+k Meta+k"><span class="icon" data-icon="search"></span><span>검색</span></button>
-        <button id="comm-notify-btn" class="btn btn--icon btn--quiet" type="button" aria-label="받은 알림" aria-haspopup="dialog" aria-controls="notify-dialog"><span class="icon" data-icon="bell"></span><span id="comm-notify-badge" class="badge badge--internal" hidden></span></button>
-        {shell_tools}
+    let body_html = format!(
+        r##"    <header class="page-head">
+      <div class="page-head__text">
+        <h1 class="page-head__title">공유·연동 설정</h1>
+        <p class="page-head__sub">모음과 권한 그룹을 정리하고, 공개 중인 페이지와 알림 연결을 관리합니다.</p>
       </div>
     </header>
-    <aside id="comm-sidebar" class="sidebar" aria-label="업무 탐색">
-      <div class="sidebar__section">
-        <nav class="nav" aria-label="주요 메뉴">
-          <a class="nav__item" href="/community/"><span>업무 홈</span></a>
-          <a class="nav__item" href="/community/my-tasks"><span>내 작업</span></a>
-          <a class="nav__item" href="/community/workspace"><span>문서 · 공간</span></a>
-          <a class="nav__item" href="/community/suggestions"><span>내 제안</span></a>
-          <a class="nav__item" href="/community/cafe"><span>우리 공간 · 카페</span></a>
-        </nav>
-      </div>
-      <div id="nav-community-tree" class="sidebar__section"></div>
-    </aside>
-    <main id="main-content" class="main" tabindex="-1">
-      <header class="page-head"><div class="page-head__text"><h1 class="page-head__title">공유·연동 설정</h1><p class="page-head__sub">모음과 권한 그룹을 정리하고, 공개 중인 페이지와 알림 연결을 관리합니다.</p></div></header>
-      <div id="integrations-settings" data-admin="{admin_attr}"></div>
-      <p id="msg" class="msg" role="alert" aria-live="polite"></p>
-    </main>
-  </div>
-  {design_dialog}
-  {help_dialog}
-  {changelog_dialog}
-  {icon_templates}
-</body>
-</html>"##,
-        escape_html(prefs.theme.as_deref().unwrap_or("")),
-        if prefs.theme.is_some() { "1" } else { "0" },
-        if prefs.high_contrast { "high" } else { "normal" },
-        escape_html(&prefs.wordmark),
-        escape_html(&prefs.motion),
-        escape_html(&csrf),
-        session.user.id,
-        escape_html(&session.user.role),
+    <div id="integrations-settings" data-admin="{admin_attr}"></div>"##
     );
+
+    let html = render_community_app_shell(
+        &state,
+        &headers,
+        &session,
+        CommunityAppShellParams {
+            module: ShellModule::Community,
+            cafe_area: false,
+            title: "공유·연동 설정",
+            active_nav: "community-home",
+            page_key: "community-home",
+            help_key: Some("community-integrations"),
+            msg_top: false,
+            page_kind: None,
+            body_html: &body_html,
+            extra_defer_scripts: &[],
+            page_css: &["community/community.css"],
+        },
+    )
+    .await;
 
     no_store_html(StatusCode::OK, html)
 }

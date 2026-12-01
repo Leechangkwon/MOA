@@ -136,11 +136,12 @@ pub fn parse_design_prefs(headers: &HeaderMap, high_contrast: bool) -> DesignPre
 }
 
 pub fn sidebar_collapsed(headers: &HeaderMap) -> bool {
-    parse_cookie(headers, "qaredi_sidebar").is_some_and(|v| v == "1" || v == "collapsed")
+    parse_cookie(headers, "qaredi_sidebar").as_deref() == Some("collapsed")
 }
 
 pub fn to_page_user(u: &UserRow) -> PageUser {
     PageUser {
+        id: u.id,
         username: u.username.clone(),
         display_name: u.display_name.clone(),
         role: u.role.clone(),

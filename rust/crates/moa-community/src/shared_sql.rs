@@ -1946,6 +1946,145 @@ pub async fn community_work_projects(
     Ok(projects)
 }
 
+#[derive(Debug, Clone)]
+pub struct ShellWorkProject {
+    pub id: String,
+    pub title: String,
+    pub icon: Option<String>,
+    pub color: Option<String>,
+    pub purpose: String,
+    pub favorite: bool,
+    pub can_delete: bool,
+    pub done: i64,
+    pub total: i64,
+}
+
+/// 10% step progress class (`progress--p0` .. `progress--p100`) matching `community_progress_step` in `routes.php`.
+pub fn community_progress_step(done: i64, total: i64) -> String {
+    let pct = if total > 0 {
+        (((done as f64 / total as f64) * 10.0).floor() as i64) * 10
+    } else {
+        0
+    };
+    format!("progress--p{}", pct.clamp(0, 100))
+}
+
+/// Exact port of `community_work_projects($u, $limit, $projectsOnly, $withProgress)` from `64cc21c:src/community/routes.php`.
+/// Orders by favorites -> recently viewed -> recently updated, uses `community_search_pages_where` (no admin bypass).
+pub async fn load_shell_work_projects(
+    pool: &PgPool,
+    viewer: &UserRow,
+    perms: &[PermissionSpec],
+    limit: i64,
+    projects_only: bool,
+    with_progress: bool,
+) -> Result<(Vec<ShellWorkProject>, bool), sqlx::Error> {
+    let lim = limit.clamp(1, 100);
+    #[derive(sqlx::FromRow)]
+    struct RawRow {
+        db_id: i64,
+        public_id: Uuid,
+        title: String,
+        icon: Option<String>,
+        color: Option<String>,
+        purpose: String,
+        fav_page: Option<i64>,
+        author_id: Option<i64>,
+        space_kind: String,
+        space_owner_user_id: Option<i64>,
+        space_team_id: Option<i64>,
+        space_is_active: bool,
+    }
+    let mut qb: QueryBuilder<'_, Postgres> = QueryBuilder::new(
+        "SELECT d.id AS db_id, p.public_id, p.title, p.icon, d.color, d.purpose, fav.page_id AS fav_page, \
+                p.author_id, s.kind AS space_kind, s.owner_user_id AS space_owner_user_id, \
+                s.team_id AS space_team_id, s.is_active AS space_is_active \
+         FROM community.databases d \
+         JOIN community.pages p ON p.id = d.page_id \
+         JOIN community.spaces s ON s.id = p.space_id \
+         LEFT JOIN public.users owner ON owner.id = s.owner_user_id \
+         LEFT JOIN community.spaces pb ON pb.id = p.published_board_id \
+         LEFT JOIN community.page_favorites fav ON fav.page_id = p.id AND fav.user_id = ",
+    );
+    qb.push_bind(viewer.id);
+    qb.push(" LEFT JOIN community.page_recent rec ON rec.page_id = p.id AND rec.user_id = ");
+    qb.push_bind(viewer.id);
+    qb.push(" ");
+    push_share_rank_join(&mut qb, effective_share_viewer_id(viewer));
+    qb.push(" WHERE d.purpose IS NOT NULL");
+    if projects_only {
+        qb.push(" AND d.purpose = 'project'");
+    }
+    qb.push(" AND p.deleted_at IS NULL AND ");
+    community_search_pages_where(&mut qb, viewer, perms);
+    qb.push(
+        " ORDER BY (fav.page_id IS NULL), fav.position, rec.last_viewed_at DESC NULLS LAST, p.updated_at DESC, p.id DESC LIMIT ",
+    );
+    qb.push_bind(lim + 1);
+
+    let mut rows = qb.build_query_as::<RawRow>().fetch_all(pool).await?;
+    let more = rows.len() > lim as usize;
+    rows.truncate(lim as usize);
+
+    let mut progress_map: HashMap<i64, (i64, i64)> = HashMap::new();
+    if with_progress && !rows.is_empty() {
+        let db_ids: Vec<i64> = rows.iter().map(|r| r.db_id).collect();
+        #[derive(sqlx::FromRow)]
+        struct ProgRow {
+            database_id: i64,
+            total: i64,
+            done: i64,
+        }
+        let mut pqb: QueryBuilder<'_, Postgres> = QueryBuilder::new(
+            "SELECT p.database_id, count(*)::bigint AS total, count(*) FILTER (WHERE p.status = 'done')::bigint AS done \
+             FROM community.pages p \
+             JOIN community.spaces s ON s.id = p.space_id \
+             LEFT JOIN public.users owner ON owner.id = s.owner_user_id \
+             LEFT JOIN community.spaces pb ON pb.id = p.published_board_id ",
+        );
+        push_share_rank_join(&mut pqb, effective_share_viewer_id(viewer));
+        pqb.push(" WHERE p.database_id = ANY(");
+        pqb.push_bind(db_ids);
+        pqb.push(") AND p.deleted_at IS NULL AND ");
+        community_search_pages_where(&mut pqb, viewer, perms);
+        pqb.push(" GROUP BY p.database_id");
+        for g in pqb.build_query_as::<ProgRow>().fetch_all(pool).await? {
+            progress_map.insert(g.database_id, (g.done, g.total));
+        }
+    }
+
+    let auth_u = crate::authz::AuthUser::from(viewer);
+    let can_write = can_community_write(&viewer.role);
+    let mut items = Vec::with_capacity(rows.len());
+    for r in rows {
+        let color = r
+            .color
+            .filter(|c| matches!(c.as_str(), "peach" | "lilac" | "mint" | "sand"));
+        let auth_row = crate::authz::PageRow {
+            author_id: r.author_id,
+            space_kind: r.space_kind,
+            space_owner_user_id: r.space_owner_user_id,
+            space_team_id: r.space_team_id,
+            space_is_active: r.space_is_active,
+            ..Default::default()
+        };
+        let can_delete = can_write && crate::authz::decide_page_manage(&auth_u, &auth_row).0;
+        let (done, total) = progress_map.get(&r.db_id).copied().unwrap_or((0, 0));
+        items.push(ShellWorkProject {
+            id: r.public_id.to_string(),
+            title: r.title,
+            icon: r.icon,
+            color,
+            purpose: r.purpose,
+            favorite: r.fav_page.is_some(),
+            can_delete,
+            done,
+            total,
+        });
+    }
+    Ok((items, more))
+}
+
 /// Checks whether a page belongs to an anonymous cafe board.
 pub fn community_page_is_anon(row: &PageRow) -> bool {
     row.space_kind == "board" && row.space_board_kind.as_deref() == Some("anonymous")
