@@ -5,7 +5,7 @@ use axum::extract::{DefaultBodyLimit, Extension, Query, State};
 use axum::http::{header::CACHE_CONTROL, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::middleware;
 use axum::response::{Html, IntoResponse, Json, Redirect, Response};
-use axum::routing::{any, delete, get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 use axum::Router;
 use chrono::Utc;
 use moa_core::authz::{can_admin, next_forced_step};
@@ -17,9 +17,11 @@ use tower_http::compression::CompressionLayer;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::services::ServeDir;
 
+use crate::access_handlers;
 use crate::admin_handlers;
 use crate::auth_handlers;
 use crate::consent_handlers;
+use crate::files_extra_handlers;
 use crate::files_handlers;
 use crate::legal_handlers;
 use crate::middleware::{
@@ -93,8 +95,17 @@ pub fn build_router(state: AppState) -> Router {
         .route("/tbox", get(files_page))
         .route("/tbox/", get(files_page))
         .route("/tbox/login", get(login_page))
+        .route("/login", get(login_page))
         .route("/tbox/settings", get(settings_page))
+        .route("/settings", get(settings_page))
         .route("/tbox/activity", get(activity_page))
+        .route("/activity", get(activity_page))
+        .route("/tbox/trash", get(files_extra_handlers::trash_page))
+        .route("/trash", get(files_extra_handlers::trash_page))
+        .route("/tbox/admin/fetch-hosts", get(files_extra_handlers::admin_fetch_hosts_page))
+        .route("/admin/fetch-hosts", get(files_extra_handlers::admin_fetch_hosts_page))
+        .route("/tbox/api/fetch-hosts", get(files_extra_handlers::get_fetch_hosts).post(files_extra_handlers::post_fetch_hosts))
+        .route("/api/fetch-hosts", get(files_extra_handlers::get_fetch_hosts).post(files_extra_handlers::post_fetch_hosts))
         .route("/tbox/reauth", get(admin_handlers::reauth_page))
         .route("/reauth", get(admin_handlers::reauth_page))
         .route("/tbox/admin", get(admin_handlers::admin_page))
@@ -267,22 +278,46 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/teams", get(files_handlers::get_teams))
         .route("/tbox/api/folders", get(files_handlers::get_folders).post(files_handlers::post_folder))
         .route("/api/folders", get(files_handlers::get_folders).post(files_handlers::post_folder))
-        .route("/tbox/api/folders/favorites", any(upstream_proxy::proxy_to_upstream))
-        .route("/api/folders/favorites", any(upstream_proxy::proxy_to_upstream))
+        .route("/tbox/api/folders/favorites", get(files_extra_handlers::get_folder_favorites))
+        .route("/api/folders/favorites", get(files_extra_handlers::get_folder_favorites))
+        .route("/tbox/api/folders/{id}/favorite", put(files_extra_handlers::put_folder_favorite).delete(files_extra_handlers::delete_folder_favorite))
+        .route("/api/folders/{id}/favorite", put(files_extra_handlers::put_folder_favorite).delete(files_extra_handlers::delete_folder_favorite))
+        .route("/tbox/api/folders/{id}/grants", get(access_handlers::get_folder_grants).post(access_handlers::post_folder_grant))
+        .route("/api/folders/{id}/grants", get(access_handlers::get_folder_grants).post(access_handlers::post_folder_grant))
+        .route("/tbox/api/folders/{id}/grants/{uid}", delete(access_handlers::delete_folder_grant))
+        .route("/api/folders/{id}/grants/{uid}", delete(access_handlers::delete_folder_grant))
         .route("/tbox/api/folders/{id}", patch(files_handlers::patch_folder).delete(files_handlers::delete_folder))
         .route("/api/folders/{id}", patch(files_handlers::patch_folder).delete(files_handlers::delete_folder))
         .route("/tbox/api/files", get(files_handlers::get_files).post(files_handlers::post_upload_file))
         .route("/api/files", get(files_handlers::get_files).post(files_handlers::post_upload_file))
-        .route("/tbox/api/files/fetch", any(upstream_proxy::proxy_to_upstream))
-        .route("/api/files/fetch", any(upstream_proxy::proxy_to_upstream))
-        .route("/tbox/api/files/favorites", any(upstream_proxy::proxy_to_upstream))
-        .route("/api/files/favorites", any(upstream_proxy::proxy_to_upstream))
-        .route("/tbox/api/files/recent", any(upstream_proxy::proxy_to_upstream))
-        .route("/api/files/recent", any(upstream_proxy::proxy_to_upstream))
-        .route("/tbox/api/files/zip", any(upstream_proxy::proxy_to_upstream))
-        .route("/api/files/zip", any(upstream_proxy::proxy_to_upstream))
+        .route("/tbox/api/upload", post(files_handlers::post_api_upload))
+        .route("/api/upload", post(files_handlers::post_api_upload))
+        .route("/tbox/api/files/fetch", post(files_extra_handlers::post_files_fetch))
+        .route("/api/files/fetch", post(files_extra_handlers::post_files_fetch))
+        .route("/tbox/api/files/favorites", get(files_extra_handlers::get_file_favorites))
+        .route("/api/files/favorites", get(files_extra_handlers::get_file_favorites))
+        .route("/tbox/api/files/recent", get(files_extra_handlers::get_recent_files))
+        .route("/api/files/recent", get(files_extra_handlers::get_recent_files))
+        .route("/tbox/api/files/zip", post(files_extra_handlers::post_files_zip))
+        .route("/api/files/zip", post(files_extra_handlers::post_files_zip))
         .route("/tbox/api/files/trash", get(files_handlers::get_trash))
         .route("/api/files/trash", get(files_handlers::get_trash))
+        .route("/tbox/api/access/people", get(access_handlers::get_access_people))
+        .route("/api/access/people", get(access_handlers::get_access_people))
+        .route("/tbox/api/grants/mine", get(access_handlers::get_grants_mine))
+        .route("/api/grants/mine", get(access_handlers::get_grants_mine))
+        .route("/tbox/api/access-requests", get(access_handlers::get_access_requests).post(access_handlers::post_access_request))
+        .route("/api/access-requests", get(access_handlers::get_access_requests).post(access_handlers::post_access_request))
+        .route("/tbox/api/access-requests/{id}", post(access_handlers::post_decide_access_request).delete(access_handlers::delete_cancel_access_request))
+        .route("/api/access-requests/{id}", post(access_handlers::post_decide_access_request).delete(access_handlers::delete_cancel_access_request))
+        .route("/tbox/api/files/{id}/favorite", put(files_extra_handlers::put_file_favorite).delete(files_extra_handlers::delete_file_favorite))
+        .route("/api/files/{id}/favorite", put(files_extra_handlers::put_file_favorite).delete(files_extra_handlers::delete_file_favorite))
+        .route("/tbox/api/files/{id}/exec-download", post(files_extra_handlers::post_file_exec_download))
+        .route("/api/files/{id}/exec-download", post(files_extra_handlers::post_file_exec_download))
+        .route("/tbox/api/files/{id}/grants", get(access_handlers::get_file_grants).post(access_handlers::post_file_grant))
+        .route("/api/files/{id}/grants", get(access_handlers::get_file_grants).post(access_handlers::post_file_grant))
+        .route("/tbox/api/files/{id}/grants/{uid}", delete(access_handlers::delete_file_grant))
+        .route("/api/files/{id}/grants/{uid}", delete(access_handlers::delete_file_grant))
         .route("/tbox/api/files/{id}", patch(files_handlers::patch_file).delete(files_handlers::delete_file))
         .route("/api/files/{id}", patch(files_handlers::patch_file).delete(files_handlers::delete_file))
         .route("/tbox/api/files/{id}/restore", post(files_handlers::post_restore_file))

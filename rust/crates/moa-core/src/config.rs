@@ -32,6 +32,7 @@ pub struct AppConfig {
     pub trusted_proxy_ips: Vec<IpAddr>,
     pub whiteboard_relay_secret: Option<String>,
     pub upstream_url: Option<String>,
+    pub fetch_allowed_hosts: Option<String>,
 }
 
 impl fmt::Debug for AppConfig {
@@ -63,6 +64,7 @@ impl fmt::Debug for AppConfig {
                 &self.whiteboard_relay_secret.as_ref().map(|_| "[REDACTED]"),
             )
             .field("upstream_url", &self.upstream_url)
+            .field("fetch_allowed_hosts", &self.fetch_allowed_hosts)
             .finish()
     }
 }
@@ -150,6 +152,7 @@ impl AppConfig {
             Some(v) => Some(v.trim_end_matches('/').to_string()),
             None => Some("http://127.0.0.1:8082".to_string()),
         };
+        let fetch_allowed_hosts = get_optional(&vars, "FETCH_ALLOWED_HOSTS");
 
         Ok(Self {
             bind_addr,
@@ -172,6 +175,7 @@ impl AppConfig {
             trusted_proxy_ips,
             whiteboard_relay_secret,
             upstream_url,
+            fetch_allowed_hosts,
         })
     }
 

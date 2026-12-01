@@ -1,5 +1,6 @@
 use chrono::{DateTime, Utc};
-use moa_core::authz::{can_edit_or_delete_item, can_read_item, PermissionSpec};
+use moa_core::authz::{can_edit_or_delete_item, can_read_item, PermissionSpec, LEVEL_PRIVATE};
+use moa_core::search_text::{like_pattern, query_terms, tsquery};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -20,6 +21,16 @@ pub struct InsertFileInput<'a> {
     pub team_id: Option<i64>,
     pub uploaded_by: i64,
     pub folder_id: Option<i64>,
+    pub sensitive_flags: &'a [String],
+    pub exec_content: bool,
+    pub search_tsv: &'a str,
+}
+
+#[derive(Debug)]
+pub enum SearchFilesOutcome {
+    Rows(Vec<FileListItem>),
+    Busy,
+    Timeout,
 }
 
 #[derive(Debug)]
@@ -194,8 +205,10 @@ impl Database {
     pub async fn insert_file(&self, input: &InsertFileInput<'_>) -> Result<i64, sqlx::Error> {
         sqlx::query_scalar(
             "INSERT INTO files (public_id, original_name, stored_name, ext, mime, size_bytes, sha256, \
-                                description, access_level, team_id, uploaded_by, scan_status, folder_id) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'clean', $12) \
+                                description, access_level, team_id, uploaded_by, sensitive_flags, \
+                                exec_content, scan_status, folder_id, search_tsv) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'clean', $14, \
+                     strip(to_tsvector('simple', $15))) \
              RETURNING id",
         )
         .bind(input.public_id)
@@ -209,9 +222,131 @@ impl Database {
         .bind(input.access_level)
         .bind(input.team_id)
         .bind(input.uploaded_by)
+        .bind(input.sensitive_flags)
+        .bind(input.exec_content)
         .bind(input.folder_id)
+        .bind(input.search_tsv)
         .fetch_one(&self.pool)
         .await
+    }
+
+    /// Evaluates `Authz::privateReach` (direct owner / inherited private chain <= 5 hops / direct grant).
+    pub async fn private_reach(
+        &self,
+        user_id: i64,
+        kind: &str,
+        id: i64,
+    ) -> Result<Option<String>, sqlx::Error> {
+        if user_id <= 0 || id <= 0 || !matches!(kind, "file" | "folder") {
+            return Ok(None);
+        }
+        let sql = if kind == "file" {
+            "WITH RECURSIVE anc(fid, created_by, access_level, hop) AS ( \
+                SELECT d.id, d.created_by, d.access_level, 0 \
+                FROM public.files f \
+                JOIN public.folders d ON d.id = f.folder_id \
+                WHERE f.id = $2 AND f.access_level = 'private' AND d.access_level = 'private' \
+                UNION ALL \
+                SELECT p.id, p.created_by, p.access_level, anc.hop + 1 \
+                FROM public.folders p \
+                JOIN anc ON p.id = (SELECT parent_id FROM public.folders WHERE id = anc.fid) \
+                WHERE p.access_level = 'private' AND anc.hop < 4 \
+            ) \
+            SELECT CASE \
+                WHEN (f.uploaded_by = $1 OR EXISTS (SELECT 1 FROM anc WHERE anc.created_by = $1)) THEN 'owner' \
+                WHEN (EXISTS (SELECT 1 FROM public.access_grants g WHERE g.user_id = $1 AND g.file_id = f.id AND g.can_write) \
+                      OR EXISTS (SELECT 1 FROM anc JOIN public.access_grants g ON g.folder_id = anc.fid WHERE g.user_id = $1 AND g.can_write)) THEN 'write' \
+                WHEN (EXISTS (SELECT 1 FROM public.access_grants g WHERE g.user_id = $1 AND g.file_id = f.id) \
+                      OR EXISTS (SELECT 1 FROM anc JOIN public.access_grants g ON g.folder_id = anc.fid WHERE g.user_id = $1)) THEN 'view' \
+                ELSE NULL \
+            END AS reach \
+            FROM public.files f WHERE f.id = $2 AND f.access_level = 'private'"
+        } else {
+            "WITH RECURSIVE anc(fid, parent_id, created_by, hop) AS ( \
+                SELECT d.id, d.parent_id, d.created_by, 0 \
+                FROM public.folders d WHERE d.id = $2 AND d.access_level = 'private' \
+                UNION ALL \
+                SELECT p.id, p.parent_id, p.created_by, anc.hop + 1 \
+                FROM public.folders p \
+                JOIN anc ON p.id = anc.parent_id \
+                WHERE p.access_level = 'private' AND anc.hop < 4 \
+            ) \
+            SELECT CASE \
+                WHEN EXISTS (SELECT 1 FROM anc WHERE anc.created_by = $1) THEN 'owner' \
+                WHEN EXISTS (SELECT 1 FROM anc JOIN public.access_grants g ON g.folder_id = anc.fid WHERE g.user_id = $1 AND g.can_write) THEN 'write' \
+                WHEN EXISTS (SELECT 1 FROM anc JOIN public.access_grants g ON g.folder_id = anc.fid WHERE g.user_id = $1) THEN 'view' \
+                ELSE NULL \
+            END AS reach"
+        };
+        let reach: Option<Option<String>> = sqlx::query_scalar(sql)
+            .bind(user_id)
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(reach.flatten())
+    }
+
+    pub async fn visible_private_folder_ids(&self, user_id: i64) -> Result<Vec<i64>, sqlx::Error> {
+        sqlx::query_scalar(
+            "WITH RECURSIVE pv_r(id, hop) AS ( \
+                SELECT z.id, 0 FROM public.folders z \
+                WHERE z.access_level = 'private' \
+                  AND (z.created_by = $1 \
+                       OR EXISTS (SELECT 1 FROM public.access_grants zg WHERE zg.user_id = $1 AND zg.folder_id = z.id)) \
+                UNION ALL \
+                SELECT c.id, pv_r.hop + 1 FROM public.folders c JOIN pv_r ON c.parent_id = pv_r.id \
+                WHERE c.access_level = 'private' AND pv_r.hop < 4 \
+             ) \
+             SELECT DISTINCT pv_r.id FROM pv_r",
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    pub async fn visible_private_file_ids(&self, user_id: i64) -> Result<Vec<i64>, sqlx::Error> {
+        sqlx::query_scalar(
+            "WITH RECURSIVE pv_r(id, hop) AS ( \
+                SELECT z.id, 0 FROM public.folders z \
+                WHERE z.access_level = 'private' \
+                  AND (z.created_by = $1 \
+                       OR EXISTS (SELECT 1 FROM public.access_grants zg WHERE zg.user_id = $1 AND zg.folder_id = z.id)) \
+                UNION ALL \
+                SELECT c.id, pv_r.hop + 1 FROM public.folders c JOIN pv_r ON c.parent_id = pv_r.id \
+                WHERE c.access_level = 'private' AND pv_r.hop < 4 \
+             ) \
+             SELECT f.id FROM public.files f \
+             WHERE f.deleted_at IS NULL AND f.purged_at IS NULL AND f.access_level = 'private' \
+               AND (f.uploaded_by = $1 \
+                    OR EXISTS (SELECT 1 FROM public.access_grants g WHERE g.user_id = $1 AND g.file_id = f.id) \
+                    OR (f.folder_id IS NOT NULL AND f.folder_id IN (SELECT id FROM pv_r)))",
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    pub async fn can_read_folder_effective(
+        &self,
+        user_id: i64,
+        role: &str,
+        team_id: Option<i64>,
+        perms: &[PermissionSpec],
+        folder: &FolderRow,
+    ) -> bool {
+        if folder.access_level == LEVEL_PRIVATE {
+            let reach = self.private_reach(user_id, "folder", folder.id).await.ok().flatten();
+            return reach.is_some() || moa_core::authz::can_admin(role);
+        }
+        can_read_item(
+            role,
+            user_id,
+            team_id,
+            perms,
+            &folder.access_level,
+            folder.team_id,
+            folder.created_by,
+        )
     }
 
     pub async fn list_active_files(
@@ -228,17 +363,18 @@ impl Database {
         };
         let order_dir = if sort_dir == "asc" { "ASC" } else { "DESC" };
 
-        let like_pattern = search_q
+        let like_pat = search_q
             .map(str::trim)
             .filter(|q| !q.is_empty())
-            .map(|q| format!("%{}%", escape_ilike(q)));
+            .map(|q| like_pattern(q));
 
         let mut sql = String::from(
             "SELECT f.id, f.public_id, f.original_name, f.stored_name, f.ext, f.mime, \
                     f.size_bytes, f.sha256, f.description, f.access_level, f.team_id, \
                     t.name AS team_name, f.uploaded_by, u.username AS uploader_username, \
                     u.display_name AS uploader_display_name, f.scan_status, f.exec_content, \
-                    f.created_at, f.deleted_at, f.purged_at, f.folder_id, fo.name AS folder_name \
+                    f.program, f.sensitive_flags, f.created_at, f.deleted_at, f.purged_at, \
+                    f.folder_id, fo.name AS folder_name \
              FROM files f \
              JOIN users u ON u.id = f.uploaded_by \
              LEFT JOIN teams t ON t.id = f.team_id \
@@ -255,9 +391,9 @@ impl Database {
             None => None,
         };
 
-        if like_pattern.is_some() {
+        if like_pat.is_some() {
             sql.push_str(
-                "AND (f.original_name ILIKE $1 ESCAPE '\\' OR f.description ILIKE $1 ESCAPE '\\') ",
+                "AND (f.original_name ILIKE $1 ESCAPE '#' OR f.description ILIKE $1 ESCAPE '#') ",
             );
             if specific_folder.is_some() {
                 sql.push_str("AND f.folder_id = $2 ");
@@ -269,7 +405,7 @@ impl Database {
         sql.push_str(&format!("ORDER BY {order_col} {order_dir}, f.id DESC LIMIT 500"));
 
         let mut q = sqlx::query_as::<_, FileListItem>(&sql);
-        if let Some(pat) = like_pattern {
+        if let Some(pat) = like_pat {
             q = q.bind(pat);
             if let Some(fid) = specific_folder {
                 q = q.bind(fid);
@@ -281,13 +417,113 @@ impl Database {
         q.fetch_all(&self.pool).await
     }
 
+    /// Runs Hangul bigram + ILIKE search under `SearchGuard` (3s statement timeout + per-user lock).
+    pub async fn search_active_files_guarded(
+        &self,
+        user_id: i64,
+        raw_q: &str,
+        folder_filter: Option<Option<i64>>,
+        sort_by: &str,
+        sort_dir: &str,
+    ) -> Result<SearchFilesOutcome, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET LOCAL statement_timeout = '3s'")
+            .execute(&mut *tx)
+            .await?;
+        let acquired: bool = sqlx::query_scalar(
+            "SELECT pg_try_advisory_xact_lock(hashtextextended('qaredi.search:' || $1::text, 0))",
+        )
+        .bind(user_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !acquired {
+            let _ = tx.rollback().await;
+            return Ok(SearchFilesOutcome::Busy);
+        }
+
+        let order_col = match sort_by {
+            "name" => "f.original_name",
+            "size" => "f.size_bytes",
+            _ => "f.created_at",
+        };
+        let order_dir = if sort_dir == "asc" { "ASC" } else { "DESC" };
+
+        let terms = query_terms(raw_q);
+        let tsq = tsquery(&terms);
+        let mut sql = String::from(
+            "SELECT f.id, f.public_id, f.original_name, f.stored_name, f.ext, f.mime, \
+                    f.size_bytes, f.sha256, f.description, f.access_level, f.team_id, \
+                    t.name AS team_name, f.uploaded_by, u.username AS uploader_username, \
+                    u.display_name AS uploader_display_name, f.scan_status, f.exec_content, \
+                    f.program, f.sensitive_flags, f.created_at, f.deleted_at, f.purged_at, \
+                    f.folder_id, fo.name AS folder_name \
+             FROM files f \
+             JOIN users u ON u.id = f.uploaded_by \
+             LEFT JOIN teams t ON t.id = f.team_id \
+             LEFT JOIN folders fo ON fo.id = f.folder_id \
+             WHERE f.deleted_at IS NULL AND f.purged_at IS NULL ",
+        );
+
+        let mut idx = 1usize;
+        if let Some(Some(_)) = folder_filter {
+            sql.push_str(&format!("AND f.folder_id = ${idx} "));
+            idx += 1;
+        } else if matches!(folder_filter, Some(None)) {
+            sql.push_str("AND f.folder_id IS NULL ");
+        }
+
+        if tsq.is_some() {
+            sql.push_str(&format!("AND f.search_tsv @@ to_tsquery('simple', ${idx}) "));
+            idx += 1;
+        }
+
+        let mut like_pats = Vec::new();
+        for term in &terms {
+            if term.recheck || tsq.is_none() {
+                like_pats.push(like_pattern(&term.text));
+                sql.push_str(&format!(
+                    "AND (f.original_name ILIKE ${idx} ESCAPE '#' OR f.description ILIKE ${idx} ESCAPE '#') "
+                ));
+                idx += 1;
+            }
+        }
+        sql.push_str(&format!("ORDER BY {order_col} {order_dir}, f.id DESC LIMIT 500"));
+
+        let mut query = sqlx::query_as::<_, FileListItem>(&sql);
+        if let Some(Some(fid)) = folder_filter {
+            query = query.bind(fid);
+        }
+        if let Some(ref ts) = tsq {
+            query = query.bind(ts);
+        }
+        for pat in &like_pats {
+            query = query.bind(pat);
+        }
+
+        match query.fetch_all(&mut *tx).await {
+            Ok(rows) => {
+                tx.commit().await?;
+                Ok(SearchFilesOutcome::Rows(rows))
+            }
+            Err(sqlx::Error::Database(ref db_err)) if db_err.code().as_deref() == Some("57014") => {
+                let _ = tx.rollback().await;
+                Ok(SearchFilesOutcome::Timeout)
+            }
+            Err(e) => {
+                let _ = tx.rollback().await;
+                Err(e)
+            }
+        }
+    }
+
     pub async fn list_trash_files(&self) -> Result<Vec<FileListItem>, sqlx::Error> {
         sqlx::query_as::<_, FileListItem>(
             "SELECT f.id, f.public_id, f.original_name, f.stored_name, f.ext, f.mime, \
                     f.size_bytes, f.sha256, f.description, f.access_level, f.team_id, \
                     t.name AS team_name, f.uploaded_by, u.username AS uploader_username, \
                     u.display_name AS uploader_display_name, f.scan_status, f.exec_content, \
-                    f.created_at, f.deleted_at, f.purged_at, f.folder_id, fo.name AS folder_name \
+                    f.program, f.sensitive_flags, f.created_at, f.deleted_at, f.purged_at, \
+                    f.folder_id, fo.name AS folder_name \
              FROM files f \
              JOIN users u ON u.id = f.uploaded_by \
              LEFT JOIN teams t ON t.id = f.team_id \
@@ -315,7 +551,8 @@ impl Database {
                     f.size_bytes, f.sha256, f.description, f.access_level, f.team_id, \
                     t.name AS team_name, f.uploaded_by, u.username AS uploader_username, \
                     u.display_name AS uploader_display_name, f.scan_status, f.exec_content, \
-                    f.created_at, f.deleted_at, f.purged_at, f.folder_id, fo.name AS folder_name \
+                    f.program, f.sensitive_flags, f.created_at, f.deleted_at, f.purged_at, \
+                    f.folder_id, fo.name AS folder_name \
              FROM files f \
              JOIN users u ON u.id = f.uploaded_by \
              LEFT JOIN teams t ON t.id = f.team_id \
@@ -336,10 +573,12 @@ impl Database {
         access_level: &str,
         team_id: Option<i64>,
         folder_id: Option<i64>,
+        search_tsv: &str,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             "UPDATE files \
-             SET original_name = $2, description = $3, access_level = $4, team_id = $5, folder_id = $6 \
+             SET original_name = $2, description = $3, access_level = $4, team_id = $5, \
+                 folder_id = $6, search_tsv = strip(to_tsvector('simple', $7)) \
              WHERE id = $1 AND deleted_at IS NULL",
         )
         .bind(file_id)
@@ -348,6 +587,7 @@ impl Database {
         .bind(access_level)
         .bind(team_id)
         .bind(folder_id)
+        .bind(search_tsv)
         .execute(&self.pool)
         .await?;
         Ok(())

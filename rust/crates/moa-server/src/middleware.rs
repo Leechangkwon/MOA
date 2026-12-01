@@ -8,7 +8,7 @@ use axum::http::header::{
 use axum::middleware::Next;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
-use moa_core::authz::{can_admin, next_forced_step};
+use moa_core::authz::{can_admin, next_forced_step, ROLE_GUEST};
 use moa_core::security::{constant_time_eq, csrf_token, sha256_hex, LEGACY_COOKIE_NAME, SESSION_COOKIE_NAME};
 use moa_db::audit::AuditInput;
 use moa_db::auth::SessionUser;
@@ -397,7 +397,8 @@ pub fn sidebar_collapsed_from_headers(headers: &HeaderMap) -> bool {
         == Some("collapsed")
 }
 
-/// Enforces `[2] Session -> [3] CSRF -> [3-1] Forced Gate -> [3-c] Consent Gate` for API routes.
+/// Enforces `[2] Session -> [3] CSRF -> [3-1] Forced Gate -> [3-c] Consent Gate` for API routes,
+/// plus `[2-T] / [2-S]` dual `X-API-Token` authentication on the 8 allowed file/folder routes.
 pub async fn require_gated_api_session(
     state: &AppState,
     ctx: &RequestContext,
@@ -405,6 +406,55 @@ pub async fn require_gated_api_session(
     route_pattern: &str,
     check_csrf: bool,
 ) -> Result<SessionUser, Response> {
+    let canonical = route_pattern
+        .replacen(" /tbox/", " /", 1)
+        .replacen(" /tbox", " /", 1);
+    let dual_token_scope = match canonical.as_str() {
+        "GET /api/files" | "GET /api/files/{id}/download" | "GET /api/folders" => Some("read"),
+        "POST /api/folders"
+        | "PATCH /api/folders/{num}"
+        | "PATCH /api/folders/{id}"
+        | "PATCH /api/files/{id}" => Some("upload"),
+        "DELETE /api/files/{id}" | "DELETE /api/folders/{num}" | "DELETE /api/folders/{id}" => {
+            Some("delete")
+        }
+        _ => None,
+    };
+    if let Some(required_scope) = dual_token_scope {
+        if crate::token_handlers::has_api_token_header(headers) {
+            let tok = crate::token_handlers::require_api_token(
+                state,
+                ctx,
+                headers,
+                &canonical,
+                Some(required_scope),
+            )
+            .await?;
+            if required_scope != "read" && tok.user.role == ROLE_GUEST {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(serde_json::json!({ "error": "권한이 없습니다" })),
+                )
+                    .into_response());
+            }
+            let real_role = tok.user.role.clone();
+            let real_team_id = tok.user.team_id;
+            return Ok(SessionUser {
+                user: tok.user,
+                real_role,
+                real_team_id,
+                acting: false,
+                acting_as: None,
+                origin: "api_token".to_string(),
+                token_id: None,
+                session_id: String::new(),
+                session_expires_at: chrono::Utc::now(),
+                session_reauth_at: None,
+                reauth_fresh: true,
+            });
+        }
+    }
+
     let Some(sess) = resolve_session_with_ip(state, headers, ctx.client_ip.as_deref()).await else {
         return Err((
             StatusCode::UNAUTHORIZED,

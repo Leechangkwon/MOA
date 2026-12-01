@@ -17,7 +17,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net
 tokio-util = { version = "0.7", features = ["io"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["trace", "limit", "compression-gzip", "fs"] }
-reqwest = { version = "0.12", default-features = false, features = ["stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["stream", "rustls-tls"] }
 sqlx = { version = "0.8", default-features = false, features = ["derive", "runtime-tokio", "tls-rustls", "postgres", "chrono", "uuid", "json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -37,3 +37,4 @@ thiserror = "2"
 p256 = { version = "0.13", features = ["ecdsa", "ecdh", "pkcs8", "pem"] }
 aes-gcm = "0.10"
 hkdf = "0.12"
+zip = { version = "2", default-features = false, features = ["deflate"] }

@@ -304,6 +304,19 @@ impl Database {
         Ok(())
     }
 
+    pub async fn try_advance_mfa_step(&self, user_id: i64, step: i64) -> Result<bool, sqlx::Error> {
+        let res = sqlx::query(
+            "UPDATE users \
+             SET mfa_last_step = $2, updated_at = now() \
+             WHERE id = $1 AND (mfa_last_step IS NULL OR mfa_last_step < $2)",
+        )
+        .bind(user_id)
+        .bind(step)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
     pub async fn record_failed_login(&self, user_id: i64) -> Result<i32, sqlx::Error> {
         let count: i32 = sqlx::query_scalar(
             "UPDATE users \

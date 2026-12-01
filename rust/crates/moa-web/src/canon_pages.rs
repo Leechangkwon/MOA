@@ -1069,3 +1069,173 @@ pub fn render_session_open_error_page(
 </html>"##
     )
 }
+
+pub fn render_trash_page(
+    assets_dir: &Path,
+    repo_root: &Path,
+    prefs: &DesignPrefs,
+    user: &PageUser,
+    opts: &ShellOptions<'_>,
+    trash_all: bool,
+) -> String {
+    let head = if trash_all {
+        r##"<h1 class="page-head__title">휴지통</h1>
+        <p class="page-head__sub">지운 파일을 되살립니다.</p>"##
+    } else {
+        r##"<h1 class="page-head__title">내 휴지통</h1>
+        <p class="page-head__sub">내가 올리고 내가 지운 파일을 30일 안에 되살립니다.</p>"##
+    };
+    let note = if trash_all {
+        r##"<p class="help">보존 기간이 지난 파일은 목록에 나오지 않고 되살릴 수 없습니다.</p>"##
+    } else {
+        r##"<p class="help">다른 사람이 지운 내 파일은 여기 나오지 않습니다 — 관리자에게 되살려 달라고 요청하세요. 보존 기간(30일)이 지난 파일은 되살릴 수 없습니다.</p>"##
+    };
+    let extra_cols = if trash_all {
+        r##"<th scope="col">올린 사람</th><th scope="col">지운 사람</th>"##
+    } else {
+        ""
+    };
+    let tbody_attr = if trash_all { "" } else { " data-trash-own" };
+
+    let body = format!(
+        r##"<header class="page-head">
+  <div class="page-head__text">
+    {head}
+  </div>
+  <div class="page-head__actions">
+    <button type="button" class="btn btn--quiet" data-help-open>
+      <span class="icon" data-icon="help"></span><span>사용 방법</span>
+    </button>
+  </div>
+</header>
+{note}
+<div id="trash-ok" class="ok-note" role="status" aria-live="polite" hidden></div>
+<section class="card card--flush">
+  <div class="table-wrap">
+    <table class="files">
+      <thead>
+        <tr>
+          <th scope="col">이름</th>
+          <th scope="col">크기</th>
+          <th scope="col">등급</th>
+          {extra_cols}
+          <th scope="col">지운 시각</th>
+          <th scope="col">작업</th>
+        </tr>
+      </thead>
+      <tbody id="trash-body"{tbody_attr}></tbody>
+    </table>
+  </div>
+  <p id="trash-empty" class="muted" hidden>휴지통이 비어 있습니다.</p>
+</section>"##
+    );
+    render_canonical_shell(assets_dir, repo_root, prefs, user, opts, &body)
+}
+
+pub fn render_admin_fetch_hosts_page(
+    assets_dir: &Path,
+    repo_root: &Path,
+    prefs: &DesignPrefs,
+    user: &PageUser,
+    opts: &ShellOptions<'_>,
+) -> String {
+    let body = r##"<header class="page-head">
+  <div class="page-head__text">
+    <h1 class="page-head__title">URL 가져오기 허용 사이트</h1>
+    <p class="page-head__sub">「URL 로 가져오기」가 접속할 수 있는 사이트를 정합니다. <a href="/tbox/admin">관리자 페이지로 돌아가기</a></p>
+  </div>
+  <div class="page-head__actions">
+    <button type="button" class="btn btn--quiet" data-help-open>
+      <span class="icon" data-icon="help"></span><span>사용 방법</span>
+    </button>
+    <button id="fetch-hosts-add-open" class="btn" type="button" aria-haspopup="dialog" aria-controls="fetch-hosts-add-dialog">
+      <span class="icon" data-icon="plus"></span>사이트 추가
+    </button>
+  </div>
+</header>
+<p class="warn">여기에 넣은 사이트로는 서버가 직접 접속합니다. 꼭 필요한 곳만, 정확한 이름으로 넣으세요. 저장에는 사유와 인증 앱 코드가 필요합니다.</p>
+<section class="card card--pad perm-edit">
+  <div class="table-wrap">
+    <table class="files perm-table">
+      <thead>
+        <tr>
+          <th scope="col">호스트</th>
+          <th scope="col">메모</th>
+          <th scope="col">허용</th>
+          <th scope="col">넣은 사람</th>
+          <th scope="col">마지막 변경</th>
+        </tr>
+      </thead>
+      <tbody id="fetch-hosts-table"></tbody>
+    </table>
+  </div>
+  <p id="fetch-hosts-empty" class="muted" hidden>등록된 사이트가 없습니다. 오른쪽 위 「사이트 추가」 로 넣으세요. 목록이 비어 있으면 「URL 로 가져오기」 단추 자체가 보이지 않습니다.</p>
+  <div class="perm-preview">
+    <p class="field__label">변경 미리보기</p>
+    <ul id="fetch-hosts-preview" class="list list--scroll"></ul>
+    <p id="fetch-hosts-preview-empty" class="muted">바꾼 것이 없습니다. 「허용」을 켜고 끄거나 사이트를 추가하면 여기에 나옵니다.</p>
+  </div>
+  <div class="perm-form__actions">
+    <button id="fetch-hosts-save" class="btn" type="button">저장</button>
+    <button id="fetch-hosts-reset" class="btn btn--quiet" type="button">되돌리기</button>
+  </div>
+  <p id="fetch-hosts-msg" class="msg" role="alert" aria-live="polite"></p>
+</section>
+<dialog id="fetch-hosts-add-dialog" class="modal modal--form" aria-labelledby="fetch-hosts-add-title">
+  <div class="modal__head">
+    <span class="preview__mark"><span class="icon" data-icon="plus"></span></span>
+    <div class="preview__headtext">
+      <h2 class="modal__title" id="fetch-hosts-add-title">사이트 추가</h2>
+      <div class="modal__meta"><span>정확한 호스트 이름만, https 로만 나갑니다</span></div>
+    </div>
+    <button id="fetch-hosts-add-dialog-x" class="btn btn--icon" type="button" aria-label="닫기"><span class="icon" data-icon="x"></span></button>
+  </div>
+  <div class="modal__body">
+    <form id="fetch-hosts-add" class="form form--grid" autocomplete="off">
+      <label class="field">
+        <span class="field__label">호스트 (예: <code>drive.google.com</code>)</span>
+        <input id="fetch-hosts-new" type="text" maxlength="253" placeholder="example.com">
+      </label>
+      <label class="field">
+        <span class="field__label">메모 (선택, 200자 이내)</span>
+        <input id="fetch-hosts-new-note" type="text" maxlength="200">
+      </label>
+    </form>
+    <ul id="fetch-hosts-rules" class="notice__list muted"></ul>
+  </div>
+  <div class="modal__foot">
+    <p id="fetch-hosts-add-msg" class="msg" role="alert" aria-live="polite"></p>
+    <button id="fetch-hosts-add-dialog-close" class="btn btn--quiet" type="button">닫기</button>
+    <button id="fetch-hosts-add-btn" class="btn" type="submit" form="fetch-hosts-add">목록에 추가</button>
+  </div>
+</dialog>
+<dialog id="fetch-hosts-dialog" class="modal modal--form" aria-labelledby="fetch-hosts-dialog-title">
+  <div class="modal__head">
+    <span class="preview__mark"><span class="icon" data-icon="lock"></span></span>
+    <div class="preview__headtext">
+      <h2 class="modal__title" id="fetch-hosts-dialog-title">허용 사이트 변경 확인</h2>
+      <div class="modal__meta"><span id="fetch-hosts-dialog-count"></span></div>
+    </div>
+    <button id="fetch-hosts-dialog-x" class="btn btn--icon" type="button" aria-label="닫기"><span class="icon" data-icon="x"></span></button>
+  </div>
+  <div class="modal__body">
+    <ul id="fetch-hosts-dialog-list" class="list list--scroll"></ul>
+    <form id="fetch-hosts-form" class="form form--grid" autocomplete="off">
+      <label class="field field--full">
+        <span class="field__label">사유 (필수 · 500자)</span>
+        <input id="fetch-hosts-reason" type="text" maxlength="500" required>
+      </label>
+      <label class="field">
+        <span class="field__label">인증 앱의 6자리 코드</span>
+        <input id="fetch-hosts-otp" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>
+      </label>
+      <button id="fetch-hosts-submit" class="btn" type="submit">적용</button>
+    </form>
+  </div>
+  <div class="modal__foot">
+    <p id="fetch-hosts-dialog-msg" class="msg" role="alert" aria-live="polite"></p>
+    <button id="fetch-hosts-dialog-close" class="btn btn--quiet" type="button">닫기</button>
+  </div>
+</dialog>"##;
+    render_canonical_shell(assets_dir, repo_root, prefs, user, opts, body)
+}

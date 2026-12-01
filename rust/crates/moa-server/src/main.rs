@@ -1,6 +1,8 @@
+mod access_handlers;
 mod admin_handlers;
 mod auth_handlers;
 mod consent_handlers;
+mod files_extra_handlers;
 mod files_handlers;
 mod legal_handlers;
 mod middleware;

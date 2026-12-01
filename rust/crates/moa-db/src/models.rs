@@ -140,6 +140,8 @@ pub struct FileListItem {
     pub uploader_display_name: Option<String>,
     pub scan_status: String,
     pub exec_content: bool,
+    pub program: bool,
+    pub sensitive_flags: Vec<String>,
     pub created_at: DateTime<Utc>,
     pub deleted_at: Option<DateTime<Utc>>,
     pub purged_at: Option<DateTime<Utc>>,

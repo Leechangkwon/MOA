@@ -1,11 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use axum::body::Body;
 use axum::extract::{Extension, Multipart, Path as AxumPath, Query, State};
 use axum::http::header::{
     CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_SECURITY_POLICY, CONTENT_TYPE,
-    X_FRAME_OPTIONS,
+    RETRY_AFTER, X_FRAME_OPTIONS,
 };
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
@@ -13,17 +13,21 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use moa_core::authz::{
     can_admin, can_edit_or_delete_item, can_read_item, can_upload_level, folder_fits_under,
-    is_valid_access_level, PermissionSpec, LEVEL_PRIVATE, LEVEL_TEAM,
+    is_valid_access_level, PermissionSpec, LEVEL_PRIVATE, LEVEL_TEAM, ROLE_GUEST,
+};
+use moa_core::search_text::{
+    has_word_char, index_text_file, long_enough, SEARCH_BUSY_MSG, SEARCH_TIMEOUT_MSG,
 };
 use moa_core::security::{constant_time_eq, sha256_hex};
+use moa_core::sensitive::scan_file_sensitive;
 use moa_core::storage::{new_stored_name, storage_path_for, tmp_dir_for};
 use moa_core::upload::{
-    preview_kind_for_ext, sanitize_original_name, verify_magic_and_mime, MAX_DAILY_QUOTA_BYTES,
-    MAX_UPLOAD_BYTES, SAMPLE_WINDOW_BYTES,
+    preview_kind_for_ext, sanitize_original_name, verify_magic_and_mime, BLOCKED_EXT,
+    MAX_DAILY_QUOTA_BYTES, MAX_UPLOAD_BYTES, SAMPLE_WINDOW_BYTES,
 };
 use moa_db::audit::AuditInput;
-use moa_db::files::{InsertFileInput, ShareConsumeOutcome};
-use moa_db::models::{FileListItem, FolderRow};
+use moa_db::files::{InsertFileInput, SearchFilesOutcome, ShareConsumeOutcome};
+use moa_db::models::{FileListItem, FolderRow, UserRow};
 use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -97,7 +101,10 @@ fn json_err(status: StatusCode, msg: &'static str) -> Response {
     (status, Json(ErrorBody { error: msg })).into_response()
 }
 
-async fn load_user_perms(state: &AppState, role: &str) -> Result<Vec<PermissionSpec>, ()> {
+pub(crate) async fn load_user_perms(
+    state: &AppState,
+    role: &str,
+) -> Result<Vec<PermissionSpec>, ()> {
     let rows = state.db.list_permissions(role).await.map_err(|_| ())?;
     Ok(rows
         .into_iter()
@@ -109,24 +116,111 @@ async fn load_user_perms(state: &AppState, role: &str) -> Result<Vec<PermissionS
         .collect())
 }
 
-fn can_read_file_row(
-    sess_user: &moa_db::models::UserRow,
+pub(crate) async fn can_read_file_effective(
+    state: &AppState,
+    user: &UserRow,
     perms: &[PermissionSpec],
     f: &FileListItem,
-) -> bool {
-    can_read_item(
-        &sess_user.role,
-        sess_user.id,
-        sess_user.team_id,
+) -> (bool, &'static str) {
+    if f.access_level == LEVEL_PRIVATE {
+        match state.db.private_reach(user.id, "file", f.id).await.ok().flatten().as_deref() {
+            Some("owner") => (true, "owner"),
+            Some("write" | "view") => (true, "grant"),
+            _ if can_admin(&user.role) => (true, "admin_override"),
+            _ => (false, "role_not_permitted"),
+        }
+    } else if can_read_item(
+        &user.role,
+        user.id,
+        user.team_id,
         perms,
         &f.access_level,
         f.team_id,
         f.uploaded_by,
-    )
+    ) {
+        (true, "role")
+    } else {
+        (false, "role_not_permitted")
+    }
+}
+
+pub(crate) async fn can_read_folder_effective(
+    state: &AppState,
+    user: &UserRow,
+    perms: &[PermissionSpec],
+    fo: &FolderRow,
+) -> bool {
+    state
+        .db
+        .can_read_folder_effective(user.id, &user.role, user.team_id, perms, fo)
+        .await
+}
+
+pub(crate) async fn can_folder_put_effective(
+    state: &AppState,
+    user: &UserRow,
+    perms: &[PermissionSpec],
+    fo: &FolderRow,
+) -> bool {
+    if fo.access_level == LEVEL_PRIVATE {
+        matches!(
+            state.db.private_reach(user.id, "folder", fo.id).await.ok().flatten().as_deref(),
+            Some("owner" | "write")
+        )
+    } else {
+        can_read_folder_effective(state, user, perms, fo).await
+    }
+}
+
+pub(crate) async fn can_edit_file_effective(
+    state: &AppState,
+    user: &UserRow,
+    f: &FileListItem,
+) -> bool {
+    if f.access_level == LEVEL_PRIVATE {
+        matches!(
+            state.db.private_reach(user.id, "file", f.id).await.ok().flatten().as_deref(),
+            Some("owner" | "write")
+        )
+    } else {
+        can_edit_or_delete_item(
+            &user.role,
+            user.id,
+            user.team_id,
+            &f.access_level,
+            f.team_id,
+            f.uploaded_by,
+        )
+    }
+}
+
+pub(crate) fn is_zip_exec_archive(path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(mut zip) = zip::ZipArchive::new(file) else {
+        return false;
+    };
+    for idx in 0..zip.len().min(2000) {
+        let Ok(entry) = zip.by_index(idx) else {
+            continue;
+        };
+        if entry.is_dir() {
+            continue;
+        }
+        let name = entry.name();
+        if let Some(ext) = name.rsplit(['/', '\\']).next().and_then(|base| base.rsplit('.').next()) {
+            let low = ext.to_ascii_lowercase();
+            if BLOCKED_EXT.contains(&low.as_str()) || low == "jar" || low == "zip" {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn can_read_folder_row(
-    sess_user: &moa_db::models::UserRow,
+    sess_user: &UserRow,
     perms: &[PermissionSpec],
     fo: &FolderRow,
 ) -> bool {
@@ -191,9 +285,9 @@ async fn validate_level_and_team(
     Ok(normalized_team)
 }
 
-fn serialize_file_item(
+pub(crate) fn serialize_file_item(
     f: &FileListItem,
-    user: &moa_db::models::UserRow,
+    user: &UserRow,
 ) -> serde_json::Value {
     let can_edit = can_edit_or_delete_item(
         &user.role,
@@ -221,9 +315,11 @@ fn serialize_file_item(
         "team_name": f.team_name,
         "folder_id": f.folder_id,
         "folder_name": f.folder_name,
+        "uploaded_by": f.uploader_username,
         "uploader_name": uploader_label,
         "created_at": f.created_at,
         "deleted_at": f.deleted_at,
+        "sensitive": !f.sensitive_flags.is_empty(),
         "scan_status": f.scan_status,
         "exec_content": f.exec_content,
         "preview_kind": if f.exec_content || f.scan_status != "clean" {
@@ -237,7 +333,7 @@ fn serialize_file_item(
     })
 }
 
-async fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<bool, ()> {
+pub(crate) async fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<bool, ()> {
     let mut file = tokio::fs::File::open(path).await.map_err(|_| ())?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 65_536];
@@ -264,7 +360,7 @@ fn percent_encode_utf8(input: &str) -> String {
     out
 }
 
-fn build_content_disposition_attachment(original_name: &str) -> String {
+pub(crate) fn build_content_disposition_attachment(original_name: &str) -> String {
     let ascii_fallback: String = original_name
         .chars()
         .map(|c| {
@@ -284,7 +380,7 @@ fn build_content_disposition_attachment(original_name: &str) -> String {
     )
 }
 
-async fn stream_stored_file_response(
+pub(crate) async fn stream_stored_file_response(
     path: &Path,
     mime: &str,
     size_bytes: i64,
@@ -358,10 +454,23 @@ pub async fn get_folders(
     let Ok(all) = state.db.list_folders().await else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
     };
+    let priv_ids: HashSet<i64> = state
+        .db
+        .visible_private_folder_ids(sess.user.id)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
 
     let visible: Vec<serde_json::Value> = all
         .into_iter()
-        .filter(|fo| can_read_folder_row(&sess.user, &perms, fo))
+        .filter(|fo| {
+            if fo.access_level == LEVEL_PRIVATE {
+                priv_ids.contains(&fo.id)
+            } else {
+                can_read_folder_row(&sess.user, &perms, fo)
+            }
+        })
         .map(|fo| {
             let can_edit = can_edit_or_delete_item(
                 &sess.user.role,
@@ -425,15 +534,15 @@ pub async fn post_folder(
         let Ok(Some(parent)) = state.db.find_folder(pid).await else {
             return json_err(StatusCode::NOT_FOUND, "상위 폴더를 찾을 수 없습니다");
         };
-        if !can_read_folder_row(&sess.user, &perms, &parent)
-            || !can_edit_or_delete_item(
+        if !can_folder_put_effective(&state, &sess.user, &perms, &parent).await
+            || (!can_edit_or_delete_item(
                 &sess.user.role,
                 sess.user.id,
                 sess.user.team_id,
                 &parent.access_level,
                 parent.team_id,
                 parent.created_by,
-            )
+            ) && parent.access_level != LEVEL_PRIVATE)
         {
             return json_err(StatusCode::FORBIDDEN, "상위 폴더에 하위 폴더를 만들 권한이 없습니다");
         }
@@ -517,16 +626,28 @@ pub async fn patch_folder(
     let Ok(Some(folder)) = state.db.find_folder(folder_id).await else {
         return json_err(StatusCode::NOT_FOUND, "찾을 수 없습니다");
     };
-    if !can_read_folder_row(&sess.user, &perms, &folder)
-        || !can_edit_or_delete_item(
-            &sess.user.role,
-            sess.user.id,
-            sess.user.team_id,
-            &folder.access_level,
-            folder.team_id,
-            folder.created_by,
-        )
-    {
+    let can_edit_folder = if folder.access_level == LEVEL_PRIVATE {
+        can_folder_put_effective(&state, &sess.user, &perms, &folder).await
+            || can_edit_or_delete_item(
+                &sess.user.role,
+                sess.user.id,
+                sess.user.team_id,
+                &folder.access_level,
+                folder.team_id,
+                folder.created_by,
+            )
+    } else {
+        can_read_folder_row(&sess.user, &perms, &folder)
+            && can_edit_or_delete_item(
+                &sess.user.role,
+                sess.user.id,
+                sess.user.team_id,
+                &folder.access_level,
+                folder.team_id,
+                folder.created_by,
+            )
+    };
+    if !can_edit_folder {
         return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
     }
     if moa_core::authz::requires_reauth("file.delete", "DELETE /api/folders/{num}", &sess.origin)
@@ -637,16 +758,28 @@ pub async fn delete_folder(
     let Ok(Some(folder)) = state.db.find_folder(folder_id).await else {
         return json_err(StatusCode::NOT_FOUND, "찾을 수 없습니다");
     };
-    if !can_read_folder_row(&sess.user, &perms, &folder)
-        || !can_edit_or_delete_item(
-            &sess.user.role,
-            sess.user.id,
-            sess.user.team_id,
-            &folder.access_level,
-            folder.team_id,
-            folder.created_by,
-        )
-    {
+    let can_edit_folder = if folder.access_level == LEVEL_PRIVATE {
+        can_folder_put_effective(&state, &sess.user, &perms, &folder).await
+            || can_edit_or_delete_item(
+                &sess.user.role,
+                sess.user.id,
+                sess.user.team_id,
+                &folder.access_level,
+                folder.team_id,
+                folder.created_by,
+            )
+    } else {
+        can_read_folder_row(&sess.user, &perms, &folder)
+            && can_edit_or_delete_item(
+                &sess.user.role,
+                sess.user.id,
+                sess.user.team_id,
+                &folder.access_level,
+                folder.team_id,
+                folder.created_by,
+            )
+    };
+    if !can_edit_folder {
         return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
     }
     if moa_core::authz::requires_reauth("file.delete", "DELETE /api/folders/{num}", &sess.origin)
@@ -745,7 +878,7 @@ pub async fn get_files(
                 Some(None)
             } else {
                 match state.db.find_folder(fid).await {
-                    Ok(Some(fo)) if can_read_folder_row(&user, &perms, &fo) => Some(Some(fid)),
+                    Ok(Some(fo)) if can_read_folder_effective(&state, &user, &perms, &fo).await => Some(Some(fid)),
                     Ok(Some(_)) => return json_err(StatusCode::FORBIDDEN, "폴더를 볼 권한이 없습니다"),
                     Ok(None) => return json_err(StatusCode::NOT_FOUND, "폴더를 찾을 수 없습니다"),
                     Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
@@ -777,46 +910,141 @@ pub async fn get_files(
         .unwrap_or(50)
         .clamp(1, 100);
 
-    if global_search && search_q_trimmed.is_some_and(|s| s.chars().count() < 2) {
-        if via_token {
-            let mut res = (StatusCode::OK, Json(json!([]))).into_response();
+    if let Some(sq) = search_q_trimmed {
+        if global_search && !long_enough(sq) {
+            if via_token {
+                let mut res = (StatusCode::OK, Json(json!([]))).into_response();
+                res.headers_mut().insert(
+                    HeaderName::from_static("x-search-status"),
+                    HeaderValue::from_static("short"),
+                );
+                return res;
+            }
+            let mut res = (
+                StatusCode::OK,
+                Json(json!({
+                    "items": [],
+                    "files": [],
+                    "total": 0,
+                    "total_capped": false,
+                    "page": page,
+                    "per_page": per_page,
+                    "scope": "all",
+                })),
+            )
+                .into_response();
             res.headers_mut().insert(
                 HeaderName::from_static("x-search-status"),
                 HeaderValue::from_static("short"),
             );
             return res;
         }
-        let mut res = (
-            StatusCode::OK,
-            Json(json!({
-                "items": [],
-                "files": [],
-                "total": 0,
-                "total_capped": false,
-                "page": page,
-                "per_page": per_page,
-                "scope": "all",
-            })),
-        )
-            .into_response();
-        res.headers_mut().insert(
-            HeaderName::from_static("x-search-status"),
-            HeaderValue::from_static("short"),
-        );
-        return res;
+        if !has_word_char(sq) {
+            if via_token {
+                return (StatusCode::OK, Json(json!([]))).into_response();
+            }
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "items": [],
+                    "files": [],
+                    "total": 0,
+                    "total_capped": false,
+                    "page": page,
+                    "per_page": per_page,
+                    "scope": if global_search { "all" } else { "folder" },
+                })),
+            )
+                .into_response();
+        }
     }
 
-    let Ok(rows) = state
-        .db
-        .list_active_files(folder_filter, search_q_trimmed, sort_by, sort_dir)
-        .await
-    else {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
+    let rows = if let Some(sq) = search_q_trimmed {
+        match state
+            .db
+            .search_active_files_guarded(user.id, sq, folder_filter, sort_by, sort_dir)
+            .await
+        {
+            Ok(SearchFilesOutcome::Rows(r)) => r,
+            Ok(SearchFilesOutcome::Busy) => {
+                let mut res = (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(json!({
+                        "error": SEARCH_BUSY_MSG,
+                        "search_status": "busy",
+                        "notice": SEARCH_BUSY_MSG,
+                        "items": [],
+                        "files": [],
+                        "total": 0,
+                    })),
+                )
+                    .into_response();
+                res.headers_mut().insert(RETRY_AFTER, HeaderValue::from_static("1"));
+                return res;
+            }
+            Ok(SearchFilesOutcome::Timeout) => {
+                if via_token {
+                    let mut res = (StatusCode::OK, Json(json!([]))).into_response();
+                    res.headers_mut().insert(
+                        HeaderName::from_static("x-search-status"),
+                        HeaderValue::from_static("timeout"),
+                    );
+                    return res;
+                }
+                return (
+                    StatusCode::OK,
+                    Json(json!({
+                        "items": [],
+                        "files": [],
+                        "total": 0,
+                        "total_capped": false,
+                        "page": page,
+                        "per_page": per_page,
+                        "scope": if global_search { "all" } else { "folder" },
+                        "search_status": "timeout",
+                        "notice": SEARCH_TIMEOUT_MSG,
+                    })),
+                )
+                    .into_response();
+            }
+            Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
+        }
+    } else {
+        match state
+            .db
+            .list_active_files(folder_filter, None, sort_by, sort_dir)
+            .await
+        {
+            Ok(r) => r,
+            Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
+        }
     };
+
+    let priv_file_ids: HashSet<i64> = state
+        .db
+        .visible_private_file_ids(user.id)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
 
     let visible: Vec<FileListItem> = rows
         .into_iter()
-        .filter(|f| can_read_file_row(&user, &perms, f))
+        .filter(|f| {
+            if f.access_level == LEVEL_PRIVATE {
+                priv_file_ids.contains(&f.id)
+            } else {
+                can_read_item(
+                    &user.role,
+                    user.id,
+                    user.team_id,
+                    &perms,
+                    &f.access_level,
+                    f.team_id,
+                    f.uploaded_by,
+                )
+            }
+        })
         .collect();
     let total = visible.len();
     let start = (page - 1).saturating_mul(per_page).min(total);
@@ -863,14 +1091,61 @@ pub async fn post_upload_file(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
     headers: HeaderMap,
-    mut multipart: Multipart,
+    multipart: Multipart,
 ) -> Response {
     let sess =
         match require_gated_api_session(&state, &ctx, &headers, "POST /api/files", true).await {
             Ok(s) => s,
             Err(res) => return res,
         };
-    let Ok(perms) = load_user_perms(&state, &sess.user.role).await else {
+    run_upload_core(
+        state,
+        ctx,
+        sess.user,
+        sess.acting,
+        multipart,
+        "access_level",
+        "internal",
+        false,
+    )
+    .await
+}
+
+pub async fn post_api_upload(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    multipart: Multipart,
+) -> Response {
+    let tok = match crate::token_handlers::require_api_token(
+        &state,
+        &ctx,
+        &headers,
+        "POST /api/upload",
+        Some("upload"),
+    )
+    .await
+    {
+        Ok(t) => t,
+        Err(res) => return res,
+    };
+    if tok.user.role == ROLE_GUEST {
+        return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
+    }
+    run_upload_core(state, ctx, tok.user, false, multipart, "level", "public", true).await
+}
+
+async fn run_upload_core(
+    state: AppState,
+    ctx: RequestContext,
+    user: UserRow,
+    acting: bool,
+    mut multipart: Multipart,
+    level_field: &str,
+    default_level: &str,
+    api_token_mode: bool,
+) -> Response {
+    let Ok(perms) = load_user_perms(&state, &user.role).await else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
     };
 
@@ -880,7 +1155,7 @@ pub async fn post_upload_file(
     }
 
     let mut raw_name: Option<String> = None;
-    let mut access_level = String::from("internal");
+    let mut access_level = default_level.to_string();
     let mut team_id_raw: Option<i64> = None;
     let mut folder_id: Option<i64> = None;
     let mut description = String::new();
@@ -949,22 +1224,30 @@ pub async fn post_upload_file(
             }
             sha256_hex_str = Some(hex::encode(hasher.finalize()));
         } else if let Ok(val) = field.text().await {
-            match field_name.as_str() {
-                "access_level" => access_level = val.trim().to_string(),
-                "team_id" => {
-                    let t = val.trim();
-                    if !t.is_empty() {
-                        team_id_raw = t.parse::<i64>().ok();
+            if field_name == level_field {
+                let trimmed = val.trim();
+                access_level = if trimmed.is_empty() {
+                    default_level.to_string()
+                } else {
+                    trimmed.to_string()
+                };
+            } else {
+                match field_name.as_str() {
+                    "team_id" => {
+                        let t = val.trim();
+                        if !t.is_empty() {
+                            team_id_raw = t.parse::<i64>().ok();
+                        }
                     }
-                }
-                "folder_id" => {
-                    let f = val.trim();
-                    if !f.is_empty() {
-                        folder_id = f.parse::<i64>().ok();
+                    "folder_id" => {
+                        let f = val.trim();
+                        if !f.is_empty() {
+                            folder_id = f.parse::<i64>().ok();
+                        }
                     }
+                    "description" => description = val.trim().to_string(),
+                    _ => {}
                 }
-                "description" => description = val.trim().to_string(),
-                _ => {}
             }
         }
     }
@@ -980,25 +1263,34 @@ pub async fn post_upload_file(
     }
 
     let team_id =
-        match validate_level_and_team(&state, &sess.user, &perms, &access_level, team_id_raw).await
+        match validate_level_and_team(&state, &user, &perms, &access_level, team_id_raw).await
         {
             Ok(tid) => tid,
-            Err((st, msg)) => return json_err(st, msg),
+            Err((st, msg)) => {
+                if api_token_mode && st == StatusCode::FORBIDDEN {
+                    return json_err(
+                        StatusCode::FORBIDDEN,
+                        "이 계정은 그 등급(팀)으로 올릴 권한이 없습니다",
+                    );
+                }
+                return json_err(st, msg);
+            }
         };
 
     if let Some(fid) = folder_id {
         let Ok(Some(folder)) = state.db.find_folder(fid).await else {
             return json_err(StatusCode::NOT_FOUND, "대상 폴더를 찾을 수 없습니다");
         };
-        if !can_read_folder_row(&sess.user, &perms, &folder)
-            || !can_edit_or_delete_item(
-                &sess.user.role,
-                sess.user.id,
-                sess.user.team_id,
-                &folder.access_level,
-                folder.team_id,
-                folder.created_by,
-            )
+        if !can_folder_put_effective(&state, &user, &perms, &folder).await
+            || (folder.access_level != LEVEL_PRIVATE
+                && !can_edit_or_delete_item(
+                    &user.role,
+                    user.id,
+                    user.team_id,
+                    &folder.access_level,
+                    folder.team_id,
+                    folder.created_by,
+                ))
         {
             return json_err(StatusCode::FORBIDDEN, "이 폴더에 업로드할 권한이 없습니다");
         }
@@ -1012,12 +1304,16 @@ pub async fn post_upload_file(
 
     let daily_used = state
         .db
-        .user_daily_upload_bytes(sess.user.id)
+        .user_daily_upload_bytes(user.id)
         .await
         .unwrap_or(0);
     if daily_used.saturating_add(total_bytes as i64) > MAX_DAILY_QUOTA_BYTES {
         return json_err(
-            StatusCode::BAD_REQUEST,
+            if api_token_mode {
+                StatusCode::PAYLOAD_TOO_LARGE
+            } else {
+                StatusCode::BAD_REQUEST
+            },
             "오늘 업로드 가능한 2GB 한도를 초과했습니다",
         );
     }
@@ -1030,9 +1326,9 @@ pub async fn post_upload_file(
                 .insert_audit_log(
                     &AuditInput {
                         request_id: ctx.request_id,
-                        actor_id: Some(sess.user.id),
-                        actor_name: Some(&sess.user.username),
-                        actor_role: Some(&sess.user.role),
+                        actor_id: Some(user.id),
+                        actor_name: Some(&user.username),
+                        actor_role: Some(&user.role),
                         action: "file.upload",
                         target_type: Some("file"),
                         target_id: None,
@@ -1060,9 +1356,9 @@ pub async fn post_upload_file(
                 .insert_audit_log(
                     &AuditInput {
                         request_id: ctx.request_id,
-                        actor_id: Some(sess.user.id),
-                        actor_name: Some(&sess.user.username),
-                        actor_role: Some(&sess.user.role),
+                        actor_id: Some(user.id),
+                        actor_name: Some(&user.username),
+                        actor_role: Some(&user.role),
                         action: "file.upload",
                         target_type: Some("file"),
                         target_id: None,
@@ -1107,6 +1403,47 @@ pub async fn post_upload_file(
     }
 
     let tmp_path = guard.disarm();
+    let sensitive_map = scan_file_sensitive(&tmp_path, &ext);
+    let sensitive_flags: Vec<String> = sensitive_map.keys().map(|s| (*s).to_string()).collect();
+    if !sensitive_flags.is_empty() && matches!(access_level.as_str(), "public" | "internal") {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        let _ = state
+            .db
+            .insert_audit_log(
+                &AuditInput {
+                    request_id: ctx.request_id,
+                    actor_id: Some(user.id),
+                    actor_name: Some(&user.username),
+                    actor_role: Some(&user.role),
+                    action: "file.upload",
+                    target_type: Some("file"),
+                    target_id: None,
+                    target_name: Some(&clean_name),
+                    access_level: Some(&access_level),
+                    result: "deny",
+                    reason: Some("sensitive_level_required"),
+                    ip: ctx.client_ip.as_deref(),
+                    user_agent: ctx.user_agent.as_deref(),
+                    detail: Some(&json!({ "sensitive": sensitive_map })),
+                    summary: "민감정보 포함 파일 등급 상향 필요 거부",
+                },
+                &state.config.audit_log_file,
+            )
+            .await;
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "주민등록번호·카드번호·민감 키워드가 검출되었습니다. 「팀」 이상 등급으로 올려 주세요.",
+        );
+    }
+    let exec_content = ext == "zip" && is_zip_exec_archive(&tmp_path);
+    if exec_content && (acting || !can_admin(&user.role) || access_level != "admin-only") {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "실행 파일이 포함된 압축본은 관리자 전용 등급에서만 올릴 수 있습니다",
+        );
+    }
+
     if tokio::fs::rename(&tmp_path, &dest_path).await.is_err() {
         let copied = tokio::fs::copy(&tmp_path, &dest_path).await.is_ok();
         let _ = tokio::fs::remove_file(&tmp_path).await;
@@ -1122,6 +1459,7 @@ pub async fn post_upload_file(
 
     let public_id = Uuid::new_v4();
     let sha256 = sha256_hex_str.unwrap_or_default();
+    let (search_tsv, _) = index_text_file(&[&clean_name, &description]);
     let inserted_id = match state
         .db
         .insert_file(&InsertFileInput {
@@ -1135,8 +1473,11 @@ pub async fn post_upload_file(
             description: &description,
             access_level: &access_level,
             team_id,
-            uploaded_by: sess.user.id,
+            uploaded_by: user.id,
             folder_id,
+            sensitive_flags: &sensitive_flags,
+            exec_content,
+            search_tsv: &search_tsv,
         })
         .await
     {
@@ -1152,9 +1493,9 @@ pub async fn post_upload_file(
         .insert_audit_log(
             &AuditInput {
                 request_id: ctx.request_id,
-                actor_id: Some(sess.user.id),
-                actor_name: Some(&sess.user.username),
-                actor_role: Some(&sess.user.role),
+                actor_id: Some(user.id),
+                actor_name: Some(&user.username),
+                actor_role: Some(&user.role),
                 action: "file.upload",
                 target_type: Some("file"),
                 target_id: Some(inserted_id),
@@ -1227,7 +1568,7 @@ pub async fn get_file_download(
     let Ok(Some(file)) = state.db.find_file_by_public_id(public_id, false).await else {
         return json_err(StatusCode::NOT_FOUND, "찾을 수 없습니다");
     };
-    if !can_read_file_row(&user, &perms, &file) {
+    if !can_read_file_effective(&state, &user, &perms, &file).await.0 {
         return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
     }
     if file.exec_content || file.scan_status != "clean" {
@@ -1305,7 +1646,7 @@ pub async fn get_file_preview(
     let Ok(Some(file)) = state.db.find_file_by_public_id(public_id, false).await else {
         return json_err(StatusCode::NOT_FOUND, "찾을 수 없습니다");
     };
-    if !can_read_file_row(&sess.user, &perms, &file) {
+    if !can_read_file_effective(&state, &sess.user, &perms, &file).await.0 {
         return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
     }
     if file.exec_content || file.scan_status != "clean" {
@@ -1435,7 +1776,7 @@ pub async fn get_file_preview_raw(
     let Ok(Some(file)) = state.db.find_file_by_public_id(public_id, false).await else {
         return json_err(StatusCode::NOT_FOUND, "찾을 수 없습니다");
     };
-    if !can_read_file_row(&sess.user, &perms, &file) {
+    if !can_read_file_effective(&state, &sess.user, &perms, &file).await.0 {
         return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
     }
     if file.exec_content || file.scan_status != "clean" {
@@ -1493,16 +1834,7 @@ pub async fn patch_file(
     let Ok(Some(file)) = state.db.find_file_by_public_id(public_id, false).await else {
         return json_err(StatusCode::NOT_FOUND, "찾을 수 없습니다");
     };
-    if !can_read_file_row(&sess.user, &perms, &file)
-        || !can_edit_or_delete_item(
-            &sess.user.role,
-            sess.user.id,
-            sess.user.team_id,
-            &file.access_level,
-            file.team_id,
-            file.uploaded_by,
-        )
-    {
+    if !can_edit_file_effective(&state, &sess.user, &file).await {
         return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
     }
     if moa_core::authz::requires_reauth("file.delete", "DELETE /api/files/{id}", &sess.origin)
@@ -1582,15 +1914,16 @@ pub async fn patch_file(
         let Ok(Some(folder)) = state.db.find_folder(fid).await else {
             return json_err(StatusCode::NOT_FOUND, "대상 폴더를 찾을 수 없습니다");
         };
-        if !can_read_folder_row(&sess.user, &perms, &folder)
-            || !can_edit_or_delete_item(
-                &sess.user.role,
-                sess.user.id,
-                sess.user.team_id,
-                &folder.access_level,
-                folder.team_id,
-                folder.created_by,
-            )
+        if !can_folder_put_effective(&state, &sess.user, &perms, &folder).await
+            || (folder.access_level != LEVEL_PRIVATE
+                && !can_edit_or_delete_item(
+                    &sess.user.role,
+                    sess.user.id,
+                    sess.user.team_id,
+                    &folder.access_level,
+                    folder.team_id,
+                    folder.created_by,
+                ))
         {
             return json_err(StatusCode::FORBIDDEN, "대상 폴더 권한이 없습니다");
         }
@@ -1602,6 +1935,7 @@ pub async fn patch_file(
         }
     }
 
+    let (next_tsv, _) = index_text_file(&[&next_name, &next_desc]);
     if state
         .db
         .update_file_meta(
@@ -1611,6 +1945,7 @@ pub async fn patch_file(
             next_level,
             next_team,
             next_folder,
+            &next_tsv,
         )
         .await
         .is_err()
@@ -1666,22 +2001,13 @@ pub async fn delete_file(
     let Ok(public_id) = Uuid::parse_str(&public_id_str) else {
         return json_err(StatusCode::NOT_FOUND, "찾을 수 없습니다");
     };
-    let Ok(perms) = load_user_perms(&state, &sess.user.role).await else {
+    let Ok(_perms) = load_user_perms(&state, &sess.user.role).await else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
     };
     let Ok(Some(file)) = state.db.find_file_by_public_id(public_id, false).await else {
         return json_err(StatusCode::NOT_FOUND, "찾을 수 없습니다");
     };
-    if !can_read_file_row(&sess.user, &perms, &file)
-        || !can_edit_or_delete_item(
-            &sess.user.role,
-            sess.user.id,
-            sess.user.team_id,
-            &file.access_level,
-            file.team_id,
-            file.uploaded_by,
-        )
-    {
+    if !can_edit_file_effective(&state, &sess.user, &file).await {
         return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
     }
     if moa_core::authz::requires_reauth("file.delete", "DELETE /api/files/{id}", &sess.origin)
@@ -1871,7 +2197,8 @@ pub async fn post_create_share(
     let Ok(Some(file)) = state.db.find_file_by_public_id(public_id, false).await else {
         return json_err(StatusCode::NOT_FOUND, "찾을 수 없습니다");
     };
-    if !can_read_file_row(&sess.user, &perms, &file)
+    let (may_read, _) = can_read_file_effective(&state, &sess.user, &perms, &file).await;
+    if !may_read
         || !can_edit_or_delete_item(
             &sess.user.role,
             sess.user.id,
@@ -1979,7 +2306,7 @@ pub async fn get_file_shares(
     let Ok(Some(file)) = state.db.find_file_by_public_id(public_id, false).await else {
         return json_err(StatusCode::NOT_FOUND, "찾을 수 없습니다");
     };
-    if !can_read_file_row(&sess.user, &perms, &file) {
+    if !can_read_file_effective(&state, &sess.user, &perms, &file).await.0 {
         return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
     }
 

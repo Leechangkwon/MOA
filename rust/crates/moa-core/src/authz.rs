@@ -280,6 +280,11 @@ pub fn can_read_item(
     true
 }
 
+/// Returns whether a role has upload capability on at least one access level (never Guest).
+pub fn can_upload_at_all(role: &str, perms: &[PermissionSpec]) -> bool {
+    role != ROLE_GUEST && perms.iter().any(|p| p.can_upload)
+}
+
 /// Evaluates whether a user may upload a file or create a folder with `(level, target_team_id)`.
 pub fn can_upload_level(
     role: &str,

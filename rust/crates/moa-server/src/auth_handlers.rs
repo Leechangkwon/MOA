@@ -492,15 +492,34 @@ pub(crate) async fn me_json(state: &AppState, sess: &moa_db::auth::SessionUser) 
 
     let upload_levels = uploadable_levels(&perm_specs);
     let can_fetch_flag = can_fetch(&sess.user.role);
-    let fetch_hosts_raw = state.db.list_active_fetch_hosts().await.unwrap_or_default();
-    let fetch_enabled = !fetch_hosts_raw.is_empty();
+    let mut public_hosts = match moa_core::fetch_guard::parse_env_allowed_hosts(
+        state.config.fetch_allowed_hosts.as_deref().unwrap_or(""),
+    ) {
+        Ok(env_hosts) => {
+            let mut db_hosts = state
+                .db
+                .list_active_fetch_host_names()
+                .await
+                .unwrap_or_default();
+            for h in env_hosts {
+                if !db_hosts.contains(&h) {
+                    db_hosts.push(h);
+                }
+            }
+            db_hosts.sort();
+            db_hosts
+        }
+        Err(_) => Vec::new(),
+    };
+    public_hosts.dedup();
+    let fetch_enabled = !public_hosts.is_empty();
     let token_scopes = token_scopes_for(&perm_specs, sess.user.mfa_enabled);
     let can_community_write = sess.user.role != ROLE_GUEST && !upload_levels.is_empty();
     let mfa_required = sess.real_role == ROLE_ADMIN;
     let mfa_recommended = !mfa_required && !sess.user.mfa_enabled && sess.real_role != ROLE_GUEST;
     let access_requests_pending = state
         .db
-        .count_pending_access_requests(sess.user.id)
+        .count_pending_access_requests_for_host(sess.user.id, can_admin(&sess.user.role))
         .await
         .unwrap_or(0);
     let passkeys_active = state
@@ -562,12 +581,11 @@ pub(crate) async fn me_json(state: &AppState, sess: &moa_db::auth::SessionUser) 
     });
 
     if can_fetch_flag {
-        let hosts: Vec<serde_json::Value> = fetch_hosts_raw
-            .into_iter()
-            .map(|(host, note)| serde_json::json!({ "host": host, "note": note }))
-            .collect();
         if let Some(obj) = body.as_object_mut() {
-            obj.insert("fetch_hosts_public".to_string(), serde_json::Value::Array(hosts));
+            obj.insert(
+                "fetch_hosts_public".to_string(),
+                serde_json::json!(public_hosts),
+            );
         }
     }
 
