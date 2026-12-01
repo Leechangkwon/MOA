@@ -180,10 +180,11 @@ for spec in $PKGS; do
   echo
 done
 
+MOA_CLI="${MOA_CLI:-/usr/local/bin/moa_cli}"
 # ─── ⑥ import 버전 표시 (write 모드에서만 — 새 판이면 주소가 바뀐다) ───
 if [ "$MODE" = "write" ] && [ "$fail" = "0" ]; then
   echo "── import 버전 표시"
-  php "$ROOT/scripts/community_asset_version.php" > "$TMP/stamp.txt" 2>&1 || fail=1
+  "$MOA_CLI" asset-version --write --root "$ROOT" > "$TMP/stamp.txt" 2>&1 || fail=1
   sed 's/^/   /' "$TMP/stamp.txt"
   echo
 fi

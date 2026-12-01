@@ -33,7 +33,14 @@ set -eu
 umask 077
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-ENV_FILE="$ROOT/.env"
+ENV_FILE="${MOA_ENV_FILE:-}"
+if [ -z "$ENV_FILE" ] || [ ! -f "$ENV_FILE" ]; then
+  if [ -f "$ROOT/rust/.env" ]; then
+    ENV_FILE="$ROOT/rust/.env"
+  else
+    ENV_FILE="$ROOT/.env"
+  fi
+fi
 NEW_USER="${1-}"
 
 [ -f "$ENV_FILE" ] || { echo "오류: $ENV_FILE 이(가) 없습니다. 먼저 배포(deploy/install.sh)를 끝내세요." >&2; exit 1; }

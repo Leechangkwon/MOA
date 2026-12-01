@@ -35,6 +35,7 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+MOA_CLI="${MOA_CLI:-/usr/local/bin/moa_cli}"
 CONF_DIR="/etc/tbox-v2"
 BACKUP_ROOT="/var/backups/tbox-v2"
 
@@ -58,8 +59,21 @@ done
 # ★ `.env` 를 못 읽거나 그 줄이 없으면 **멈춘다** — 예전에는 운영 기본값(/var/log/tbox-v2/alerts.log)으로 넘어가서,
 #   `.env` 없는 복제본에서 --backup-root 임시 폴더로 돌린 검토가 운영 경보 로그에 가짜 AL-8 을 남겼고 휴대폰 알림 배치가
 #   그것을 사용자에게 보냈다(2026-09-26 06:54 — SECURITY R-104). 운영 `.env` 에는 이 줄이 있다(cron 04:30 은 그대로 돈다).
+ENV_CANDIDATE="${MOA_ENV_FILE:-}"
+if [ -z "$ENV_CANDIDATE" ] || [ ! -r "$ENV_CANDIDATE" ]; then
+  if [ -r "${REPO_DIR}/rust/.env" ]; then
+    ENV_CANDIDATE="${REPO_DIR}/rust/.env"
+  elif [ -r "${REPO_DIR}/.env" ]; then
+    ENV_CANDIDATE="${REPO_DIR}/.env"
+  else
+    ENV_CANDIDATE=""
+  fi
+fi
 ALERTS_LOG=""
-AUDIT_LOG_LINE="$(grep -m1 '^AUDIT_LOG_FILE=' "${REPO_DIR}/.env" 2>/dev/null || true)"
+AUDIT_LOG_LINE=""
+if [ -n "$ENV_CANDIDATE" ]; then
+  AUDIT_LOG_LINE="$(grep -m1 '^AUDIT_LOG_FILE=' "$ENV_CANDIDATE" 2>/dev/null || true)"
+fi
 if [ -n "$AUDIT_LOG_LINE" ]; then
   AUDIT_LOG_VALUE="${AUDIT_LOG_LINE#AUDIT_LOG_FILE=}"
   AUDIT_LOG_VALUE="${AUDIT_LOG_VALUE%\"}"; AUDIT_LOG_VALUE="${AUDIT_LOG_VALUE#\"}"
@@ -198,7 +212,7 @@ fi
 
 if [ "${#PROBLEMS[@]}" -eq 0 ]; then
   rm -f "$FAIL_FILE"
-  php "${REPO_DIR}/scripts/audit_cli.php" audit.integrity allow --target backup_verify \
+  "$MOA_CLI" audit-cli audit.integrity allow --target backup_verify \
     --detail "$(printf '{"checked":%s,"mismatches":0,"artifact":"%s"}' "$CHECKED" "${DB_NAME_LATEST:-none}")" \
     || printf '[경고] 감사 기록 실패\n' >&2
   say "결과: 통과 (검증 ${CHECKED}건, 문제 0건)"
@@ -218,7 +232,7 @@ for p in "${PROBLEMS[@]}"; do
   LIST="${LIST}${LIST:+,}\"${esc}\""
 done
 
-php "${REPO_DIR}/scripts/audit_cli.php" audit.integrity error mismatch --target backup_verify \
+"$MOA_CLI" audit-cli audit.integrity error mismatch --target backup_verify \
   --detail "$(printf '{"checked":%s,"mismatches":[%s],"consecutive_failures":%s}' "$CHECKED" "$LIST" "$FAILS")" \
   || printf '[경고] 감사 기록 실패\n' >&2
 
@@ -231,7 +245,7 @@ if [ "$FAILS" -ge 2 ]; then
   AL8_TEXT='백업 검증 2회 연속 실패 — 복구 능력 상실'
   printf '{"raised_at":"%s","rule":"AL-8","evidence":{"rule_text":"%s","source":"verify_backup","consecutive_failures":%s,"problems":[%s]},"dispatch":"log_only","origin":"system","title":"%s"}\n' \
     "$(date -Is)" "$AL8_TEXT" "$FAILS" "$LIST" "$AL8_TEXT" >> "$ALERTS_LOG" || printf '[경고] alerts.log 기록 실패\n' >&2
-  php "${REPO_DIR}/scripts/audit_cli.php" alert.raised allow --target AL-8 \
+  "$MOA_CLI" audit-cli alert.raised allow --target AL-8 \
     --detail "$(printf '{"rule":"AL-8","evidence":{"rule_text":"%s","source":"verify_backup","consecutive_failures":%s,"problems":[%s]},"origin":"system"}' "$AL8_TEXT" "$FAILS" "$LIST")" \
     || printf '[경고] 감사 기록 실패\n' >&2
   printf '   ★ 경보 AL-8: 백업 검증이 %s회 연속 실패했다 — 복구 능력 상실 (PRD 7.11)\n' "$FAILS" >&2

@@ -30,6 +30,7 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+MOA_CLI="${MOA_CLI:-/usr/local/bin/moa_cli}"
 CONF_DIR="/etc/tbox-v2"
 BACKUP_ROOT="/var/backups/tbox-v2"
 DB_DIR="${BACKUP_ROOT}/db"
@@ -43,7 +44,7 @@ DB_HOST="127.0.0.1"
 DB_PORT="5432"
 DB_OWNER_ROLE="tbox_owner"
 PROD_DB="tbox_re"
-FPM_SERVICE="php8.1-fpm"
+APP_SERVICE="moa-rust"
 
 DB_ARTIFACT=""
 FILES_ARTIFACT=""
@@ -68,7 +69,7 @@ record_failure() {
   [ "$AUDIT_READY" -eq 1 ] || return 0
   [ "$RESTORE_RECORDED" -eq 0 ] || return 0
   RESTORE_RECORDED=1
-  php "${REPO_DIR}/scripts/audit_cli.php" backup.restore error restore_failed \
+  "$MOA_CLI" audit-cli backup.restore error restore_failed \
     --target "${OPERATOR:-root}" --target-type user \
     --detail "$(printf '{"step":"%s","scope":"%s","dbname":"%s"}' \
       "$CURRENT_STEP" "${RESTORED:-}" "$DB_NAME")" \
@@ -86,7 +87,7 @@ usage() {
   --dbname NAME        복구 대상 DB (기본 tbox_re). 리허설은 tbox_re_restore 를 쓴다
   --yes-production     운영 DB(tbox_re)에 --clean 복구를 실제로 건다 (되돌릴 수 없다)
   --target-dir DIR     파일 복구 목적지 (기본 /var/lib/tbox-v2/storage)
-  --stop-service       복구 중 php-fpm 을 멈추고 끝나면 다시 켠다 (ARCH 11.2 1·8단계)
+  --stop-service       복구 중 moa-rust 를 멈추고 끝나면 다시 켠다 (ARCH 11.2 1·8단계)
   --skip-check         복구 뒤 정합성 검사를 생략한다 (권하지 않는다)
 USAGE
   exit 2
@@ -132,16 +133,16 @@ printf '\n== 복구 시작 %s (실행 %s) ==\n' "$(date -Is)" "$OPERATOR"
 
 # ── ARCH 11.2 [1] 서비스 중단 ──────────────────────────────────
 if [ "$STOP_SERVICE" -eq 1 ]; then
-  systemctl stop "$FPM_SERVICE"
-  say "[1] ${FPM_SERVICE} 정지 (복구 중 새 데이터가 섞이지 않게)"
+  systemctl stop "$APP_SERVICE"
+  say "[1] ${APP_SERVICE} 정지 (복구 중 새 데이터가 섞이지 않게)"
 else
-  say "[1] 서비스는 그대로 둔다 (--stop-service 를 주면 php-fpm 을 멈춘다)"
+  say "[1] 서비스는 그대로 둔다 (--stop-service 를 주면 moa-rust 를 멈춘다)"
 fi
 
 restore_finish_service() {
   if [ "$STOP_SERVICE" -eq 1 ]; then
-    systemctl start "$FPM_SERVICE"
-    say "[8] ${FPM_SERVICE} 재시작"
+    systemctl start "$APP_SERVICE"
+    say "[8] ${APP_SERVICE} 재시작"
   fi
 }
 
@@ -264,9 +265,9 @@ fi
 CHECK_RESULT="skipped"
 CURRENT_STEP="consistency_check"
 if [ "$SKIP_CHECK" -eq 0 ]; then
-  say "[6] 정합성 검사 (php scripts/consistency_check.php --strict)"
+  say "[6] 정합성 검사 (${MOA_CLI} consistency-check --strict)"
   set +e
-  php "${REPO_DIR}/scripts/consistency_check.php" --strict
+  "$MOA_CLI" consistency-check --strict
   CHECK_RC=$?
   set -e
   if [ "$CHECK_RC" -eq 0 ]; then
@@ -287,7 +288,7 @@ ELAPSED=$(( $(date +%s) - START_TS ))
 # (아래 마지막 줄이 그 코드를 만들고, EXIT trap 이 기록을 남긴다).
 CURRENT_STEP="record"
 if [ "$CHECK_RESULT" != "fail" ]; then
-  php "${REPO_DIR}/scripts/audit_cli.php" backup.restore allow \
+  "$MOA_CLI" audit-cli backup.restore allow \
     --target "$OPERATOR" --target-type user \
     --detail "$(printf '{"scope":"%s","artifact":"%s","dbname":"%s","target_dir":"%s","consistency":"%s","elapsed_sec":%s}' \
       "$RESTORED" "${DB_ARTIFACT}${DB_ARTIFACT:+${FILES_ARTIFACT:+ }}${FILES_ARTIFACT}" "$DB_NAME" "$TARGET_DIR" "$CHECK_RESULT" "$ELAPSED")" \

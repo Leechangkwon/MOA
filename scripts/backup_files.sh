@@ -20,6 +20,7 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+MOA_CLI="${MOA_CLI:-/usr/local/bin/moa_cli}"
 CONF_DIR="/etc/tbox-v2"
 BACKUP_ROOT="/var/backups/tbox-v2"
 FILES_DIR="${BACKUP_ROOT}/files"
@@ -53,10 +54,10 @@ audit() {  # audit <allow|error> [reason] <detail-json>
   if [ "$result" != "allow" ]; then reason="$1"; shift; fi
   local detail="$1"
   if [ -n "$reason" ]; then
-    php "${REPO_DIR}/scripts/audit_cli.php" backup.run "$result" "$reason" \
+    "$MOA_CLI" audit-cli backup.run "$result" "$reason" \
       --target files --detail "$detail" || printf '[경고] 감사 기록 실패\n' >&2
   else
-    php "${REPO_DIR}/scripts/audit_cli.php" backup.run "$result" \
+    "$MOA_CLI" audit-cli backup.run "$result" \
       --target files --detail "$detail" || printf '[경고] 감사 기록 실패\n' >&2
   fi
 }

@@ -27,6 +27,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+MOA_CLI="${MOA_CLI:-/usr/local/bin/moa_cli}"
 
 usage() {
   cat >&2 <<'EOF'
@@ -108,8 +109,8 @@ fi
 
 # 캐시된 옛 부품과 새 부품이 섞이면 커뮤니티 JS 가 한 줄도 돌지 않는다(2026-09-24 사용자가 폰에서 겪음).
 # 부품을 고치고 버전 표시를 다시 찍지 않은 채로는 발행하지 않는다.
-if [ -f "$ROOT/scripts/community_asset_version.php" ]; then
-  if ! AV_OUT="$(php "$ROOT/scripts/community_asset_version.php" --check --root "$ROOT" 2>&1)"; then
+if [ -x "$MOA_CLI" ]; then
+  if ! AV_OUT="$("$MOA_CLI" asset-version --check --root "$ROOT" 2>&1)"; then
     printf '커뮤니티 JS 부품의 import 버전 표시가 지금 내용과 다릅니다 — 다시 찍고 기능 커밋에 넣으세요:\n' >&2
     printf '%s\n' "$AV_OUT" >&2
     exit 1
@@ -128,35 +129,15 @@ fi
 WHEN="$(date '+%Y-%m-%d %H:%M')"
 
 # 새 항목을 만든다. $1 이 print 면 찍기만 하고, write 면 CHANGELOG.json 맨 앞에 넣는다.
-# 제목·변경 문장은 **인자로만** 넘어간다 — 셸이 JSON 글자를 만들지 않는다.
+# 제목·변경 문장은 인자로만 넘어간다 — 셸이 JSON 글자를 만들지 않는다.
 changelog_entry() {
-  php -r '
-    $mode    = $argv[1];
-    $root    = $argv[2];
-    $entry   = [
-        "version"     => $argv[3],
-        "level"       => $argv[4],
-        "released_at" => $argv[5],
-        "title"       => $argv[6],
-        "changes"     => array_values(array_slice($argv, 7)),
-    ];
-    $flags = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT;
-    if ($mode === "print") {
-        echo json_encode($entry, $flags), "\n";
-        exit(0);
-    }
-    $file = $root . "/CHANGELOG.json";
-    $raw  = @file_get_contents($file);
-    if ($raw === false) { fwrite(STDERR, "CHANGELOG.json 을 읽지 못했습니다\n"); exit(1); }
-    $list = json_decode($raw, true);
-    if (!is_array($list)) { fwrite(STDERR, "CHANGELOG.json 이 배열이 아닙니다\n"); exit(1); }
-    array_unshift($list, $entry);
-    $json = json_encode($list, $flags);
-    if ($json === false) { fwrite(STDERR, "JSON 으로 바꾸지 못했습니다\n"); exit(1); }
-    if (file_put_contents($file, $json . "\n") === false) {
-        fwrite(STDERR, "CHANGELOG.json 을 쓰지 못했습니다\n"); exit(1);
-    }
-  ' "$1" "$ROOT" "$NEXT" "$LEVEL" "$WHEN" "$TITLE" "${CHANGES[@]}"
+  local mode="$1"
+  local cmd=("$MOA_CLI" release-changelog --mode "$mode" --root "$ROOT" --version "$NEXT" --level "$LEVEL" --released-at "$WHEN" --title "$TITLE")
+  local line
+  for line in "${CHANGES[@]}"; do
+    cmd+=(--change "$line")
+  done
+  "${cmd[@]}"
 }
 
 # 커밋 메시지 — 첫 줄은 언제나 `vX.Y.Z: 제목`
@@ -195,7 +176,7 @@ changelog_entry write
 
 # ── ③ VERSION · CHANGELOG.md ─────────────────────────────────
 printf '%s\n' "$NEXT" > "$ROOT/VERSION"
-php "$ROOT/scripts/changelog_md.php" > "$ROOT/CHANGELOG.md"
+"$MOA_CLI" changelog-md --root "$ROOT" > "$ROOT/CHANGELOG.md"
 
 # ── ④ 커밋 · 태그 (파일을 지정해서만 스테이징한다) ───────────
 git -C "$ROOT" add VERSION CHANGELOG.json CHANGELOG.md
