@@ -1562,13 +1562,22 @@ pub async fn get_file_download(
     let Ok(public_id) = Uuid::parse_str(&public_id_str) else {
         return json_err(StatusCode::NOT_FOUND, "찾을 수 없습니다");
     };
-    let Ok(perms) = load_user_perms(&state, &user.role).await else {
+    serve_file_download_for_user(&state, &ctx, &user, public_id).await
+}
+
+pub(crate) async fn serve_file_download_for_user(
+    state: &AppState,
+    ctx: &RequestContext,
+    user: &UserRow,
+    public_id: Uuid,
+) -> Response {
+    let Ok(perms) = load_user_perms(state, &user.role).await else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
     };
     let Ok(Some(file)) = state.db.find_file_by_public_id(public_id, false).await else {
         return json_err(StatusCode::NOT_FOUND, "찾을 수 없습니다");
     };
-    if !can_read_file_effective(&state, &user, &perms, &file).await.0 {
+    if !can_read_file_effective(state, user, &perms, &file).await.0 {
         return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
     }
     if file.exec_content || file.scan_status != "clean" {

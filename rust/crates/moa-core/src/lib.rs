@@ -2,6 +2,7 @@ pub mod authz;
 pub mod config;
 pub mod error;
 pub mod fetch_guard;
+pub mod gemini;
 pub mod search_text;
 pub mod security;
 pub mod sensitive;

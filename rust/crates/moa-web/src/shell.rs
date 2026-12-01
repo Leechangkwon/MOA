@@ -24,11 +24,14 @@ pub fn render_moa_wordmark() -> &'static str {
 
 pub fn render_moa_icon(key: &str) -> String {
     match key {
-        "apps" => r##"<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="3" y="3" width="4" height="4" rx="1"/><rect x="10" y="3" width="4" height="4" rx="1"/><rect x="17" y="3" width="4" height="4" rx="1"/><rect x="3" y="10" width="4" height="4" rx="1"/><rect x="10" y="10" width="4" height="4" rx="1"/><rect x="17" y="10" width="4" height="4" rx="1"/><rect x="3" y="17" width="4" height="4" rx="1"/><rect x="10" y="17" width="4" height="4" rx="1"/><rect x="17" y="17" width="4" height="4" rx="1"/></svg>"##.to_string(),
+        "apps" => r##"<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="2.5"/><rect x="13" y="3" width="8" height="8" rx="2.5"/><rect x="3" y="13" width="8" height="8" rx="2.5"/><rect x="13" y="13" width="8" height="8" rx="2.5"/></svg>"##.to_string(),
         "library" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8V5a2 2 0 0 1 2-2h8l4 4v3M13 3v5h5M3 9h6l2 3h10l-2 8H5a2 2 0 0 1-2-2V9zM7 6h3"/></svg>"##.to_string(),
-        "work" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7z"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/></svg>"##.to_string(),
-        "spaces" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 19c0-3 2.5-5 6-5s6 2 6 5"/><circle cx="17" cy="9" r="2.2"/><path d="M16 14.2c2.8.3 5 2 5 4.8"/></svg>"##.to_string(),
-        "community" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16v10H8l-4 4V6z"/></svg>"##.to_string(),
+        "work" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h10a4 4 0 0 1 4 4v10a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4zM8 12l3 3 5-6"/></svg>"##.to_string(),
+        "spaces" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4.5a3 3 0 1 1 0 6 3 3 0 1 1 0-6zM6.5 20v-.5a5.5 5.5 0 0 1 11 0v.5M5.5 7.5a2 2 0 1 1 0 4 2 2 0 1 1 0-4zM2 18.5a3.5 3.5 0 0 1 4.3-3.4M18.5 7.5a2 2 0 1 1 0 4 2 2 0 1 1 0-4zM22 18.5a3.5 3.5 0 0 0-4.3-3.4"/></svg>"##.to_string(),
+        "community" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 15H8l-5 4V7a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3zM8 19h7l5 3V11a3 3 0 0 0-1-2M7 8h6M7 11h4"/></svg>"##.to_string(),
+        "messages" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-5 3V6a2 2 0 0 1 2-2zM7 9h10M7 13h6"/></svg>"##.to_string(),
+        "assistant" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l2.5 6.5L21 11l-6.5 2.5L12 20l-2.5-6.5L3 11l6.5-2.5L12 2zM20 17v5M17.5 19.5h5"/></svg>"##.to_string(),
+        "shield" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5z"/></svg>"##.to_string(),
         _ => r##"<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="5" height="5" rx="1.2"/><rect x="9.5" y="3" width="5" height="5" rx="1.2"/><rect x="16" y="3" width="5" height="5" rx="1.2"/><rect x="3" y="9.5" width="5" height="5" rx="1.2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1.2"/><rect x="16" y="9.5" width="5" height="5" rx="1.2"/><rect x="3" y="16" width="5" height="5" rx="1.2"/><rect x="9.5" y="16" width="5" height="5" rx="1.2"/><rect x="16" y="16" width="5" height="5" rx="1.2"/></svg>"##.to_string(),
     }
 }
@@ -295,6 +298,16 @@ pub fn render_shell_tools(
     acting: bool,
     repo_root: &Path,
 ) -> String {
+    render_shell_tools_for_app(user, active_nav, "tbox", acting, repo_root)
+}
+
+pub fn render_shell_tools_for_app(
+    user: &PageUser,
+    active_nav: &str,
+    current_app: &str,
+    acting: bool,
+    repo_root: &Path,
+) -> String {
     let apps = load_apps(repo_root);
     let label = escape_html(&user.person_label());
     let username = escape_html(&user.username);
@@ -308,8 +321,16 @@ pub fn render_shell_tools(
         r##"<a class="btn btn--quiet shell-tools__messenger" href="/tbox/messages" aria-label="메신저 이용 안내"><span class="icon" data-icon="messages"></span><span aria-hidden="true">메신저</span></a>"##.to_string()
     };
 
+    let cur_home = if current_app == "home" {
+        r#" aria-current="page""#
+    } else {
+        ""
+    };
     let mut apps_list = String::new();
-    apps_list.push_str(r##"<li><a class="app-menu__app" href="/"><span class="app-menu__icon icon" data-icon="home"></span><span class="app-menu__text"><span class="app-menu__name">모아 홈</span><span class="app-menu__desc">검색과 바로가기</span></span></a></li>"##);
+    let _ = write!(
+        apps_list,
+        r##"<li><a class="app-menu__app" href="/"{cur_home}><span class="app-menu__icon icon" data-icon="home"></span><span class="app-menu__text"><span class="app-menu__name">모아 홈</span><span class="app-menu__desc">검색과 바로가기</span></span></a></li>"##
+    );
     let mut drawn = 0usize;
     let mut sep_added = false;
     for app in &apps {
@@ -321,7 +342,7 @@ pub fn render_shell_tools(
         let name = escape_html(&app.name);
         let desc = escape_html(&app.desc);
         let icon = escape_html(if app.icon.is_empty() { "grid" } else { &app.icon });
-        let cur = if app.key == "tbox" {
+        let cur = if app.key == current_app {
             r#" aria-current="page""#
         } else {
             ""

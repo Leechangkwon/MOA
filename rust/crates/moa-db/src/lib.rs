@@ -5,6 +5,7 @@ pub mod auth;
 pub mod consents;
 pub mod files;
 pub mod models;
+pub mod p3;
 pub mod passkeys;
 pub mod push;
 pub mod tokens;

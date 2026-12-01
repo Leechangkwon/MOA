@@ -363,6 +363,104 @@ pub fn can_fetch(role: &str) -> bool {
     matches!(role, ROLE_ADMIN | ROLE_MANAGER)
 }
 
+pub fn can_community_write(role: &str) -> bool {
+    role != ROLE_GUEST && is_valid_role(role)
+}
+
+/// Product space authorization matching `src/site/ProductSpaceAuthz.php` 1:1.
+pub mod product_authz {
+    use super::can_community_write;
+
+    pub const ROLES: &[&str] = &["owner", "admin", "editor", "member", "viewer"];
+
+    pub fn is_valid_space_role(role: &str) -> bool {
+        ROLES.contains(&role)
+    }
+
+    pub fn read(member_active: bool) -> bool {
+        member_active
+    }
+
+    pub fn write(user_role: &str, acting: bool, space_status: &str, member_active: bool, space_role: &str) -> bool {
+        read(member_active)
+            && space_status == "active"
+            && can_community_write(user_role)
+            && !acting
+            && matches!(space_role, "owner" | "admin" | "editor" | "member")
+    }
+
+    pub fn manage(user_role: &str, acting: bool, space_status: &str, member_active: bool, space_role: &str) -> bool {
+        write(user_role, acting, space_status, member_active, space_role)
+            && matches!(space_role, "owner" | "admin")
+    }
+
+    pub fn owner(user_role: &str, acting: bool, member_active: bool, space_role: &str) -> bool {
+        read(member_active)
+            && space_role == "owner"
+            && can_community_write(user_role)
+            && !acting
+    }
+
+    pub fn edit_home(user_role: &str, acting: bool, space_status: &str, member_active: bool, space_role: &str) -> bool {
+        write(user_role, acting, space_status, member_active, space_role)
+            && matches!(space_role, "owner" | "admin" | "editor")
+    }
+
+    pub fn create_item(
+        user_role: &str,
+        acting: bool,
+        space_status: &str,
+        member_active: bool,
+        space_role: &str,
+        kind: &str,
+    ) -> bool {
+        write(user_role, acting, space_status, member_active, space_role)
+            && (kind != "notice" || matches!(space_role, "owner" | "admin" | "editor"))
+    }
+
+    pub fn edit_item(
+        user_id: i64,
+        user_role: &str,
+        acting: bool,
+        space_status: &str,
+        member_active: bool,
+        space_role: &str,
+        item_kind: &str,
+        item_created_by: i64,
+    ) -> bool {
+        create_item(user_role, acting, space_status, member_active, space_role, item_kind)
+            && (item_created_by == user_id || matches!(space_role, "owner" | "admin" | "editor"))
+    }
+
+    pub fn change_member(
+        user_role: &str,
+        acting: bool,
+        space_status: &str,
+        member_active: bool,
+        actor_space_role: &str,
+        old_role: &str,
+        new_role: &str,
+    ) -> bool {
+        if !manage(user_role, acting, space_status, member_active, actor_space_role) || new_role == "owner" {
+            return false;
+        }
+        actor_space_role == "owner" || (!matches!(old_role, "owner" | "admin") && new_role != "admin")
+    }
+
+    pub fn invite(
+        user_role: &str,
+        acting: bool,
+        space_status: &str,
+        member_active: bool,
+        actor_space_role: &str,
+        invite_role: &str,
+    ) -> bool {
+        manage(user_role, acting, space_status, member_active, actor_space_role)
+            && matches!(invite_role, "admin" | "editor" | "member" | "viewer")
+            && (invite_role != "admin" || actor_space_role == "owner")
+    }
+}
+
 pub fn uploadable_levels(perms: &[PermissionSpec]) -> Vec<&'static str> {
     LEVEL_ORDER
         .iter()

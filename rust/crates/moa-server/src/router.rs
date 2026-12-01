@@ -24,11 +24,14 @@ use crate::consent_handlers;
 use crate::files_extra_handlers;
 use crate::files_handlers;
 use crate::legal_handlers;
+use crate::member_handlers;
+use crate::messenger_handlers;
 use crate::middleware::{
     check_consent_gate, check_forced_gate, parse_design_prefs, redirect_found, resolve_session,
     resolve_session_with_ip, security_headers, sidebar_collapsed_from_headers, RequestContext,
 };
 use crate::passkey_handlers;
+use crate::product_spaces_handlers;
 use crate::push_handlers;
 use crate::token_handlers;
 use crate::upstream_proxy;
@@ -85,7 +88,7 @@ pub fn build_router(state: AppState) -> Router {
 
     Router::new()
         .route("/favicon.ico", get(favicon_redirect))
-        .route("/", get(root_or_launcher))
+        .route("/", get(product_spaces_handlers::launcher_page))
         .route("/privacy", get(legal_handlers::redirect_privacy))
         .route("/terms", get(legal_handlers::redirect_terms))
         .route("/tbox/privacy", get(legal_handlers::get_privacy))
@@ -342,6 +345,77 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/shares/{id}", delete(files_handlers::post_revoke_share))
         .route("/s/{token}", get(files_handlers::get_share_download))
         .route("/tbox/s/{token}", get(files_handlers::get_share_download))
+        // P3: Product Spaces & Dashboards
+        .route("/tbox/spaces", get(product_spaces_handlers::spaces_page))
+        .route("/spaces", get(product_spaces_handlers::spaces_page))
+        .route("/tbox/api/me/home-dashboard", get(product_spaces_handlers::get_home_dashboard).patch(product_spaces_handlers::patch_home_dashboard))
+        .route("/api/me/home-dashboard", get(product_spaces_handlers::get_home_dashboard).patch(product_spaces_handlers::patch_home_dashboard))
+        .route("/tbox/api/me/product-home", get(product_spaces_handlers::get_product_home))
+        .route("/api/me/product-home", get(product_spaces_handlers::get_product_home))
+        .route("/tbox/api/product-spaces", get(product_spaces_handlers::get_product_spaces).post(product_spaces_handlers::post_product_space))
+        .route("/api/product-spaces", get(product_spaces_handlers::get_product_spaces).post(product_spaces_handlers::post_product_space))
+        .route("/tbox/api/product-spaces/join", post(product_spaces_handlers::post_product_space_join))
+        .route("/api/product-spaces/join", post(product_spaces_handlers::post_product_space_join))
+        .route("/tbox/api/product-spaces/{id}", get(product_spaces_handlers::get_product_space).patch(product_spaces_handlers::patch_product_space))
+        .route("/api/product-spaces/{id}", get(product_spaces_handlers::get_product_space).patch(product_spaces_handlers::patch_product_space))
+        .route("/tbox/api/product-spaces/{id}/home", get(product_spaces_handlers::get_product_space_home))
+        .route("/api/product-spaces/{id}/home", get(product_spaces_handlers::get_product_space_home))
+        .route("/tbox/api/product-spaces/{id}/dashboard", get(product_spaces_handlers::get_product_space_dashboard).patch(product_spaces_handlers::patch_product_space_dashboard))
+        .route("/api/product-spaces/{id}/dashboard", get(product_spaces_handlers::get_product_space_dashboard).patch(product_spaces_handlers::patch_product_space_dashboard))
+        .route("/tbox/api/product-spaces/{id}/members", get(product_spaces_handlers::get_product_space_members))
+        .route("/api/product-spaces/{id}/members", get(product_spaces_handlers::get_product_space_members))
+        .route("/tbox/api/product-spaces/{id}/members/{uid}", patch(product_spaces_handlers::patch_product_space_member).delete(product_spaces_handlers::delete_product_space_member))
+        .route("/api/product-spaces/{id}/members/{uid}", patch(product_spaces_handlers::patch_product_space_member).delete(product_spaces_handlers::delete_product_space_member))
+        .route("/tbox/api/product-spaces/{id}/invites", get(product_spaces_handlers::get_product_space_invites).post(product_spaces_handlers::post_product_space_invite))
+        .route("/api/product-spaces/{id}/invites", get(product_spaces_handlers::get_product_space_invites).post(product_spaces_handlers::post_product_space_invite))
+        .route("/tbox/api/product-spaces/{id}/invites/{iid}", delete(product_spaces_handlers::delete_product_space_invite))
+        .route("/api/product-spaces/{id}/invites/{iid}", delete(product_spaces_handlers::delete_product_space_invite))
+        .route("/tbox/api/product-spaces/{id}/transfer", post(product_spaces_handlers::post_product_space_transfer))
+        .route("/api/product-spaces/{id}/transfer", post(product_spaces_handlers::post_product_space_transfer))
+        .route("/tbox/api/product-spaces/{id}/items", get(product_spaces_handlers::get_product_space_items).post(product_spaces_handlers::post_product_space_item))
+        .route("/api/product-spaces/{id}/items", get(product_spaces_handlers::get_product_space_items).post(product_spaces_handlers::post_product_space_item))
+        .route("/tbox/api/product-spaces/{id}/items/{iid}", get(product_spaces_handlers::get_product_space_item).patch(product_spaces_handlers::patch_product_space_item).delete(product_spaces_handlers::delete_product_space_item))
+        .route("/api/product-spaces/{id}/items/{iid}", get(product_spaces_handlers::get_product_space_item).patch(product_spaces_handlers::patch_product_space_item).delete(product_spaces_handlers::delete_product_space_item))
+        .route("/tbox/api/product-spaces/{id}/items/{iid}/download", get(product_spaces_handlers::get_product_space_item_download))
+        .route("/api/product-spaces/{id}/items/{iid}/download", get(product_spaces_handlers::get_product_space_item_download))
+        // P3: Member Onboarding, Invites, Invite Requests, Welcome
+        .route("/tbox/join", get(member_handlers::join_page))
+        .route("/join", get(member_handlers::join_page))
+        .route("/tbox/api/register", post(member_handlers::post_register))
+        .route("/api/register", post(member_handlers::post_register))
+        .route("/tbox/welcome", get(member_handlers::welcome_page))
+        .route("/welcome", get(member_handlers::welcome_page))
+        .route("/tbox/request-invite", get(member_handlers::request_invite_page))
+        .route("/request-invite", get(member_handlers::request_invite_page))
+        .route("/tbox/request-invite/status", get(member_handlers::request_invite_status_page))
+        .route("/request-invite/status", get(member_handlers::request_invite_status_page))
+        .route("/tbox/api/invite-requests", get(member_handlers::get_invite_requests).post(member_handlers::post_invite_requests))
+        .route("/api/invite-requests", get(member_handlers::get_invite_requests).post(member_handlers::post_invite_requests))
+        .route("/tbox/api/invite-requests/status", post(member_handlers::post_invite_requests_status))
+        .route("/api/invite-requests/status", post(member_handlers::post_invite_requests_status))
+        .route("/tbox/api/invite-requests/{id}/decide", post(member_handlers::post_invite_request_decide))
+        .route("/api/invite-requests/{id}/decide", post(member_handlers::post_invite_request_decide))
+        .route("/tbox/api/invites", get(member_handlers::get_invites).post(member_handlers::post_invites))
+        .route("/api/invites", get(member_handlers::get_invites).post(member_handlers::post_invites))
+        .route("/tbox/api/invites/{id}", delete(member_handlers::delete_invite))
+        .route("/api/invites/{id}", delete(member_handlers::delete_invite))
+        .route("/tbox/api/member-installer", post(member_handlers::post_member_installer))
+        .route("/api/member-installer", post(member_handlers::post_member_installer))
+        // P3: Messenger, AI, Assist, Member AI Settings
+        .route("/tbox/messages", get(messenger_handlers::messages_page))
+        .route("/messages", get(messenger_handlers::messages_page))
+        .route("/tbox/api/messages/ai", get(messenger_handlers::get_messages_ai).post(messenger_handlers::post_messages_ai))
+        .route("/api/messages/ai", get(messenger_handlers::get_messages_ai).post(messenger_handlers::post_messages_ai))
+        .route("/tbox/api/messages/assist", get(messenger_handlers::get_messages_assist).post(messenger_handlers::post_messages_assist))
+        .route("/api/messages/assist", get(messenger_handlers::get_messages_assist).post(messenger_handlers::post_messages_assist))
+        .route("/tbox/api/messages/attachments/{id}", get(messenger_handlers::get_messages_attachment))
+        .route("/api/messages/attachments/{id}", get(messenger_handlers::get_messages_attachment))
+        .route("/tbox/api/member-ai-settings", get(messenger_handlers::get_member_ai_settings).post(messenger_handlers::post_member_ai_settings))
+        .route("/api/member-ai-settings", get(messenger_handlers::get_member_ai_settings).post(messenger_handlers::post_member_ai_settings))
+        .route("/tbox/api/messages", get(messenger_handlers::get_messages_people))
+        .route("/api/messages", get(messenger_handlers::get_messages_people))
+        .route("/tbox/api/messages/{id}", get(messenger_handlers::get_peer_messages).post(messenger_handlers::post_peer_message).patch(messenger_handlers::patch_peer_messages_read))
+        .route("/api/messages/{id}", get(messenger_handlers::get_peer_messages).post(messenger_handlers::post_peer_message).patch(messenger_handlers::patch_peer_messages_read))
         .route("/community/whiteboard-relay", get(whiteboard_relay::whiteboard_relay_ws))
         .nest_service("/tbox/assets/rust", rust_assets_service)
         .nest_service("/tbox/assets", public_assets_service)
@@ -362,45 +436,6 @@ pub fn to_page_user(u: &moa_db::models::UserRow) -> PageUser {
         high_contrast: u.high_contrast,
         can_admin: can_admin(&u.role),
     }
-}
-
-async fn root_or_launcher(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<RequestContext>,
-    req: axum::extract::Request,
-) -> Response {
-    if state.config.upstream_url.is_some() {
-        return upstream_proxy::proxy_to_upstream(State(state), Extension(ctx), req).await;
-    }
-    let headers = req.headers().clone();
-    launcher_page(State(state), Extension(ctx), headers).await
-}
-
-async fn launcher_page(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<RequestContext>,
-    headers: HeaderMap,
-) -> Response {
-    if let Some(sess) = resolve_session(&state, &headers).await {
-        if let Some(blocked) = check_forced_gate(&state, &ctx, &sess, "GET /", true, false).await {
-            return blocked;
-        }
-        let prefs = parse_design_prefs(&headers, sess.user.high_contrast);
-        let (file_count, folder_count) = state
-            .db
-            .count_visible_files_summary()
-            .await
-            .unwrap_or((0, 0));
-        let html = pages::render_authenticated_home(
-            &prefs,
-            &to_page_user(&sess.user),
-            file_count,
-            folder_count,
-        );
-        return no_store_html(StatusCode::OK, html);
-    }
-    let prefs = parse_design_prefs(&headers, false);
-    no_store_html(StatusCode::OK, pages::render_public_landing(&prefs))
 }
 
 async fn login_page(
