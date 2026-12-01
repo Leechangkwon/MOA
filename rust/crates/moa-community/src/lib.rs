@@ -14,19 +14,26 @@ pub mod admin_meta_handlers;
 pub mod anon;
 pub mod attachments;
 pub mod authz;
+pub mod automations_handlers;
 pub mod board_cursor;
 pub mod boards_handlers;
 pub mod comments_notify;
 pub mod context;
+pub mod databases_handlers;
+pub mod db_props;
 pub mod doc;
 pub mod doc_export;
 pub mod doc_markdown;
 pub mod doc_render;
 pub mod favorites_collections;
+pub mod forms_handlers;
 pub mod guide;
+pub mod integrations_handlers;
 pub mod moderation_handlers;
 pub mod pages_handlers;
 pub mod palette;
+pub mod portfolios_templates;
+pub mod publications_handlers;
 pub mod save_doc;
 pub mod search_handlers;
 pub mod shared_sql;
@@ -34,6 +41,7 @@ pub mod shares_groups;
 pub mod shell_views;
 pub mod suggestions;
 pub mod versions_trash;
+pub mod whiteboards_handlers;
 pub mod work_docs;
 
 use crate::context::{redirect_permanent, require_community, CommunityState};
@@ -176,5 +184,68 @@ pub fn p4_router(db: Database, config: Arc<AppConfig>) -> Router {
         .route("/community/api/embed-domains", get(admin_meta_handlers::embed_domains_list).post(admin_meta_handlers::embed_domains_add))
         .route("/community/api/embed-domains/{num}", delete(admin_meta_handlers::embed_domains_remove))
         .route("/community/api/admin/popular", get(admin_meta_handlers::admin_popular))
+        // P5-A: Databases & Forms
+        .route("/community/f/{id}/{view}", get(forms_handlers::form_view))
+        .route("/community/api/databases", get(databases_handlers::databases_list))
+        .route("/community/api/databases/{id}/rows", get(databases_handlers::database_rows))
+        .route("/community/api/databases/{id}/schema", patch(databases_handlers::database_schema))
+        .route("/community/api/databases/{id}/views", patch(databases_handlers::database_views))
+        .route("/community/api/databases/{id}/summary", get(databases_handlers::database_summary))
+        .route("/community/api/databases/{id}/chart", get(databases_handlers::database_chart))
+        .route("/community/api/pages/{id}/values", patch(databases_handlers::page_values))
+        .route("/community/api/forms/{id}/{view}", get(forms_handlers::form_get))
+        .route("/community/api/forms/{id}/{view}/submit", post(forms_handlers::form_submit))
+        // P5-B: Portfolios, Project Status, Templates, Procedures & Automations
+        .route("/community/portfolios/{id}", get(portfolios_templates::portfolio_page))
+        .route("/community/procedures", get(automations_handlers::procedures_page))
+        .route("/community/automations", get(automations_handlers::automations_page))
+        .route("/community/admin/community/automations", get(automations_handlers::admin_automations_page))
+        .route("/community/api/projects/{id}/status", get(portfolios_templates::project_status_list).post(portfolios_templates::project_status_create))
+        .route("/community/api/spaces/{num}/portfolios", get(portfolios_templates::portfolios_space_list))
+        .route("/community/api/portfolios", post(portfolios_templates::portfolios_create))
+        .route("/community/api/portfolios/{id}", get(portfolios_templates::portfolios_get).patch(portfolios_templates::portfolios_update).delete(portfolios_templates::portfolios_delete))
+        .route("/community/api/portfolios/{id}/items", post(portfolios_templates::portfolio_item_add))
+        .route("/community/api/portfolios/{id}/items/{project_id}", delete(portfolios_templates::portfolio_item_remove))
+        .route("/community/api/templates", get(portfolios_templates::templates_list).post(portfolios_templates::templates_create))
+        .route("/community/api/templates/{id}", get(portfolios_templates::templates_get).delete(portfolios_templates::templates_delete))
+        .route("/community/api/procedures", get(automations_handlers::procedures_list))
+        .route("/community/api/automations", get(automations_handlers::automations_list).post(automations_handlers::automations_create))
+        .route("/community/api/automations/{id}", get(automations_handlers::automations_get).patch(automations_handlers::automations_update).delete(automations_handlers::automations_delete))
+        .route("/community/api/automations/{id}/dry-run", post(automations_handlers::automations_dry_run))
+        .route("/community/api/automations/{id}/run", post(automations_handlers::automations_run))
+        .route("/community/api/automations/{id}/runs", get(automations_handlers::automations_runs))
+        .route("/community/api/automation-runs/{id}/undo", post(automations_handlers::automation_runs_undo))
+        .route("/community/api/admin/automations", get(automations_handlers::automations_admin_list))
+        .route("/community/api/admin/automations/{id}/disable", post(automations_handlers::automations_admin_disable))
+        // P5-C: Web Publications, Whiteboards & Integrations
+        .route("/community/api/me/web-publications", get(publications_handlers::me_web_publications))
+        .route("/community/api/admin/web-publications", get(publications_handlers::admin_web_publications))
+        .route("/community/api/pages/{id}/web-publish", post(publications_handlers::pages_web_publish_create))
+        .route("/community/api/pages/{id}/web-publish/{num}", patch(publications_handlers::pages_web_publish_patch).delete(publications_handlers::pages_web_publish_revoke))
+        .route("/community/api/spaces/{num}/web-publish", patch(publications_handlers::space_web_publish_patch))
+        .route("/community/pub/{pubtoken}", get(publications_handlers::pub_view_root))
+        .route("/community/pub/{pubtoken}/p/{id}", get(publications_handlers::pub_view_page))
+        .route("/community/pub/{pubtoken}/form/{viewid}", get(publications_handlers::pub_form_view))
+        .route("/community/pub/{pubtoken}/form/{viewid}/submit", post(publications_handlers::pub_form_submit))
+        .route("/community/p/{id}/whiteboard", get(whiteboards_handlers::whiteboard_page))
+        .route("/community/api/pages/{id}/whiteboard", get(whiteboards_handlers::whiteboard_get).post(whiteboards_handlers::whiteboard_create))
+        .route("/community/api/pages/{id}/whiteboard/changes", get(whiteboards_handlers::whiteboard_changes))
+        .route("/community/api/pages/{id}/whiteboard/events", get(whiteboards_handlers::whiteboard_events))
+        .route("/community/api/pages/{id}/whiteboard/elements", post(whiteboards_handlers::whiteboard_elements_push))
+        .route("/community/api/pages/{id}/whiteboard/ticket", post(whiteboards_handlers::whiteboard_ticket))
+        .route("/community/api/pages/{id}/whiteboard/confirm", post(whiteboards_handlers::whiteboard_confirm))
+        .route("/community/api/pages/{id}/whiteboard/versions", post(whiteboards_handlers::whiteboard_versions_create))
+        .route("/community/api/work/whiteboards", get(whiteboards_handlers::work_whiteboards_list))
+        .route("/community/api/work/whiteboards/{id}", get(whiteboards_handlers::work_whiteboard_read))
+        .route("/community/api/work/whiteboards/{id}/image", get(whiteboards_handlers::work_whiteboard_image))
+        .route("/community/api/work/whiteboards/{id}/events", get(whiteboards_handlers::work_whiteboard_events))
+        .route("/community/api/work/whiteboards/{id}/minutes", post(whiteboards_handlers::work_whiteboard_minutes))
+        .route("/community/integrations", get(integrations_handlers::integrations_page))
+        .route("/community/api/me/messenger", get(integrations_handlers::me_messenger_get).put(integrations_handlers::me_messenger_put))
+        .route("/community/api/admin/messenger-hooks", get(integrations_handlers::admin_messenger_hooks_list).post(integrations_handlers::admin_messenger_hooks_create))
+        .route("/community/api/admin/messenger-hooks/{num}", patch(integrations_handlers::admin_messenger_hooks_patch))
+        .route("/community/api/admin/connectors", get(integrations_handlers::admin_connectors_list).post(integrations_handlers::admin_connectors_create))
+        .route("/community/api/admin/connectors/{id}", patch(integrations_handlers::admin_connectors_patch))
+        .route("/community/api/messenger/gpt", get(integrations_handlers::messenger_gpt_get).post(integrations_handlers::messenger_gpt_post))
         .with_state(state)
 }

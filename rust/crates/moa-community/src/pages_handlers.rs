@@ -503,6 +503,12 @@ pub struct PageCreateBody {
     pub status: Option<String>,
     pub due_date: Option<NaiveDate>,
     pub page_kind: Option<String>,
+    pub database: Option<bool>,
+    pub preset: Option<String>,
+    pub my_tasks: Option<bool>,
+    pub due: Option<NaiveDate>,
+    pub properties: Option<Value>,
+    pub template_id: Option<String>,
 }
 
 /// Creates a new page in a personal, team, or board space (`POST /api/pages`).
@@ -636,6 +642,61 @@ pub async fn pages_create(
     let extracted = doc::extract_doc(&doc_val);
     let (tsv_input, _) = index_text(&[&title, &extracted.plain_text]);
 
+    let perms = load_user_permissions(pool, &session.user.role)
+        .await
+        .unwrap_or_default();
+    let is_db_create = body.database == Some(true);
+    let preset_project = is_db_create && body.preset.as_deref() == Some("project");
+    if body.preset.is_some() && !preset_project {
+        return bad_req("preset 값이 올바르지 않습니다");
+    }
+
+    let mut parent_db_id: Option<i64> = None;
+    let mut row_props_json: Option<Value> = None;
+    if let Some(par) = parent_row.as_ref() {
+        if let Some(ref db_uuid) = par.db_self_public_id {
+            if is_db_create {
+                return bad_req("데이터베이스 아래에는 데이터베이스를 만들 수 없습니다");
+            }
+            if let Ok(Some(db_row)) = crate::db_props::community_db_row(pool, *db_uuid).await {
+                parent_db_id = Some(db_row.id);
+                let mut tpl_props: Option<Value> = None;
+                if let Some(ref tid) = body.template_id {
+                    if let Some(tid_uuid) = parse_uuid_str(tid.trim()) {
+                        if let Ok(Some(tpl)) = crate::portfolios_templates::fetch_template_row(pool, tid_uuid).await {
+                            tpl_props = Some(tpl.properties);
+                        }
+                    }
+                }
+                match crate::db_props::prepare_row_properties_for_create(
+                    pool,
+                    &db_row,
+                    par,
+                    body.properties.as_ref(),
+                    tpl_props.as_ref(),
+                    &session.user,
+                    &perms,
+                )
+                .await
+                {
+                    Ok(cleaned) => {
+                        row_props_json = Some(Value::Object(cleaned));
+                    }
+                    Err((st, _, msg)) => return json_err(st, &msg),
+                }
+            }
+        }
+    }
+
+    let project_color = if preset_project {
+        crate::db_props::community_project_color_for_space(pool, &session.user, &perms, space.id)
+            .await
+            .ok()
+            .map(str::to_string)
+    } else {
+        None
+    };
+
     let mut tx = match pool.begin().await {
         Ok(t) => t,
         Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
@@ -655,8 +716,9 @@ pub async fn pages_create(
     let created = match sqlx::query_as::<_, Created>(
         "INSERT INTO community.pages \
          (space_id, parent_page_id, position, title, icon, font, visibility, doc, doc_version, \
-          plain_text, search_tsv, block_count, status, due_date, page_kind, author_id, last_edited_by) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, to_tsvector('simple', $10), $11, $12, $13, $14, $15, $15) \
+          plain_text, search_tsv, block_count, status, due_date, page_kind, database_id, properties, \
+          author_id, last_edited_by) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, to_tsvector('simple', $10), $11, $12, $13, $14, $15, $16, $17, $17) \
          RETURNING id, public_id",
     )
     .bind(space.id)
@@ -671,8 +733,10 @@ pub async fn pages_create(
     .bind(&tsv_input)
     .bind(extracted.block_count as i32)
     .bind(&body.status)
-    .bind(body.due_date)
+    .bind(body.due_date.or(body.due))
     .bind(page_kind)
+    .bind(parent_db_id)
+    .bind(&row_props_json)
     .bind(session.user.id)
     .fetch_one(&mut *tx)
     .await
@@ -680,6 +744,20 @@ pub async fn pages_create(
         Ok(c) => c,
         Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
     };
+
+    if is_db_create
+        && crate::db_props::create_database_in_tx(
+            &mut tx,
+            created.id,
+            session.user.id,
+            preset_project,
+            project_color.as_deref(),
+        )
+        .await
+        .is_err()
+    {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
+    }
 
     if community_rewrite_derived(
         &mut tx,
@@ -859,6 +937,16 @@ fn page_detail_json(
     let (can_edit, _) = community_authz::decide_page_change(viewer, r);
     let (can_manage, _) = community_authz::decide_page_manage(viewer, r);
     let (can_export, _) = community_authz::decide_page_export(viewer, r);
+    let db_obj = r.db_self_public_id.map(|db_uuid| {
+        let parsed_schema = crate::db_props::community_db_schema_of(r.db_self_schema.as_ref());
+        json!({
+            "id": db_uuid.to_string(),
+            "schema": parsed_schema,
+            "purpose": r.db_self_purpose,
+            "can_add_rows": can_edit,
+            "can_manage_schema": can_manage,
+        })
+    });
     json!({
         "id": r.public_id,
         "space_id": r.space_id,
@@ -905,6 +993,7 @@ fn page_detail_json(
         "db_self_purpose": r.db_self_purpose,
         "db_self_schema": r.db_self_schema,
         "db_self_views": r.db_self_views,
+        "database": db_obj,
         "db_row_id": r.db_row_public_id,
         "db_row_purpose": r.db_row_purpose,
         "properties": r.properties,
@@ -1184,6 +1273,13 @@ pub async fn pages_move(
     .execute(&mut *tx)
     .await
     .is_err()
+    {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
+    }
+
+    if crate::db_props::community_db_sync_row(&mut tx, row.id, session.user.id)
+        .await
+        .is_err()
     {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
     }

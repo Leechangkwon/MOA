@@ -1819,6 +1819,13 @@ pub fn uuid4() -> String {
     Uuid::new_v4().to_string()
 }
 
+pub fn empty_doc() -> Value {
+    json!({
+        "schema": 1,
+        "blocks": [{ "id": uuid4(), "type": "paragraph", "text": [{ "t": "", "m": {} }] }]
+    })
+}
+
 fn seg_text_plain(s: &str) -> Value {
     json!([{ "t": s, "m": {} }])
 }

@@ -61,6 +61,7 @@ pub const VISIBILITIES: [&str; 3] = ["private", "team", "internal"];
 pub const TEMPLATE_SCOPES: [&str; 4] = ["personal", "team", "site", "database"];
 pub const MAX_DEPTH: i32 = 8;
 
+pub const MSG_BAD_REQUEST: &str = "요청이 올바르지 않습니다";
 pub const MSG_FORBIDDEN: &str = "권한이 없습니다";
 pub const MSG_NOT_FOUND: &str = "찾을 수 없습니다";
 pub const MSG_REAUTH_REQUIRED: &str = "관리 기능을 쓰려면 비밀번호를 다시 확인해야 합니다";
