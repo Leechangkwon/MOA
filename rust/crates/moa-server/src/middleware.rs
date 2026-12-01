@@ -142,7 +142,12 @@ pub fn parse_design_prefs(headers: &HeaderMap, high_contrast: bool) -> DesignPre
 }
 
 pub async fn resolve_session(state: &AppState, headers: &HeaderMap) -> Option<SessionUser> {
-    let token = parse_cookie(headers, SESSION_COOKIE_NAME)?;
+    let cookie_name = if state.config.is_https() {
+        SESSION_COOKIE_NAME
+    } else {
+        LEGACY_COOKIE_NAME
+    };
+    let token = parse_cookie(headers, cookie_name)?;
     if token.len() != 64 || !token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return None;
     }
@@ -164,16 +169,22 @@ pub fn verify_csrf_header(headers: &HeaderMap, session_hash: &str, app_secret: &
 }
 
 pub fn append_session_cookies(headers: &mut HeaderMap, raw_token: &str, is_https: bool) {
-    let secure_attr = if is_https { "; Secure" } else { "" };
-    let val = format!("{SESSION_COOKIE_NAME}={raw_token}; Path=/; HttpOnly; SameSite=Lax{secure_attr}");
-    if let Ok(hv) = HeaderValue::from_str(&val) {
-        headers.append(SET_COOKIE, hv);
-    }
-    let drop_legacy = format!(
-        "{LEGACY_COOKIE_NAME}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax{secure_attr}"
-    );
-    if let Ok(hv) = HeaderValue::from_str(&drop_legacy) {
-        headers.append(SET_COOKIE, hv);
+    if is_https {
+        let val = format!("{SESSION_COOKIE_NAME}={raw_token}; Path=/; HttpOnly; SameSite=Lax; Secure");
+        if let Ok(hv) = HeaderValue::from_str(&val) {
+            headers.append(SET_COOKIE, hv);
+        }
+        let drop_legacy = format!(
+            "{LEGACY_COOKIE_NAME}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax; Secure"
+        );
+        if let Ok(hv) = HeaderValue::from_str(&drop_legacy) {
+            headers.append(SET_COOKIE, hv);
+        }
+    } else {
+        let val = format!("{LEGACY_COOKIE_NAME}={raw_token}; Path=/; HttpOnly; SameSite=Lax");
+        if let Ok(hv) = HeaderValue::from_str(&val) {
+            headers.append(SET_COOKIE, hv);
+        }
     }
 }
 

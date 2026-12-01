@@ -141,7 +141,7 @@ function initThemeToggles() {
       const next = isDarkNow() ? 'light' : 'dark';
       document.documentElement.dataset.theme = next;
       const secureFlag = window.location.protocol === 'https:' ? '; Secure' : '';
-      document.cookie = `moa_theme=${next}; Path=/; Max-Age=31536000; SameSite=Lax${secureFlag}`;
+      document.cookie = `qaredi_theme=${next}; Path=/; Max-Age=31536000; SameSite=Lax${secureFlag}`;
       syncLabels();
     });
   }
