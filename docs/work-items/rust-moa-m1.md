@@ -3,7 +3,7 @@
 - 상태: 로컬 WSL2 검증 완료 · 운영 서버 반영 대기
 - 작업 브랜치: `cloud/rust-moa`
 - 기준 main 커밋: `64cc21c` (직전 M0 검증 커밋: `efbab08`)
-- 후보 커밋: `3425434` (M1 핵심 구현), `8757b81` (`moa_admin` 초기 관리자 시드 바이너리)
+- 후보 커밋: `3425434` (M1 핵심 구현), `8757b81` (`moa_admin` 초기 관리자 시드 바이너리), `47fde38` (2단계 인증 SVG QR 코드 생성)
 - 담당 환경: 로컬 Windows 호스트 + WSL2 `Ubuntu-24.04` (`/srv/moa`) + Cloudflare Tunnel (`https://moa.qaredi.com`)
 
 ## 목적과 범위
@@ -64,6 +64,7 @@ M0에서 구성한 WSL2 Rust 백엔드·PostgreSQL 16·Cloudflare Tunnel 기반 
   - `PATCH /tbox/api/me/settings`: CSRF 헤더 없음 -> HTTP `403`, CSRF 포함(`true` -> `false`) -> 모두 HTTP `200`
   - `POST /tbox/api/logout`: CSRF 헤더 없음 -> HTTP `403`, CSRF 포함 -> HTTP `200`, 이후 `GET /tbox/api/me` -> HTTP `401`
   - PostgreSQL `audit_logs` (`auth.login` 2건, `auth.logout` 1건) 및 `/var/log/tbox-v2/audit.log` JSONL 3줄 기록 확인
+  - QR 2FA 추가 검증 (`47fde38`): `cargo test` 19 passed (`moa-core` 13, `moa-web` 6), `GET /tbox/settings` -> HTTP `200`(`id="mfa-qr-img"`, `v=m1-2`), `POST /tbox/api/me/mfa/enroll` -> HTTP `200` (`data:image/svg+xml;base64,...` 22,232B SVG QR 검증 후 `admin01` 임시 비밀키 초기화)
 
 ### 미검증 항목
 
