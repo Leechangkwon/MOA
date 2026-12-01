@@ -19,12 +19,7 @@ use crate::router::AppState;
 
 const CSP_VALUE: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
-#[derive(Clone, Debug)]
-pub struct RequestContext {
-    pub request_id: Uuid,
-    pub client_ip: Option<String>,
-    pub user_agent: Option<String>,
-}
+pub use moa_core::RequestContext;
 
 /// Emits an HTTP `302 Found` redirect matching PHP `Http::redirect()`.
 pub fn redirect_found(dest: &str) -> Response {

@@ -9,6 +9,7 @@ base64.workspace = true
 chrono.workspace = true
 hex.workspace = true
 hmac.workspace = true
+moa-community = { path = "../moa-community" }
 moa-core = { path = "../moa-core" }
 moa-db = { path = "../moa-db" }
 moa-web = { path = "../moa-web" }

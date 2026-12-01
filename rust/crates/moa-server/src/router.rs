@@ -420,11 +420,15 @@ pub fn build_router(state: AppState) -> Router {
         .nest_service("/tbox/assets/rust", rust_assets_service)
         .nest_service("/tbox/assets", public_assets_service)
         .fallback(upstream_or_not_found)
-        .layer(middleware::from_fn_with_state(state.clone(), security_headers))
+        .with_state(state.clone())
+        .merge(moa_community::p4_router(
+            state.db.clone(),
+            Arc::new(state.config.clone()),
+        ))
+        .layer(middleware::from_fn_with_state(state, security_headers))
         .layer(CompressionLayer::new())
         .layer(DefaultBodyLimit::max(101 * 1024 * 1024))
         .layer(RequestBodyLimitLayer::new(101 * 1024 * 1024))
-        .with_state(state)
 }
 
 pub fn to_page_user(u: &moa_db::models::UserRow) -> PageUser {

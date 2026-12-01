@@ -14,3 +14,10 @@ pub mod webpush;
 
 pub use config::{AppConfig, ConfigError};
 pub use error::AppError;
+
+#[derive(Clone, Debug)]
+pub struct RequestContext {
+    pub request_id: uuid::Uuid,
+    pub client_ip: Option<String>,
+    pub user_agent: Option<String>,
+}

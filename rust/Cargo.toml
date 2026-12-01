@@ -4,6 +4,7 @@ members = [
     "crates/moa-core",
     "crates/moa-db",
     "crates/moa-web",
+    "crates/moa-community",
     "crates/moa-server",
 ]
 
