@@ -26,7 +26,7 @@ def main():
     if subprocess.run(['git', 'merge-base', '--is-ancestor', base, 'HEAD'], cwd=ROOT).returncode:
         print('주의: 배포 기준의 후손이 아닙니다. 오래된 브랜치/분기 여부를 먼저 확인하세요.')
     # Compare tracked runtime files including staged and unstaged edits; docs/tests are separate.
-    paths = ['src', 'public', 'db', 'config', 'wiki', 'VERSION', 'CHANGELOG.json']
+    paths = ['rust', 'src', 'public', 'db', 'config', 'wiki', 'VERSION', 'CHANGELOG.json']
     changed = git('diff', '--name-only', base, '--', *paths).splitlines()
     others = git('diff', '--name-only', base, '--', 'deploy', 'scripts', 'clients', ':(exclude)deploy/production-state.json').splitlines()
     print('운영 앱 파일 차이:', len(changed))

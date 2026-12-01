@@ -31,7 +31,6 @@ pub struct AppConfig {
     pub session_max_hours: i64,
     pub trusted_proxy_ips: Vec<IpAddr>,
     pub whiteboard_relay_secret: Option<String>,
-    pub upstream_url: Option<String>,
     pub fetch_allowed_hosts: Option<String>,
 }
 
@@ -63,7 +62,6 @@ impl fmt::Debug for AppConfig {
                 "whiteboard_relay_secret",
                 &self.whiteboard_relay_secret.as_ref().map(|_| "[REDACTED]"),
             )
-            .field("upstream_url", &self.upstream_url)
             .field("fetch_allowed_hosts", &self.fetch_allowed_hosts)
             .finish()
     }
@@ -147,11 +145,6 @@ impl AppConfig {
         let trusted_proxy_ips = parse_ip_list(&trusted_raw)?;
 
         let whiteboard_relay_secret = get_optional(&vars, "WHITEBOARD_RELAY_SECRET");
-        let upstream_url = match get_optional(&vars, "UPSTREAM_URL") {
-            Some(v) if v.eq_ignore_ascii_case("none") => None,
-            Some(v) => Some(v.trim_end_matches('/').to_string()),
-            None => Some("http://127.0.0.1:8082".to_string()),
-        };
         let fetch_allowed_hosts = get_optional(&vars, "FETCH_ALLOWED_HOSTS");
 
         Ok(Self {
@@ -174,7 +167,6 @@ impl AppConfig {
             session_max_hours,
             trusted_proxy_ips,
             whiteboard_relay_secret,
-            upstream_url,
             fetch_allowed_hosts,
         })
     }
@@ -353,23 +345,15 @@ TRUSTED_PROXY_IPS=127.0.0.1,::1
     }
 
     #[test]
-    fn parses_relay_secret_and_upstream_url_options() {
+    fn parses_relay_secret_and_repo_root_options() {
         let with_opts = format!(
-            "{}\nREPO_ROOT=/srv/moa\nWHITEBOARD_RELAY_SECRET=relay-super-secret-value-1234567890\nUPSTREAM_URL=http://127.0.0.1:8082/\n",
+            "{}\nREPO_ROOT=/srv/moa\nWHITEBOARD_RELAY_SECRET=relay-super-secret-value-1234567890\n",
             sample_env()
         );
         let cfg = AppConfig::parse_str(&with_opts).expect("options should parse");
         assert_eq!(cfg.repo_root, PathBuf::from("/srv/moa"));
-        assert_eq!(
-            cfg.upstream_url.as_deref(),
-            Some("http://127.0.0.1:8082")
-        );
         let dbg = format!("{cfg:?}");
         assert!(!dbg.contains("relay-super-secret-value-1234567890"));
         assert!(dbg.contains("[REDACTED]"));
-
-        let disabled_upstream = format!("{}\nUPSTREAM_URL=none\n", sample_env());
-        let cfg_none = AppConfig::parse_str(&disabled_upstream).expect("UPSTREAM_URL=none parses");
-        assert!(cfg_none.upstream_url.is_none());
     }
 }

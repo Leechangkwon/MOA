@@ -16,7 +16,6 @@ mod programs_handlers;
 mod push_handlers;
 mod router;
 mod token_handlers;
-mod upstream_proxy;
 mod whiteboard_relay;
 mod wiki_handlers;
 

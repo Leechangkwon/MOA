@@ -37,7 +37,6 @@ use crate::product_spaces_handlers;
 use crate::programs_handlers;
 use crate::push_handlers;
 use crate::token_handlers;
-use crate::upstream_proxy;
 use crate::whiteboard_relay::{self, RelayHub};
 use crate::wiki_handlers;
 use moa_web::{canon_pages, shell::ShellOptions};
@@ -47,7 +46,6 @@ pub struct AppState {
     pub config: AppConfig,
     pub db: Database,
     pub relay_hub: Arc<RelayHub>,
-    pub upstream_client: reqwest::Client,
 }
 
 impl AppState {
@@ -56,7 +54,6 @@ impl AppState {
             config,
             db,
             relay_hub: Arc::new(RelayHub::new()),
-            upstream_client: upstream_proxy::build_upstream_client(),
         }
     }
 }
@@ -453,7 +450,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/community/whiteboard-relay", get(whiteboard_relay::whiteboard_relay_ws))
         .nest_service("/tbox/assets/rust", rust_assets_service)
         .nest_service("/tbox/assets", public_assets_service)
-        .fallback(upstream_or_not_found)
+        .fallback(not_found_fallback)
         .with_state(state.clone())
         .merge(moa_community::p4_router(
             state.db.clone(),
@@ -713,19 +710,6 @@ async fn time_check() -> Json<TimeResponse> {
 
 async fn favicon_redirect() -> Response {
     Redirect::permanent("/tbox/assets/moa-favicon.svg").into_response()
-}
-
-async fn upstream_or_not_found(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<RequestContext>,
-    req: axum::extract::Request,
-) -> Response {
-    if state.config.upstream_url.is_some() {
-        return upstream_proxy::proxy_to_upstream(State(state), Extension(ctx), req).await;
-    }
-    let headers = req.headers().clone();
-    let uri = req.uri().clone();
-    not_found_fallback(headers, uri).await
 }
 
 async fn not_found_fallback(headers: HeaderMap, uri: Uri) -> Response {
