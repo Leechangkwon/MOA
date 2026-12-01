@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use axum::body::Body;
-use axum::extract::{Multipart, Path as AxumPath, Query, State};
+use axum::extract::{Extension, Multipart, Path as AxumPath, Query, State};
 use axum::http::header::{
     CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_SECURITY_POLICY, CONTENT_TYPE,
     X_FRAME_OPTIONS,
@@ -468,7 +468,7 @@ pub async fn post_folder(
                 reason: None,
                 ip: ctx.client_ip.as_deref(),
                 user_agent: ctx.user_agent.as_deref(),
-                detail: Some(json!({ "parent_id": payload.parent_id, "depth": depth })),
+                detail: Some(&json!({ "parent_id": payload.parent_id, "depth": depth })),
                 summary: "폴더 생성",
             },
             &state.config.audit_log_file,
@@ -1028,7 +1028,7 @@ pub async fn post_upload_file(
                 reason: None,
                 ip: ctx.client_ip.as_deref(),
                 user_agent: ctx.user_agent.as_deref(),
-                detail: Some(json!({ "size_bytes": total_bytes, "mime": verified_mime })),
+                detail: Some(&json!({ "size_bytes": total_bytes, "mime": verified_mime })),
                 summary: "파일 업로드",
             },
             &state.config.audit_log_file,
@@ -1689,7 +1689,7 @@ pub async fn post_create_share(
                 reason: None,
                 ip: ctx.client_ip.as_deref(),
                 user_agent: ctx.user_agent.as_deref(),
-                detail: Some(json!({
+                detail: Some(&json!({
                     "share_id": share_id,
                     "expires_hours": payload.expires_hours,
                     "max_downloads": payload.max_downloads,
@@ -1809,7 +1809,7 @@ pub async fn post_revoke_share(
                 reason: None,
                 ip: ctx.client_ip.as_deref(),
                 user_agent: ctx.user_agent.as_deref(),
-                detail: Some(json!({ "share_id": share.id })),
+                detail: Some(&json!({ "share_id": share.id })),
                 summary: "공유 링크 회수",
             },
             &state.config.audit_log_file,
@@ -1864,7 +1864,7 @@ pub async fn get_share_download(
                         reason: Some(reason),
                         ip: ctx.client_ip.as_deref(),
                         user_agent: ctx.user_agent.as_deref(),
-                        detail: Some(detail),
+                        detail: Some(&detail),
                         summary: "공유 링크 다운로드 거부",
                     },
                     &state.config.audit_log_file,
@@ -1904,7 +1904,7 @@ pub async fn get_share_download(
                         reason: None,
                         ip: ctx.client_ip.as_deref(),
                         user_agent: ctx.user_agent.as_deref(),
-                        detail: Some(json!({
+                        detail: Some(&json!({
                             "share_id": info.share_id,
                             "issued_by": info.issued_by,
                         })),

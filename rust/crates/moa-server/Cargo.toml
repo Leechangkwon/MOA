@@ -11,6 +11,7 @@ hex.workspace = true
 moa-core = { path = "../moa-core" }
 moa-db = { path = "../moa-db" }
 moa-web = { path = "../moa-web" }
+rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
