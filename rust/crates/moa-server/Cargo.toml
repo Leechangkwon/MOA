@@ -12,12 +12,14 @@ hmac.workspace = true
 moa-community = { path = "../moa-community" }
 moa-core = { path = "../moa-core" }
 moa-db = { path = "../moa-db" }
+moa-mcp = { path = "../moa-mcp" }
 moa-web = { path = "../moa-web" }
 rand.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+sqlx.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tower.workspace = true

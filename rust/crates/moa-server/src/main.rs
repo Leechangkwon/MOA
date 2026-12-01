@@ -1,6 +1,8 @@
 mod access_handlers;
 mod admin_handlers;
+mod assistant_handlers;
 mod auth_handlers;
+mod client_handlers;
 mod consent_handlers;
 mod files_extra_handlers;
 mod files_handlers;
@@ -10,6 +12,7 @@ mod messenger_handlers;
 mod middleware;
 mod passkey_handlers;
 mod product_spaces_handlers;
+mod programs_handlers;
 mod push_handlers;
 mod router;
 mod token_handlers;

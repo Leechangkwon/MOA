@@ -19,7 +19,9 @@ use tower_http::services::ServeDir;
 
 use crate::access_handlers;
 use crate::admin_handlers;
+use crate::assistant_handlers;
 use crate::auth_handlers;
+use crate::client_handlers;
 use crate::consent_handlers;
 use crate::files_extra_handlers;
 use crate::files_handlers;
@@ -32,6 +34,7 @@ use crate::middleware::{
 };
 use crate::passkey_handlers;
 use crate::product_spaces_handlers;
+use crate::programs_handlers;
 use crate::push_handlers;
 use crate::token_handlers;
 use crate::upstream_proxy;
@@ -399,8 +402,39 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/invites", get(member_handlers::get_invites).post(member_handlers::post_invites))
         .route("/tbox/api/invites/{id}", delete(member_handlers::delete_invite))
         .route("/api/invites/{id}", delete(member_handlers::delete_invite))
-        .route("/tbox/api/member-installer", post(member_handlers::post_member_installer))
-        .route("/api/member-installer", post(member_handlers::post_member_installer))
+        .route("/tbox/api/member-installer", post(programs_handlers::post_member_installer))
+        .route("/api/member-installer", post(programs_handlers::post_member_installer))
+        // P6-C: Assistant, Client Release/Diagnostics & Programs
+        .route("/tbox/api/assistant/chat", get(assistant_handlers::get_assistant_chat).post(assistant_handlers::post_assistant_chat))
+        .route("/api/assistant/chat", get(assistant_handlers::get_assistant_chat).post(assistant_handlers::post_assistant_chat))
+        .route("/tbox/api/assistant/runs", get(assistant_handlers::get_assistant_runs).post(assistant_handlers::post_assistant_runs))
+        .route("/api/assistant/runs", get(assistant_handlers::get_assistant_runs).post(assistant_handlers::post_assistant_runs))
+        .route("/tbox/api/assistant/runs/{id}", get(assistant_handlers::get_assistant_run))
+        .route("/api/assistant/runs/{id}", get(assistant_handlers::get_assistant_run))
+        .route("/tbox/api/assistant/runs/{id}/events", get(assistant_handlers::get_assistant_run_events))
+        .route("/api/assistant/runs/{id}/events", get(assistant_handlers::get_assistant_run_events))
+        .route("/tbox/api/assistant/runs/{id}/cancel", post(assistant_handlers::post_assistant_run_cancel))
+        .route("/api/assistant/runs/{id}/cancel", post(assistant_handlers::post_assistant_run_cancel))
+        .route("/tbox/api/assistant/runs/{id}/confirm", post(assistant_handlers::post_assistant_run_confirm))
+        .route("/api/assistant/runs/{id}/confirm", post(assistant_handlers::post_assistant_run_confirm))
+        .route("/tbox/api/client/release", get(client_handlers::get_client_release))
+        .route("/api/client/release", get(client_handlers::get_client_release))
+        .route("/tbox/api/client/diagnostics", get(client_handlers::get_client_diagnostics).post(client_handlers::post_client_diagnostics).delete(client_handlers::delete_client_diagnostics))
+        .route("/api/client/diagnostics", get(client_handlers::get_client_diagnostics).post(client_handlers::post_client_diagnostics).delete(client_handlers::delete_client_diagnostics))
+        .route("/tbox/admin/client-diagnostics", get(client_handlers::admin_client_diagnostics_page))
+        .route("/admin/client-diagnostics", get(client_handlers::admin_client_diagnostics_page))
+        .route("/tbox/api/admin/client-diagnostics", get(client_handlers::get_admin_client_diagnostics).post(client_handlers::post_admin_client_diagnostics))
+        .route("/api/admin/client-diagnostics", get(client_handlers::get_admin_client_diagnostics).post(client_handlers::post_admin_client_diagnostics))
+        .route("/tbox/programs", get(programs_handlers::programs_page))
+        .route("/programs", get(programs_handlers::programs_page))
+        .route("/tbox/api/programs", get(programs_handlers::get_programs).post(programs_handlers::post_programs))
+        .route("/api/programs", get(programs_handlers::get_programs).post(programs_handlers::post_programs))
+        .route("/tbox/api/programs/{id}/download", post(programs_handlers::post_program_download))
+        .route("/api/programs/{id}/download", post(programs_handlers::post_program_download))
+        .route("/tbox/api/programs/{id}/restore", post(programs_handlers::post_program_restore))
+        .route("/api/programs/{id}/restore", post(programs_handlers::post_program_restore))
+        .route("/tbox/api/programs/{id}/withdraw", post(programs_handlers::post_program_withdraw))
+        .route("/api/programs/{id}/withdraw", post(programs_handlers::post_program_withdraw))
         // P3: Messenger, AI, Assist, Member AI Settings
         .route("/tbox/messages", get(messenger_handlers::messages_page))
         .route("/messages", get(messenger_handlers::messages_page))
@@ -422,6 +456,10 @@ pub fn build_router(state: AppState) -> Router {
         .fallback(upstream_or_not_found)
         .with_state(state.clone())
         .merge(moa_community::p4_router(
+            state.db.clone(),
+            Arc::new(state.config.clone()),
+        ))
+        .merge(moa_mcp::mcp_router(
             state.db.clone(),
             Arc::new(state.config.clone()),
         ))

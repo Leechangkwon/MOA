@@ -11,6 +11,7 @@ use moa_core::{AppConfig, RequestContext};
 use moa_db::Database;
 
 pub mod admin_meta_handlers;
+pub mod ai_handlers;
 pub mod anon;
 pub mod attachments;
 pub mod authz;
@@ -29,6 +30,7 @@ pub mod favorites_collections;
 pub mod forms_handlers;
 pub mod guide;
 pub mod integrations_handlers;
+pub mod memories_handlers;
 pub mod moderation_handlers;
 pub mod pages_handlers;
 pub mod palette;
@@ -40,6 +42,7 @@ pub mod shared_sql;
 pub mod shares_groups;
 pub mod shell_views;
 pub mod suggestions;
+pub mod travel_cafe_handlers;
 pub mod versions_trash;
 pub mod whiteboards_handlers;
 pub mod work_docs;
@@ -247,5 +250,44 @@ pub fn p4_router(db: Database, config: Arc<AppConfig>) -> Router {
         .route("/community/api/admin/connectors", get(integrations_handlers::admin_connectors_list).post(integrations_handlers::admin_connectors_create))
         .route("/community/api/admin/connectors/{id}", patch(integrations_handlers::admin_connectors_patch))
         .route("/community/api/messenger/gpt", get(integrations_handlers::messenger_gpt_get).post(integrations_handlers::messenger_gpt_post))
+        // P6-A: Cafe, Briefing, Travel Plans, Memories & Community AI
+        .route("/community/cafe", get(travel_cafe_handlers::cafe_page))
+        .route("/community/api/cafe", get(travel_cafe_handlers::cafe_home))
+        .route("/community/api/briefing", get(travel_cafe_handlers::briefing_get))
+        .route("/community/api/travel-plans", get(travel_cafe_handlers::travel_plans_list).post(travel_cafe_handlers::travel_plans_create))
+        .route("/community/api/travel-plans/{id}", get(travel_cafe_handlers::travel_plans_get).patch(travel_cafe_handlers::travel_plans_update).delete(travel_cafe_handlers::travel_plans_delete))
+        .route("/community/api/travel-plans/{id}/records", post(travel_cafe_handlers::travel_plans_records_post).delete(travel_cafe_handlers::travel_plans_records_delete))
+        .route("/community/memories", get(memories_handlers::memories_page))
+        .route("/community/memories/u/{username}", get(memories_handlers::memories_profile_page))
+        .route("/community/memories/p/{id}", get(memories_handlers::memories_post_page))
+        .route("/community/memories/s/{token}", get(memories_handlers::memories_shared_page))
+        .route("/community/memories/s/{token}/feed", get(memories_handlers::memories_shared_feed))
+        .route("/community/memories/s/{token}/media/{id}", get(memories_handlers::memories_shared_media))
+        .route("/community/api/memories", get(memories_handlers::memories_feed).post(memories_handlers::memories_create))
+        .route("/community/api/memories/media", post(memories_handlers::memories_media_upload))
+        .route("/community/api/memories/media/{id}", get(memories_handlers::memories_media_get))
+        .route("/community/api/memories/links", post(memories_handlers::memories_links_create).delete(memories_handlers::memories_links_delete))
+        .route("/community/api/memories/social", get(memories_handlers::memories_social_list))
+        .route("/community/api/memories/follow", post(memories_handlers::memories_follow_post).delete(memories_handlers::memories_follow_delete))
+        .route("/community/api/memories/preferences", patch(memories_handlers::memories_preferences_patch))
+        .route("/community/api/memories/ai", get(memories_handlers::memories_ai_status))
+        .route("/community/api/memories/{id}/caption", post(memories_handlers::memories_ai_caption))
+        .route("/community/api/memories/{id}", get(memories_handlers::memories_get).patch(memories_handlers::memories_update).delete(memories_handlers::memories_delete))
+        .route("/community/api/memories/{id}/like", post(memories_handlers::memories_like_post).delete(memories_handlers::memories_like_delete))
+        .route("/community/api/memories/{id}/comments", get(memories_handlers::memories_comments_list).post(memories_handlers::memories_comments_create))
+        .route("/community/ai", get(ai_handlers::ai_page))
+        .route("/community/api/ai/status", get(ai_handlers::ai_status))
+        .route("/community/api/ai/assistant", post(ai_handlers::ai_assistant))
+        .route("/community/api/ai/briefing", post(ai_handlers::ai_briefing))
+        .route("/community/api/ai/search", post(ai_handlers::ai_search))
+        .route("/community/api/ai/transcribe", post(ai_handlers::ai_transcribe))
+        .route("/community/api/pages/{id}/ai-permission", get(ai_handlers::ai_permission_get).patch(ai_handlers::ai_permission_update))
+        .route("/community/api/pages/{id}/ai-summary", post(ai_handlers::ai_summary))
+        .route("/community/api/pages/{id}/ai-insert", post(ai_handlers::ai_insert))
+        .route("/community/api/me/ai-log", get(ai_handlers::ai_my_log))
+        .route("/community/api/admin/ai/settings", get(ai_handlers::ai_settings_get).patch(ai_handlers::ai_settings_update))
+        .route("/community/api/admin/ai/key", post(ai_handlers::ai_key_update))
+        .route("/community/api/admin/ai/health", post(ai_handlers::ai_health))
+        .route("/community/api/admin/ai-log", get(ai_handlers::ai_admin_log))
         .with_state(state)
 }
