@@ -518,11 +518,15 @@ pub async fn post_mfa_enroll(
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
     }
     let uri = totp::otpauth_uri(&sess.user.username, &secret);
+    let Ok(qr_data_uri) = totp::qr_svg_data_uri(&uri) else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "QR 코드 생성에 실패했습니다");
+    };
     (
         StatusCode::OK,
         Json(serde_json::json!({
             "secret": secret,
             "otpauth_uri": uri,
+            "qr_data_uri": qr_data_uri,
         })),
     )
         .into_response()

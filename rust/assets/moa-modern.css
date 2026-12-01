@@ -52,6 +52,32 @@
   overflow-wrap: anywhere;
 }
 
+.moa-qr-wrap {
+  width: fit-content;
+  margin-inline: auto;
+  padding: 0.85rem;
+  border-radius: 0.75rem;
+  border: 1px solid var(--line, #dfe5dc);
+  background: #ffffff;
+}
+
+.moa-qr-img {
+  display: block;
+  width: 220px;
+  height: 220px;
+  image-rendering: pixelated;
+}
+
+.moa-qr-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.moa-qr-manual {
+  font-size: 0.9rem;
+}
+
 .moa-rust-check {
   display: flex;
   align-items: center;

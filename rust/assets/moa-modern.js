@@ -289,15 +289,43 @@ document.addEventListener('DOMContentLoaded', () => {
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
-        setMsg(data.error || '비밀키 발급에 실패했습니다.', true);
+        setMsg(data.error || '2단계 인증 QR 코드 발급에 실패했습니다.', true);
         return;
       }
       const box = document.getElementById('mfa-enroll-secret');
+      const qrImg = document.getElementById('mfa-qr-img');
+      const otpLink = document.getElementById('mfa-otpauth-link');
       const secEl = document.getElementById('mfa-secret-text');
       const uriEl = document.getElementById('mfa-uri-text');
+      const confCode = document.getElementById('mfa-conf-code');
+      if (qrImg && typeof data.qr_data_uri === 'string' && data.qr_data_uri.startsWith('data:image/svg+xml;base64,')) {
+        qrImg.src = data.qr_data_uri;
+      }
+      if (otpLink && typeof data.otpauth_uri === 'string' && data.otpauth_uri.startsWith('otpauth://totp/')) {
+        otpLink.href = data.otpauth_uri;
+        otpLink.hidden = false;
+      }
       if (secEl) secEl.textContent = data.secret || '';
       if (uriEl) uriEl.textContent = data.otpauth_uri || '';
       if (box) box.hidden = false;
+      if (confCode) confCode.focus();
+    });
+  }
+
+  const copySecretBtn = document.getElementById('mfa-copy-secret');
+  if (copySecretBtn) {
+    copySecretBtn.addEventListener('click', async () => {
+      const sec = document.getElementById('mfa-secret-text')?.textContent?.trim() || '';
+      if (!sec || !navigator.clipboard?.writeText) {
+        setMsg('수동 비밀키를 직접 복사해 주세요.', true);
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(sec);
+        setMsg('2단계 인증 비밀키를 클립보드에 복사했습니다.', false);
+      } catch {
+        setMsg('클립보드 복사에 실패했습니다. 수동 비밀키를 직접 복사해 주세요.', true);
+      }
     });
   }
 

@@ -1,4 +1,4 @@
-pub const ASSET_VERSION: &str = "m1-1";
+pub const ASSET_VERSION: &str = "m1-2";
 
 /// Shared visual preferences read from allowlisted cookies (`Design.php` compatible).
 #[derive(Debug, Clone)]

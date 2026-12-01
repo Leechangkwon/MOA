@@ -1,9 +1,14 @@
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use hmac::{Hmac, Mac};
+use qrcode::render::svg;
+use qrcode::{EcLevel, QrCode};
 use rand::rngs::OsRng;
 use rand::RngCore;
 use sha1::Sha1;
 
 use crate::security::constant_time_eq;
+use crate::AppError;
 
 type HmacSha1 = Hmac<Sha1>;
 
@@ -131,6 +136,21 @@ pub fn otpauth_uri(username: &str, secret: &str) -> String {
     )
 }
 
+/// Renders an `otpauth://` provisioning URI into an inline-safe SVG data URI for QR scanning.
+pub fn qr_svg_data_uri(uri: &str) -> Result<String, AppError> {
+    let code = QrCode::with_error_correction_level(uri.as_bytes(), EcLevel::M)
+        .map_err(|e| AppError::Internal(format!("qr encode failed: {e}")))?;
+    let svg_xml = code
+        .render::<svg::Color<'_>>()
+        .min_dimensions(220, 220)
+        .quiet_zone(true)
+        .dark_color(svg::Color("#111111"))
+        .light_color(svg::Color("#ffffff"))
+        .build();
+    let encoded = BASE64.encode(svg_xml.as_bytes());
+    Ok(format!("data:image/svg+xml;base64,{encoded}"))
+}
+
 fn percent_encode_ascii(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
@@ -175,5 +195,21 @@ mod tests {
         let uri = otpauth_uri("admin01", &sec);
         assert!(uri.starts_with("otpauth://totp/"));
         assert!(uri.contains(&sec));
+    }
+
+    #[test]
+    fn qr_svg_data_uri_produces_valid_svg_data_url() {
+        let sec = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+        let uri = otpauth_uri("admin01", sec);
+        let data_uri = qr_svg_data_uri(&uri).expect("qr generation should succeed");
+        let b64 = data_uri
+            .strip_prefix("data:image/svg+xml;base64,")
+            .expect("must return SVG base64 data URI");
+        let decoded = BASE64.decode(b64).expect("must be valid base64");
+        let svg_str = String::from_utf8(decoded).expect("must be UTF-8 SVG");
+        assert!(svg_str.contains("<svg"));
+        assert!(svg_str.contains("</svg>"));
+        assert!(svg_str.contains("#111111"));
+        assert!(svg_str.contains("#ffffff"));
     }
 }

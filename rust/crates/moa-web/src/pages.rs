@@ -348,13 +348,23 @@ pub fn render_settings_page(prefs: &DesignPrefs, user: &PageUser) -> String {
 </form>"##
     } else {
         r##"<div id="mfa-enroll-area" class="form">
-  <button id="mfa-enroll-btn" class="btn" type="button">2단계 인증 비밀키 발급</button>
+  <button id="mfa-enroll-btn" class="btn" type="button">2단계 인증 QR 코드 발급</button>
   <div id="mfa-enroll-secret" class="moa-rust-box" hidden>
-    <p>인증 앱(Google Authenticator · Aegis 등)에 아래 비밀키를 등록한 뒤 6자리 코드를 입력하세요.</p>
-    <p><strong>비밀키:</strong> <code id="mfa-secret-text"></code></p>
-    <p><strong>URI:</strong> <code id="mfa-uri-text"></code></p>
+    <p>모바일 인증 앱(Google Authenticator · Aegis · Apple 암호 등)으로 아래 QR 코드를 스캔한 뒤 6자리 코드를 입력하세요.</p>
+    <div class="moa-qr-wrap">
+      <img id="mfa-qr-img" class="moa-qr-img" width="220" height="220" alt="2단계 인증 QR 코드">
+    </div>
+    <div class="moa-qr-actions">
+      <a id="mfa-otpauth-link" class="btn btn--quiet" href="#" hidden>이 기기의 인증 앱으로 열기</a>
+      <button id="mfa-copy-secret" class="btn btn--quiet" type="button">비밀키 복사</button>
+    </div>
+    <details class="moa-qr-manual">
+      <summary>QR 스캔이 안 되나요? 수동 입력용 비밀키 보기</summary>
+      <p><strong>비밀키:</strong> <code id="mfa-secret-text"></code></p>
+      <p><strong>URI:</strong> <code id="mfa-uri-text"></code></p>
+    </details>
     <form id="mfa-confirm-form" class="form" data-moa-form="mfa-confirm">
-      <label class="field" for="mfa-conf-code"><span class="field__label">확인 코드 (6자리)</span><input id="mfa-conf-code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required></label>
+      <label class="field" for="mfa-conf-code"><span class="field__label">확인 코드 (6자리)</span><input id="mfa-conf-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="6자리 숫자" pattern="[0-9]{6}" maxlength="6" required></label>
       <button class="btn" type="submit">2단계 인증 켜기</button>
     </form>
   </div>
@@ -535,5 +545,23 @@ mod tests {
         assert!(html.contains(r#"autocomplete="current-password""#));
         assert!(html.contains(r#"id="otp-field""#));
         assert!(!html.contains(r#"onclick="alert(1)"#));
+    }
+
+    #[test]
+    fn settings_page_contains_qr_enrollment_elements_without_inline_scripts() {
+        let user = PageUser {
+            username: "admin01".to_string(),
+            display_name: Some("관리자".to_string()),
+            role: "Admin".to_string(),
+            mfa_enabled: false,
+            high_contrast: false,
+            can_admin: true,
+        };
+        let html = render_settings_page(&DesignPrefs::default(), &user);
+        assert!(html.contains(r#"id="mfa-qr-img""#));
+        assert!(html.contains(r#"autocomplete="one-time-code""#));
+        assert!(html.contains("moa-modern.js?v=m1-2"));
+        assert!(!html.contains("<script>"));
+        assert!(!html.contains("style=\""));
     }
 }
