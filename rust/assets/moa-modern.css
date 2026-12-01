@@ -1,284 +1,88 @@
-@layer reset, tokens, layout, components, utilities;
+/* Modern Web Guidance progressive enhancements layered cleanly on top of app.css + moa.css */
 
-@layer reset {
+.skip {
+  position: absolute;
+  inset-inline-start: 0.75rem;
+  inset-block-start: -4rem;
+  background: var(--primary, #28624e);
+  color: var(--primary-fg, #ffffff);
+  padding: 0.5rem 0.875rem;
+  border-radius: 0.5rem;
+  font-weight: 600;
+  text-decoration: none;
+  z-index: 200;
+}
+.skip:focus-visible {
+  inset-block-start: 0.75rem;
+}
+
+.field:has(:user-invalid) input,
+.field:has([aria-invalid="true"]) input {
+  border-color: #b91c1c;
+}
+
+.moa-field-err {
+  color: #b91c1c;
+  font-size: 0.85rem;
+  min-block-size: 1.1em;
+}
+
+.moa-rust-main {
+  padding-block: 1.5rem 3rem;
+  display: grid;
+  gap: 1.25rem;
+}
+
+.moa-rust-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+  gap: 1.25rem;
+}
+
+.moa-rust-box {
+  padding: 1rem;
+  border-radius: 0.75rem;
+  border: 1px solid var(--line, #dfe5dc);
+  background: var(--surface-2, #f3f5ef);
+  display: grid;
+  gap: 0.75rem;
+}
+
+.moa-rust-box code {
+  overflow-wrap: anywhere;
+}
+
+.moa-rust-check {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  cursor: pointer;
+}
+
+.moa-rust-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.moa-rust-table th,
+.moa-rust-table td {
+  text-align: left;
+  padding: 0.65rem 0.75rem;
+  border-bottom: 1px solid var(--line, #dfe5dc);
+}
+
+.moa-rust-pager {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-block-start: 1rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
-    box-sizing: border-box;
-  }
-  html {
-    -webkit-text-size-adjust: 100%;
-    text-size-adjust: 100%;
-  }
-  body {
-    margin: 0;
-    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans KR", sans-serif;
-    line-height: 1.55;
-    background: var(--moa-bg);
-    color: var(--moa-text);
-  }
-  h1, h2, h3, p {
-    margin-block: 0;
-  }
-}
-
-@layer tokens {
-  :root {
-    --moa-bg: #f7f8fa;
-    --moa-surface: #ffffff;
-    --moa-surface-alt: #f0f2f6;
-    --moa-text: #111827;
-    --moa-muted: #4b5563;
-    --moa-border: #d1d5db;
-    --moa-accent: #1d4ed8;
-    --moa-accent-text: #ffffff;
-    --moa-danger: #b91c1c;
-    --moa-danger-bg: #fef2f2;
-    --moa-focus: #2563eb;
-    --moa-radius: 0.625rem;
-    --moa-space-1: 0.375rem;
-    --moa-space-2: 0.75rem;
-    --moa-space-3: 1rem;
-    --moa-space-4: 1.5rem;
-    --moa-space-5: 2.25rem;
-  }
-
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --moa-bg: #0f141c;
-      --moa-surface: #171e29;
-      --moa-surface-alt: #1f2937;
-      --moa-text: #f3f4f6;
-      --moa-muted: #cbd5e1;
-      --moa-border: #334155;
-      --moa-accent: #60a5fa;
-      --moa-accent-text: #0b1120;
-      --moa-danger: #fca5a5;
-      --moa-danger-bg: #450a0a;
-      --moa-focus: #93c5fd;
-    }
-  }
-
-  :root[data-contrast="high"] {
-    --moa-bg: #000000;
-    --moa-surface: #0a0a0a;
-    --moa-surface-alt: #171717;
-    --moa-text: #ffffff;
-    --moa-muted: #e5e5e5;
-    --moa-border: #ffffff;
-    --moa-accent: #fde047;
-    --moa-accent-text: #000000;
-    --moa-danger: #ff8a8a;
-    --moa-focus: #fde047;
-  }
-}
-
-@layer layout {
-  .moa-container {
-    width: min(64rem, 100% - 2rem);
-    margin-inline: auto;
-  }
-
-  .moa-header {
-    border-block-end: 1px solid var(--moa-border);
-    background: var(--moa-surface);
-  }
-
-  .moa-header__inner {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--moa-space-3);
-    padding-block: var(--moa-space-2);
-    min-block-size: 3.5rem;
-  }
-
-  .moa-brand {
-    font-weight: 700;
-    font-size: 1.125rem;
-    color: var(--moa-text);
-    text-decoration: none;
-  }
-
-  .moa-nav {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--moa-space-3);
-  }
-
-  .moa-nav a {
-    color: var(--moa-text);
-    text-decoration: none;
-    padding: 0.375rem 0.5rem;
-    border-radius: 0.375rem;
-  }
-
-  .moa-main {
-    padding-block: var(--moa-space-5);
-    display: grid;
-    gap: var(--moa-space-4);
-  }
-
-  .moa-footer {
-    border-block-start: 1px solid var(--moa-border);
-    padding-block: var(--moa-space-3);
-    color: var(--moa-muted);
-    font-size: 0.875rem;
-  }
-}
-
-@layer components {
-  .skip-link {
-    position: absolute;
-    inset-inline-start: 0.75rem;
-    inset-block-start: -4rem;
-    background: var(--moa-accent);
-    color: var(--moa-accent-text);
-    padding: 0.5rem 0.875rem;
-    border-radius: 0.375rem;
-    font-weight: 600;
-    text-decoration: none;
-    z-index: 100;
-  }
-  .skip-link:focus-visible {
-    inset-block-start: 0.75rem;
-  }
-
-  :focus-visible {
-    outline: 3px solid var(--moa-focus);
-    outline-offset: 2px;
-  }
-
-  .moa-hero,
-  .moa-card,
-  .moa-auth-card {
-    background: var(--moa-surface);
-    border: 1px solid var(--moa-border);
-    border-radius: var(--moa-radius);
-    padding: var(--moa-space-4);
-    display: grid;
-    gap: var(--moa-space-2);
-  }
-
-  .moa-auth-card {
-    max-width: 30rem;
-    width: 100%;
-    margin-inline: auto;
-  }
-
-  .moa-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
-    gap: var(--moa-space-3);
-  }
-
-  .moa-badge {
-    display: inline-block;
-    width: fit-content;
-    font-size: 0.8125rem;
-    font-weight: 600;
-    padding: 0.2rem 0.6rem;
-    border-radius: 999px;
-    background: var(--moa-surface-alt);
-    border: 1px solid var(--moa-border);
-  }
-
-  .moa-lead,
-  .moa-muted,
-  .moa-hint,
-  .moa-meta {
-    color: var(--moa-muted);
-  }
-
-  .moa-hint,
-  .moa-meta {
-    font-size: 0.875rem;
-  }
-
-  .moa-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--moa-space-2);
-    margin-block-start: var(--moa-space-1);
-  }
-
-  .moa-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-block-size: 2.75rem;
-    padding: 0.5rem 1rem;
-    border-radius: 0.5rem;
-    border: 1px solid var(--moa-border);
-    font-size: 1rem;
-    font-weight: 600;
-    text-decoration: none;
-    cursor: pointer;
-    background: var(--moa-surface-alt);
-    color: var(--moa-text);
-  }
-
-  .moa-btn--primary {
-    background: var(--moa-accent);
-    color: var(--moa-accent-text);
-    border-color: var(--moa-accent);
-  }
-
-  .moa-form {
-    display: grid;
-    gap: var(--moa-space-3);
-  }
-
-  .moa-field {
-    display: grid;
-    gap: var(--moa-space-1);
-  }
-
-  .moa-field label {
-    font-weight: 600;
-  }
-
-  .moa-field input {
-    min-block-size: 2.75rem;
-    padding: 0.5rem 0.75rem;
-    border: 1px solid var(--moa-border);
-    border-radius: 0.5rem;
-    background: var(--moa-surface);
-    color: var(--moa-text);
-    font-size: 1rem;
-  }
-
-  .moa-field:has(:user-invalid) input,
-  .moa-field:has([aria-invalid="true"]) input {
-    border-color: var(--moa-danger);
-  }
-
-  .moa-error {
-    color: var(--moa-danger);
-    font-size: 0.875rem;
-    min-block-size: 1.25rem;
-  }
-
-  .moa-alert {
-    padding: var(--moa-space-2) var(--moa-space-3);
-    border-radius: 0.5rem;
-    border: 1px solid var(--moa-danger);
-    background: var(--moa-danger-bg);
-    color: var(--moa-danger);
-    font-size: 0.9375rem;
-  }
-}
-
-@layer utilities {
-  .moa-offscreen {
-    content-visibility: auto;
-    contain-intrinsic-size: auto 12rem;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after {
-      animation-duration: 0.01ms !important;
-      animation-iteration-count: 1 !important;
-      transition-duration: 0.01ms !important;
-      scroll-behavior: auto !important;
-    }
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

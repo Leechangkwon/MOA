@@ -1,3 +1,5 @@
+pub mod audit;
+pub mod auth;
 pub mod models;
 
 use std::time::Duration;

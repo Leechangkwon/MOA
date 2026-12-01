@@ -23,6 +23,9 @@ pub struct AppConfig {
     pub storage_dir: PathBuf,
     pub audit_log_file: PathBuf,
     pub assets_dir: PathBuf,
+    pub public_assets_dir: PathBuf,
+    pub session_idle_min: i64,
+    pub session_max_hours: i64,
     pub trusted_proxy_ips: Vec<IpAddr>,
 }
 
@@ -40,6 +43,9 @@ impl fmt::Debug for AppConfig {
             .field("storage_dir", &self.storage_dir)
             .field("audit_log_file", &self.audit_log_file)
             .field("assets_dir", &self.assets_dir)
+            .field("public_assets_dir", &self.public_assets_dir)
+            .field("session_idle_min", &self.session_idle_min)
+            .field("session_max_hours", &self.session_max_hours)
             .field("trusted_proxy_ips", &self.trusted_proxy_ips)
             .finish()
     }
@@ -64,7 +70,8 @@ impl AppConfig {
     pub fn parse_str(raw: &str) -> Result<Self, ConfigError> {
         let vars = parse_env_lines(raw);
 
-        let bind_addr = get_optional(&vars, "BIND_ADDR").unwrap_or_else(|| "127.0.0.1:8080".to_string());
+        let bind_addr =
+            get_optional(&vars, "BIND_ADDR").unwrap_or_else(|| "127.0.0.1:8080".to_string());
         let app_url = require_non_empty(&vars, "APP_URL")?;
         validate_app_url(&app_url)?;
 
@@ -74,7 +81,9 @@ impl AppConfig {
             .parse()
             .map_err(|_| ConfigError::InvalidValue("DB_PORT는 1~65535 정수여야 합니다".to_string()))?;
         if db_port == 0 {
-            return Err(ConfigError::InvalidValue("DB_PORT는 1~65535 정수여야 합니다".to_string()));
+            return Err(ConfigError::InvalidValue(
+                "DB_PORT는 1~65535 정수여야 합니다".to_string(),
+            ));
         }
         let db_name = require_non_empty(&vars, "DB_NAME")?;
         let db_user = require_non_empty(&vars, "DB_USER")?;
@@ -89,9 +98,22 @@ impl AppConfig {
 
         let storage_dir = PathBuf::from(require_non_empty(&vars, "STORAGE_DIR")?);
         let audit_log_file = PathBuf::from(require_non_empty(&vars, "AUDIT_LOG_FILE")?);
-        let assets_dir = PathBuf::from(
-            get_optional(&vars, "ASSETS_DIR").unwrap_or_else(|| "assets".to_string()),
+        let assets_dir =
+            PathBuf::from(get_optional(&vars, "ASSETS_DIR").unwrap_or_else(|| "assets".to_string()));
+        let public_assets_dir = PathBuf::from(
+            get_optional(&vars, "PUBLIC_ASSETS_DIR").unwrap_or_else(|| "../public/assets".to_string()),
         );
+
+        let session_idle_min = parse_positive_i64(
+            get_optional(&vars, "SESSION_IDLE_MIN").as_deref(),
+            30,
+            "SESSION_IDLE_MIN",
+        )?;
+        let session_max_hours = parse_positive_i64(
+            get_optional(&vars, "SESSION_MAX_HOURS").as_deref(),
+            8,
+            "SESSION_MAX_HOURS",
+        )?;
 
         let trusted_raw =
             get_optional(&vars, "TRUSTED_PROXY_IPS").unwrap_or_else(|| "127.0.0.1,::1".to_string());
@@ -109,9 +131,31 @@ impl AppConfig {
             storage_dir,
             audit_log_file,
             assets_dir,
+            public_assets_dir,
+            session_idle_min,
+            session_max_hours,
             trusted_proxy_ips,
         })
     }
+
+    pub fn is_https(&self) -> bool {
+        self.app_url.starts_with("https://")
+    }
+}
+
+fn parse_positive_i64(raw: Option<&str>, default: i64, name: &str) -> Result<i64, ConfigError> {
+    let Some(val) = raw else {
+        return Ok(default);
+    };
+    let parsed: i64 = val
+        .parse()
+        .map_err(|_| ConfigError::InvalidValue(format!("{name}은 양의 정수여야 합니다")))?;
+    if parsed <= 0 {
+        return Err(ConfigError::InvalidValue(format!(
+            "{name}은 1 이상이어야 합니다"
+        )));
+    }
+    Ok(parsed)
 }
 
 fn parse_env_lines(raw: &str) -> HashMap<String, String> {
@@ -183,7 +227,9 @@ fn parse_ip_list(raw: &str) -> Result<Vec<IpAddr>, ConfigError> {
             continue;
         }
         let ip: IpAddr = trimmed.parse().map_err(|_| {
-            ConfigError::InvalidValue(format!("TRUSTED_PROXY_IPS에 유효하지 않은 IP가 있습니다: {trimmed}"))
+            ConfigError::InvalidValue(format!(
+                "TRUSTED_PROXY_IPS에 유효하지 않은 IP가 있습니다: {trimmed}"
+            ))
         })?;
         ips.push(ip);
     }
@@ -198,7 +244,7 @@ mod tests {
         r#"
 # sample comment
 BIND_ADDR=127.0.0.1:8080
-APP_URL="https://qaredi.com/"
+APP_URL="https://moa.qaredi.com/"
 DB_HOST=127.0.0.1
 DB_PORT=5432
 DB_NAME=tbox_re
@@ -208,6 +254,9 @@ APP_SECRET=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 STORAGE_DIR=/var/lib/tbox-v2/storage
 AUDIT_LOG_FILE=/var/log/tbox-v2/audit.log
 ASSETS_DIR=/srv/moa/rust/assets
+PUBLIC_ASSETS_DIR=/srv/moa/public/assets
+SESSION_IDLE_MIN=30
+SESSION_MAX_HOURS=8
 TRUSTED_PROXY_IPS=127.0.0.1,::1
 "#
     }
@@ -215,8 +264,10 @@ TRUSTED_PROXY_IPS=127.0.0.1,::1
     #[test]
     fn parses_valid_env_and_redacts_secrets() {
         let cfg = AppConfig::parse_str(sample_env()).expect("valid env must parse");
-        assert_eq!(cfg.app_url, "https://qaredi.com");
+        assert_eq!(cfg.app_url, "https://moa.qaredi.com");
         assert_eq!(cfg.db_port, 5432);
+        assert_eq!(cfg.session_idle_min, 30);
+        assert_eq!(cfg.session_max_hours, 8);
         assert_eq!(cfg.trusted_proxy_ips.len(), 2);
 
         let dbg = format!("{cfg:?}");
@@ -227,7 +278,7 @@ TRUSTED_PROXY_IPS=127.0.0.1,::1
 
     #[test]
     fn fails_closed_on_missing_required_key() {
-        let env = "APP_URL=https://qaredi.com\nDB_HOST=127.0.0.1\n";
+        let env = "APP_URL=https://moa.qaredi.com\nDB_HOST=127.0.0.1\n";
         let err = AppConfig::parse_str(env).expect_err("missing keys must fail");
         assert!(matches!(err, ConfigError::MissingKey(_)));
     }

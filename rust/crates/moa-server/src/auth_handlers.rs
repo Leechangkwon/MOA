@@ -1,0 +1,693 @@
+use axum::extract::{Extension, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Json, Response};
+use chrono::Utc;
+use moa_core::authz::{can_admin, can_manage_org, can_manage_users, can_view_audit};
+use moa_core::security::{
+    csrf_token, hash_argon2id_password, random_hex_token, sha256_hex, validate_new_password,
+    validate_username, verify_argon2id_or_dummy, verify_argon2id_password, MAX_PASSWORD_BYTES,
+};
+use moa_core::totp;
+use moa_db::audit::AuditInput;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+use crate::middleware::{
+    append_clear_session_cookies, append_session_cookies, resolve_session, verify_csrf_header,
+    RequestContext,
+};
+use crate::router::AppState;
+
+#[derive(Deserialize)]
+pub struct LoginRequest {
+    pub username: String,
+    pub password: String,
+    #[serde(default)]
+    pub otp: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct PasswordChangeRequest {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+#[derive(Deserialize)]
+pub struct MfaConfirmRequest {
+    pub code: String,
+}
+
+#[derive(Deserialize)]
+pub struct MfaDisableRequest {
+    pub password: String,
+    pub code: String,
+}
+
+#[derive(Deserialize)]
+pub struct SettingsPatchRequest {
+    pub high_contrast: bool,
+}
+
+#[derive(Serialize)]
+struct ErrorJson<'a> {
+    error: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mfa_required: Option<bool>,
+}
+
+#[derive(Serialize)]
+pub struct UserPublic {
+    pub id: i64,
+    pub username: String,
+    pub display_name: Option<String>,
+    pub role: String,
+    pub mfa_enabled: bool,
+    pub high_contrast: bool,
+    pub can_admin: bool,
+    pub can_manage_users: bool,
+    pub can_manage_org: bool,
+    pub can_view_audit: bool,
+}
+
+fn user_public(u: &moa_db::models::UserRow) -> UserPublic {
+    UserPublic {
+        id: u.id,
+        username: u.username.clone(),
+        display_name: u.display_name.clone(),
+        role: u.role.clone(),
+        mfa_enabled: u.mfa_enabled,
+        high_contrast: u.high_contrast,
+        can_admin: can_admin(&u.role),
+        can_manage_users: can_manage_users(&u.role),
+        can_manage_org: can_manage_org(&u.role),
+        can_view_audit: can_view_audit(&u.role),
+    }
+}
+
+fn json_err(status: StatusCode, msg: &'static str) -> Response {
+    (
+        status,
+        Json(ErrorJson {
+            error: msg,
+            mfa_required: None,
+        }),
+    )
+        .into_response()
+}
+
+pub async fn post_login(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Json(payload): Json<LoginRequest>,
+) -> Response {
+    let username = payload.username.trim().to_string();
+    let password = payload.password;
+    let otp = payload.otp.as_deref().map(str::trim).unwrap_or("");
+
+    if !validate_username(&username) || password.is_empty() || password.len() > MAX_PASSWORD_BYTES {
+        let _ = verify_argon2id_or_dummy("invalid", None);
+        let _ = state
+            .db
+            .insert_audit_log(
+                &AuditInput {
+                    request_id: ctx.request_id,
+                    actor_id: None,
+                    actor_name: Some(&username),
+                    actor_role: None,
+                    action: "auth.login",
+                    target_type: Some("user"),
+                    target_id: None,
+                    target_name: Some(&username),
+                    access_level: None,
+                    result: "deny",
+                    reason: Some("invalid_input"),
+                    ip: ctx.client_ip.as_deref(),
+                    user_agent: ctx.user_agent.as_deref(),
+                    detail: None,
+                    summary: "로그인 거부 (잘못된 입력 형식)",
+                },
+                &state.config.audit_log_file,
+            )
+            .await;
+        return json_err(StatusCode::UNAUTHORIZED, "아이디 또는 비밀번호가 올바르지 않습니다");
+    }
+
+    let user = match state.db.find_user_by_username(&username).await {
+        Ok(Some(u)) => u,
+        Ok(None) => {
+            let _ = verify_argon2id_or_dummy(&password, None);
+            let _ = state
+                .db
+                .insert_audit_log(
+                    &AuditInput {
+                        request_id: ctx.request_id,
+                        actor_id: None,
+                        actor_name: Some(&username),
+                        actor_role: None,
+                        action: "auth.login",
+                        target_type: Some("user"),
+                        target_id: None,
+                        target_name: Some(&username),
+                        access_level: None,
+                        result: "deny",
+                        reason: Some("invalid_credentials"),
+                        ip: ctx.client_ip.as_deref(),
+                        user_agent: ctx.user_agent.as_deref(),
+                        detail: None,
+                        summary: "로그인 실패 (아이디 또는 비밀번호 불일치)",
+                    },
+                    &state.config.audit_log_file,
+                )
+                .await;
+            return json_err(StatusCode::UNAUTHORIZED, "아이디 또는 비밀번호가 올바르지 않습니다");
+        }
+        Err(err) => {
+            tracing::error!(request_id = %ctx.request_id, error = %err, "login lookup failed");
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
+        }
+    };
+
+    if let Some(locked_until) = user.locked_until {
+        if locked_until > Utc::now() {
+            let _ = state
+                .db
+                .insert_audit_log(
+                    &AuditInput {
+                        request_id: ctx.request_id,
+                        actor_id: Some(user.id),
+                        actor_name: Some(&user.username),
+                        actor_role: Some(&user.role),
+                        action: "auth.login",
+                        target_type: Some("user"),
+                        target_id: Some(user.id),
+                        target_name: Some(&user.username),
+                        access_level: None,
+                        result: "deny",
+                        reason: Some("account_locked"),
+                        ip: ctx.client_ip.as_deref(),
+                        user_agent: ctx.user_agent.as_deref(),
+                        detail: None,
+                        summary: "로그인 거부 (계정 일시 잠금)",
+                    },
+                    &state.config.audit_log_file,
+                )
+                .await;
+            return json_err(
+                StatusCode::LOCKED,
+                "로그인 시도가 많아 계정이 잠시 잠겼습니다. 10분 뒤 다시 시도하세요",
+            );
+        }
+    }
+
+    let is_expired = user.expires_at.is_some_and(|exp| exp <= Utc::now());
+    if !user.is_active || is_expired {
+        let _ = verify_argon2id_or_dummy(&password, None);
+        let _ = state
+            .db
+            .insert_audit_log(
+                &AuditInput {
+                    request_id: ctx.request_id,
+                    actor_id: Some(user.id),
+                    actor_name: Some(&user.username),
+                    actor_role: Some(&user.role),
+                    action: "auth.login",
+                    target_type: Some("user"),
+                    target_id: Some(user.id),
+                    target_name: Some(&user.username),
+                    access_level: None,
+                    result: "deny",
+                    reason: Some("inactive_or_expired"),
+                    ip: ctx.client_ip.as_deref(),
+                    user_agent: ctx.user_agent.as_deref(),
+                    detail: None,
+                    summary: "로그인 거부 (비활성 또는 만료된 계정)",
+                },
+                &state.config.audit_log_file,
+            )
+            .await;
+        return json_err(StatusCode::UNAUTHORIZED, "아이디 또는 비밀번호가 올바르지 않습니다");
+    }
+
+    if !verify_argon2id_password(&password, &user.password_hash) {
+        let _ = state.db.record_failed_login(user.id).await;
+        let _ = state
+            .db
+            .insert_audit_log(
+                &AuditInput {
+                    request_id: ctx.request_id,
+                    actor_id: Some(user.id),
+                    actor_name: Some(&user.username),
+                    actor_role: Some(&user.role),
+                    action: "auth.login",
+                    target_type: Some("user"),
+                    target_id: Some(user.id),
+                    target_name: Some(&user.username),
+                    access_level: None,
+                    result: "deny",
+                    reason: Some("bad_password"),
+                    ip: ctx.client_ip.as_deref(),
+                    user_agent: ctx.user_agent.as_deref(),
+                    detail: None,
+                    summary: "로그인 실패 (비밀번호 불일치)",
+                },
+                &state.config.audit_log_file,
+            )
+            .await;
+        return json_err(StatusCode::UNAUTHORIZED, "아이디 또는 비밀번호가 올바르지 않습니다");
+    }
+
+    let mut matched_mfa_step: Option<i64> = None;
+    if user.mfa_enabled {
+        if otp.is_empty() {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(ErrorJson {
+                    error: "2단계 인증 코드를 입력해 주세요",
+                    mfa_required: Some(true),
+                }),
+            )
+                .into_response();
+        }
+        let Some(secret) = user.mfa_secret.as_deref() else {
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
+        };
+        let now = Utc::now().timestamp();
+        let step = totp::verify_step(secret, otp, 0, now);
+        let reused = step.is_some_and(|s| user.mfa_last_step.is_some_and(|last| s <= last));
+        if step.is_none() || reused {
+            let _ = state.db.record_failed_login(user.id).await;
+            let _ = state
+                .db
+                .insert_audit_log(
+                    &AuditInput {
+                        request_id: ctx.request_id,
+                        actor_id: Some(user.id),
+                        actor_name: Some(&user.username),
+                        actor_role: Some(&user.role),
+                        action: "auth.login",
+                        target_type: Some("user"),
+                        target_id: Some(user.id),
+                        target_name: Some(&user.username),
+                        access_level: None,
+                        result: "deny",
+                        reason: Some(if reused { "mfa_code_reused" } else { "bad_mfa_code" }),
+                        ip: ctx.client_ip.as_deref(),
+                        user_agent: ctx.user_agent.as_deref(),
+                        detail: None,
+                        summary: "로그인 실패 (2단계 인증 코드 오류)",
+                    },
+                    &state.config.audit_log_file,
+                )
+                .await;
+            return json_err(StatusCode::UNAUTHORIZED, "인증 코드가 올바르지 않거나 이미 사용되었습니다");
+        }
+        matched_mfa_step = step;
+    }
+
+    if let Err(err) = state.db.record_login_success(user.id, matched_mfa_step).await {
+        tracing::error!(request_id = %ctx.request_id, error = %err, "record_login_success failed");
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
+    }
+
+    let raw_token = random_hex_token(32);
+    let session_hash = sha256_hex(raw_token.as_bytes());
+    if let Err(err) = state
+        .db
+        .create_session(
+            &session_hash,
+            user.id,
+            state.config.session_max_hours,
+            ctx.client_ip.as_deref(),
+            ctx.user_agent.as_deref(),
+        )
+        .await
+    {
+        tracing::error!(request_id = %ctx.request_id, error = %err, "create_session failed");
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
+    }
+
+    let _ = state
+        .db
+        .insert_audit_log(
+            &AuditInput {
+                request_id: ctx.request_id,
+                actor_id: Some(user.id),
+                actor_name: Some(&user.username),
+                actor_role: Some(&user.role),
+                action: "auth.login",
+                target_type: Some("user"),
+                target_id: Some(user.id),
+                target_name: Some(&user.username),
+                access_level: None,
+                result: "allow",
+                reason: None,
+                ip: ctx.client_ip.as_deref(),
+                user_agent: ctx.user_agent.as_deref(),
+                detail: None,
+                summary: "로그인 성공",
+            },
+            &state.config.audit_log_file,
+        )
+        .await;
+
+    let csrf = csrf_token(&session_hash, &state.config.app_secret);
+    let mut res = (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "user": user_public(&user),
+            "csrf_token": csrf,
+        })),
+    )
+        .into_response();
+    append_session_cookies(res.headers_mut(), &raw_token, state.config.is_https());
+    res
+}
+
+pub async fn post_logout(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(sess) = resolve_session(&state, &headers).await else {
+        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
+    };
+    if !verify_csrf_header(&headers, &sess.session_id, &state.config.app_secret) {
+        return json_err(StatusCode::FORBIDDEN, "요청 검증에 실패했습니다");
+    }
+
+    let _ = state.db.delete_session(&sess.session_id).await;
+    let _ = state
+        .db
+        .insert_audit_log(
+            &AuditInput {
+                request_id: ctx.request_id,
+                actor_id: Some(sess.user.id),
+                actor_name: Some(&sess.user.username),
+                actor_role: Some(&sess.user.role),
+                action: "auth.logout",
+                target_type: Some("user"),
+                target_id: Some(sess.user.id),
+                target_name: Some(&sess.user.username),
+                access_level: None,
+                result: "allow",
+                reason: None,
+                ip: ctx.client_ip.as_deref(),
+                user_agent: ctx.user_agent.as_deref(),
+                detail: None,
+                summary: "로그아웃",
+            },
+            &state.config.audit_log_file,
+        )
+        .await;
+
+    let mut res = (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response();
+    append_clear_session_cookies(res.headers_mut(), state.config.is_https());
+    res
+}
+
+pub async fn get_me(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(sess) = resolve_session(&state, &headers).await else {
+        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
+    };
+    let csrf = csrf_token(&sess.session_id, &state.config.app_secret);
+    let perms = state
+        .db
+        .list_permissions(&sess.user.role)
+        .await
+        .unwrap_or_default();
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "user": user_public(&sess.user),
+            "csrf_token": csrf,
+            "permissions": perms,
+        })),
+    )
+        .into_response()
+}
+
+pub async fn post_change_password(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Json(payload): Json<PasswordChangeRequest>,
+) -> Response {
+    let Some(sess) = resolve_session(&state, &headers).await else {
+        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
+    };
+    if !verify_csrf_header(&headers, &sess.session_id, &state.config.app_secret) {
+        return json_err(StatusCode::FORBIDDEN, "요청 검증에 실패했습니다");
+    }
+
+    if !verify_argon2id_password(&payload.current_password, &sess.user.password_hash) {
+        let _ = state.db.record_failed_login(sess.user.id).await;
+        return json_err(StatusCode::UNAUTHORIZED, "현재 비밀번호가 올바르지 않습니다");
+    }
+    if let Err(err) = validate_new_password(&payload.new_password) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorJson {
+                error: err.public_message(),
+                mfa_required: None,
+            }),
+        )
+            .into_response();
+    }
+    if payload.new_password == payload.current_password {
+        return json_err(StatusCode::BAD_REQUEST, "새 비밀번호는 현재 비밀번호와 달라야 합니다");
+    }
+
+    let new_hash = match hash_argon2id_password(&payload.new_password) {
+        Ok(h) => h,
+        Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
+    };
+    if state.db.update_password(sess.user.id, &new_hash).await.is_err() {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
+    }
+
+    let _ = state
+        .db
+        .insert_audit_log(
+            &AuditInput {
+                request_id: ctx.request_id,
+                actor_id: Some(sess.user.id),
+                actor_name: Some(&sess.user.username),
+                actor_role: Some(&sess.user.role),
+                action: "user.password_change",
+                target_type: Some("user"),
+                target_id: Some(sess.user.id),
+                target_name: Some(&sess.user.username),
+                access_level: None,
+                result: "allow",
+                reason: None,
+                ip: ctx.client_ip.as_deref(),
+                user_agent: ctx.user_agent.as_deref(),
+                detail: None,
+                summary: "비밀번호 변경",
+            },
+            &state.config.audit_log_file,
+        )
+        .await;
+
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
+}
+
+pub async fn post_mfa_enroll(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(sess) = resolve_session(&state, &headers).await else {
+        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
+    };
+    if !verify_csrf_header(&headers, &sess.session_id, &state.config.app_secret) {
+        return json_err(StatusCode::FORBIDDEN, "요청 검증에 실패했습니다");
+    }
+    if sess.user.mfa_enabled {
+        return json_err(StatusCode::BAD_REQUEST, "이미 2단계 인증이 켜져 있습니다");
+    }
+
+    let secret = totp::generate_secret();
+    if state
+        .db
+        .set_mfa_secret_pending(sess.user.id, &secret)
+        .await
+        .is_err()
+    {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
+    }
+    let uri = totp::otpauth_uri(&sess.user.username, &secret);
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "secret": secret,
+            "otpauth_uri": uri,
+        })),
+    )
+        .into_response()
+}
+
+pub async fn post_mfa_confirm(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Json(payload): Json<MfaConfirmRequest>,
+) -> Response {
+    let Some(sess) = resolve_session(&state, &headers).await else {
+        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
+    };
+    if !verify_csrf_header(&headers, &sess.session_id, &state.config.app_secret) {
+        return json_err(StatusCode::FORBIDDEN, "요청 검증에 실패했습니다");
+    }
+    let Some(secret) = sess.user.mfa_secret.as_deref() else {
+        return json_err(StatusCode::BAD_REQUEST, "먼저 2단계 인증 비밀키를 발급하세요");
+    };
+    let code = payload.code.trim();
+    let Some(step) = totp::verify_step(secret, code, 0, Utc::now().timestamp()) else {
+        return json_err(StatusCode::BAD_REQUEST, "6자리 인증 코드가 올바르지 않습니다");
+    };
+    if state.db.enable_mfa(sess.user.id, step).await.is_err() {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
+    }
+
+    let _ = state
+        .db
+        .insert_audit_log(
+            &AuditInput {
+                request_id: ctx.request_id,
+                actor_id: Some(sess.user.id),
+                actor_name: Some(&sess.user.username),
+                actor_role: Some(&sess.user.role),
+                action: "user.mfa_enable",
+                target_type: Some("user"),
+                target_id: Some(sess.user.id),
+                target_name: Some(&sess.user.username),
+                access_level: None,
+                result: "allow",
+                reason: None,
+                ip: ctx.client_ip.as_deref(),
+                user_agent: ctx.user_agent.as_deref(),
+                detail: None,
+                summary: "2단계 인증(TOTP) 활성화",
+            },
+            &state.config.audit_log_file,
+        )
+        .await;
+
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
+}
+
+pub async fn post_mfa_disable(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Json(payload): Json<MfaDisableRequest>,
+) -> Response {
+    let Some(sess) = resolve_session(&state, &headers).await else {
+        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
+    };
+    if !verify_csrf_header(&headers, &sess.session_id, &state.config.app_secret) {
+        return json_err(StatusCode::FORBIDDEN, "요청 검증에 실패했습니다");
+    }
+    if sess.user.role == "Admin" {
+        return json_err(StatusCode::FORBIDDEN, "관리자 계정은 2단계 인증을 해제할 수 없습니다");
+    }
+    if !verify_argon2id_password(&payload.password, &sess.user.password_hash) {
+        let _ = state.db.record_failed_login(sess.user.id).await;
+        return json_err(StatusCode::UNAUTHORIZED, "비밀번호가 올바르지 않습니다");
+    }
+    let Some(secret) = sess.user.mfa_secret.as_deref() else {
+        return json_err(StatusCode::BAD_REQUEST, "2단계 인증이 꺼져 있습니다");
+    };
+    let Some(step) = totp::verify_step(secret, payload.code.trim(), 0, Utc::now().timestamp()) else {
+        return json_err(StatusCode::BAD_REQUEST, "인증 코드가 올바르지 않습니다");
+    };
+    if sess.user.mfa_last_step.is_some_and(|last| step <= last) {
+        return json_err(StatusCode::BAD_REQUEST, "이미 사용된 인증 코드입니다");
+    }
+    if state.db.disable_mfa(sess.user.id).await.is_err() {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
+    }
+
+    let _ = state
+        .db
+        .insert_audit_log(
+            &AuditInput {
+                request_id: ctx.request_id,
+                actor_id: Some(sess.user.id),
+                actor_name: Some(&sess.user.username),
+                actor_role: Some(&sess.user.role),
+                action: "user.mfa_disable",
+                target_type: Some("user"),
+                target_id: Some(sess.user.id),
+                target_name: Some(&sess.user.username),
+                access_level: None,
+                result: "allow",
+                reason: None,
+                ip: ctx.client_ip.as_deref(),
+                user_agent: ctx.user_agent.as_deref(),
+                detail: None,
+                summary: "2단계 인증(TOTP) 해제",
+            },
+            &state.config.audit_log_file,
+        )
+        .await;
+
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
+}
+
+pub async fn patch_me_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<SettingsPatchRequest>,
+) -> Response {
+    let Some(sess) = resolve_session(&state, &headers).await else {
+        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
+    };
+    if !verify_csrf_header(&headers, &sess.session_id, &state.config.app_secret) {
+        return json_err(StatusCode::FORBIDDEN, "요청 검증에 실패했습니다");
+    }
+    if state
+        .db
+        .update_high_contrast(sess.user.id, payload.high_contrast)
+        .await
+        .is_err()
+    {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "ok": true, "high_contrast": payload.high_contrast })),
+    )
+        .into_response()
+}
+
+pub async fn get_activity(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(sess) = resolve_session(&state, &headers).await else {
+        return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
+    };
+    let page = q
+        .get("page")
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(1)
+        .max(1);
+    let per_page = 20;
+    match state.db.list_my_activity(sess.user.id, page, per_page).await {
+        Ok((items, total)) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "items": items,
+                "page": page,
+                "per_page": per_page,
+                "total": total,
+            })),
+        )
+            .into_response(),
+        Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
+    }
+}

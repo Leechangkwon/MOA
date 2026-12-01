@@ -1,99 +1,516 @@
-use crate::html::{escape_html, render_shell};
+use crate::html::{
+    escape_html, render_moa_document, render_moa_footer, render_wordmark, DesignPrefs,
+};
 
-/// Public launcher landing page (`GET /`).
-/// Never reads session cookies or emits user-private data before authentication.
-pub fn render_launcher_page(app_url: &str, version: &str) -> String {
-    let safe_url = escape_html(app_url);
-    let safe_ver = escape_html(version);
-    let body = format!(
-        r#"<section class="moa-hero" aria-labelledby="hero-title">
-  <p class="moa-badge">Rust + Modern Web Guidance</p>
-  <h1 id="hero-title">모아 (MOA)</h1>
-  <p class="moa-lead">업무와 자료실과 이야기를 하나의 로그인으로 안전하게 연결합니다.</p>
-  <div class="moa-actions">
-    <a class="moa-btn moa-btn--primary" href="/tbox/login">로그인하여 시작하기</a>
-    <a class="moa-btn moa-btn--secondary" href="/tbox/api/health">서비스 상태 확인</a>
-  </div>
-</section>
-<section class="moa-grid" aria-label="서비스 구성">
-  <article class="moa-card">
-    <h2>자료실 (t-box)</h2>
-    <p>역할·등급 기반 파일 공유, 민감정보 검출, 스트리밍 업로드·미리보기 (M2 예정).</p>
-  </article>
-  <article class="moa-card">
-    <h2>업무 · 문서 · 이야기</h2>
-    <p>SSR 우선 초기 화면과 편집 시 지연 로딩으로 빠른 응답과 안정적인 레이아웃을 제공합니다 (M3 예정).</p>
-  </article>
-  <article class="moa-card">
-    <h2>회의 그림판</h2>
-    <p>Rust 내장 WebSocket 중계기로 300ms 이하 실시간 협업을 목표로 구축 중입니다 (M4 예정).</p>
-  </article>
-</section>
-<p class="moa-meta">서비스 주소: <code>{safe_url}</code> · 코어 버전: <code>{safe_ver}</code></p>"#
-    );
-    render_shell("모아 (MOA)", "launcher", &body)
+#[derive(Debug, Clone)]
+pub struct PageUser {
+    pub username: String,
+    pub display_name: Option<String>,
+    pub role: String,
+    pub mfa_enabled: bool,
+    pub high_contrast: bool,
+    pub can_admin: bool,
 }
 
-/// Accessible, IME-safe login page (`GET /tbox/login`).
-/// Follows Modern Web Guidance Forms rules (`autocomplete`, `<label for>`, `aria-describedby`, native validation).
-pub fn render_login_page(next_path: Option<&str>) -> String {
+impl PageUser {
+    pub fn person_label(&self) -> String {
+        match self.display_name.as_deref().map(str::trim) {
+            Some(name) if !name.is_empty() => format!("{name} ({})", self.username),
+            _ => self.username.clone(),
+        }
+    }
+
+    pub fn role_korean(&self) -> &'static str {
+        match self.role.as_str() {
+            "Admin" => "관리자",
+            "Manager" => "팀장",
+            "Employee" => "직원",
+            "Guest" => "손님",
+            _ => "구성원",
+        }
+    }
+}
+
+fn render_signed_nav(user: &PageUser, active: &str) -> String {
+    let wm = render_wordmark(true, true);
+    let label = escape_html(&user.person_label());
+    let role_kr = escape_html(user.role_korean());
+    let cur = |k: &str| if active == k { r#" aria-current="page""# } else { "" };
+    format!(
+        r##"<header class="moa-nav">
+  <a class="moa-logo" href="/">{wm}<span class="moa-logo-note">우리 회사의 일과 자료를 한곳에 모아.</span></a>
+  <nav aria-label="주 메뉴">
+    <a href="/"{c_home}>모아 홈</a>
+    <a href="/tbox/"{c_files}>자료실</a>
+    <a href="/tbox/activity"{c_act}>내 활동</a>
+    <a class="moa-account" href="/tbox/settings"{c_set}>{label} · {role_kr}</a>
+    <button type="button" class="btn btn--quiet" data-moa-logout>로그아웃</button>
+  </nav>
+</header>"##,
+        c_home = cur("home"),
+        c_files = cur("files"),
+        c_act = cur("activity"),
+        c_set = cur("settings"),
+    )
+}
+
+/// Public landing page (`GET /` when signed out), mirroring `src/views/launcher.php`.
+pub fn render_public_landing(prefs: &DesignPrefs) -> String {
+    let logo_wm = render_wordmark(true, true);
+    let hero_wm = render_wordmark(false, false);
+    let footer = render_moa_footer();
+    let body = format!(
+        r##"<a class="skip" href="#moa-main">본문으로 건너뛰기</a>
+<header class="moa-nav">
+  <a class="moa-logo" href="/">{logo_wm}<span class="moa-logo-note">우리 회사의 일과 자료를 한곳에 모아.</span></a>
+  <nav aria-label="주 메뉴">
+    <a class="btn moa-nav-join" href="/tbox/login">로그인</a>
+  </nav>
+</header>
+<main class="moa-container" id="moa-main" tabindex="-1">
+  <section class="landing-hero" aria-labelledby="landing-title">
+    <p class="home-wordmark" aria-hidden="true">{hero_wm}</p>
+    <h1 id="landing-title">우리 회사의 일과 자료를 한곳에 모아.</h1>
+    <p class="landing-hero__lead">업무 · 자료실 · 메신저 · 우리 공간을 계정 하나로 — 초대받은 동료만 들어올 수 있어요.</p>
+    <div class="landing-hero__actions">
+      <a class="btn" href="/tbox/login">로그인</a>
+      <a class="btn btn--quiet" href="/tbox/api/health">서비스 상태</a>
+    </div>
+  </section>
+  <section class="landing-features" aria-labelledby="landing-features-title">
+    <h2 id="landing-features-title">모아에서 할 수 있는 일</h2>
+    <div class="landing-features__grid">
+      <article class="card card--pad">
+        <div class="landing-features__head">
+          <div><h3>업무</h3><p class="help">작업 · 프로젝트 · 문서</p></div>
+        </div>
+        <p class="landing-features__label">이렇게 써요</p>
+        <ul>
+          <li>오늘 할 일을 중요한 순서로 봐요</li>
+          <li>문서로 진행 상황과 회의록을 남겨요</li>
+          <li>프로젝트 단위로 자료를 정리해요</li>
+        </ul>
+      </article>
+      <article class="card card--pad">
+        <div class="landing-features__head">
+          <div><h3>자료실</h3><p class="help">파일 보관 · 공유</p></div>
+        </div>
+        <p class="landing-features__label">이렇게 써요</p>
+        <ul>
+          <li>팀 · 공개 범위를 정해 파일을 나눠요</li>
+          <li>권한 있는 폴더 트리에서 빠르게 찾아요</li>
+          <li>민감정보·파일 무결성을 자동으로 확인해요</li>
+        </ul>
+      </article>
+      <article class="card card--pad">
+        <div class="landing-features__head">
+          <div><h3>메신저</h3><p class="help">대화 · AI 도움</p></div>
+        </div>
+        <p class="landing-features__label">이렇게 써요</p>
+        <ul>
+          <li>어느 화면에서나 대화를 이어가요</li>
+          <li>모아 AI 에게 묻고 글을 다듬어요</li>
+        </ul>
+      </article>
+      <article class="card card--pad">
+        <div class="landing-features__head">
+          <div><h3>우리 공간</h3><p class="help">모임 · 자유 · 익명게시판</p></div>
+        </div>
+        <p class="landing-features__label">이렇게 써요</p>
+        <ul>
+          <li>공지와 자유게시판으로 소식을 나눠요</li>
+          <li>회의 그림판으로 실시간 함께 그려요</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+  <section class="landing-steps" aria-labelledby="landing-steps-title">
+    <h2 id="landing-steps-title">이렇게 시작해요</h2>
+    <ol>
+      <li><span class="landing-steps__num" aria-hidden="true">1</span><div><h3>계정 확인</h3><p>기존 Qaredi 아이디와 비밀번호를 그대로 사용할 수 있습니다.</p></div></li>
+      <li><span class="landing-steps__num" aria-hidden="true">2</span><div><h3>2단계 인증 보호</h3><p>일회용 인증 앱(TOTP)과 세션 보호로 안전하게 로그인해요.</p></div></li>
+      <li><span class="landing-steps__num" aria-hidden="true">3</span><div><h3>모아 홈에서 시작</h3><p>자료실 · 내 활동 · 계정 설정을 한 곳에서 바로 이용해요.</p></div></li>
+    </ol>
+  </section>
+  <section class="landing-trust" aria-labelledby="landing-trust-title">
+    <h2 id="landing-trust-title">안전하게 써요</h2>
+    <ul>
+      <li><span>초대받은 사람만 로그인해 사용해요</span></li>
+      <li><span>로그인 보호 — Argon2id · 일회용 비밀번호(TOTP)</span></li>
+      <li><span>역할 · 팀 · 공개 범위로 볼 사람을 정해요</span></li>
+      <li><span>누가 언제 무엇을 했는지 감사 로그로 기록해요</span></li>
+    </ul>
+  </section>
+  <section class="landing-faq" aria-labelledby="landing-faq-title">
+    <h2 id="landing-faq-title">자주 묻는 질문</h2>
+    <details><summary>기존 Qaredi 계정을 그대로 쓰나요?</summary><p>네. 기존 Argon2id 비밀번호와 TOTP 2단계 인증 규격이 호환됩니다.</p></details>
+    <details><summary>내 파일과 글은 누가 보나요?</summary><p>설정한 공개 범위와 역할 권한 안의 사람만 볼 수 있습니다.</p></details>
+  </section>
+</main>
+{footer}"##
+    );
+    render_moa_document(
+        "모아 — 우리 회사의 일과 자료를 한곳에",
+        prefs,
+        r#" class="moa-site moa-home" data-base="/tbox" data-community-base="/community" data-signed="no""#,
+        &body,
+    )
+}
+
+/// Authenticated MOA home (`GET /` when signed in).
+pub fn render_authenticated_home(
+    prefs: &DesignPrefs,
+    user: &PageUser,
+    file_count: i64,
+    folder_count: i64,
+) -> String {
+    let nav = render_signed_nav(user, "home");
+    let footer = render_moa_footer();
+    let name = escape_html(&user.person_label());
+    let role_kr = escape_html(user.role_korean());
+    let mfa_badge = if user.mfa_enabled {
+        "2단계 인증 켜짐"
+    } else {
+        "2단계 인증 꺼짐 (설정 권장)"
+    };
+    let admin_card = if user.can_admin {
+        r##"<a class="moa-service-card" data-service="spaces" href="/tbox/activity">
+  <span class="moa-service-label">관리자 · 감사</span>
+  <h3>내 활동과 감사 기록</h3>
+  <p>로그인·보안 변경 이력을<br>투명하게 확인합니다.</p>
+  <span class="moa-service-go">활동 보기 <b aria-hidden="true">↗</b></span>
+</a>"##
+    } else {
+        ""
+    };
+
+    let body = format!(
+        r##"<a class="skip" href="#moa-main">본문으로 건너뛰기</a>
+{nav}
+<main class="moa-container" id="moa-main" tabindex="-1">
+  <section class="moa-workspace-banner" aria-labelledby="moa-banner-title">
+    <div>
+      <p class="moa-kicker">모아 홈 · {role_kr}</p>
+      <h1 id="moa-banner-title">{name} 님, 오늘도 차분하게 시작하세요.</h1>
+      <p>{mfa_badge} · 자료실 파일 {file_count}개 · 폴더 {folder_count}개</p>
+    </div>
+    <a href="/tbox/">자료실 열기 ↗</a>
+  </section>
+  <section class="moa-choose" aria-labelledby="moa-services-title">
+    <div class="moa-section-head">
+      <div><p class="moa-kicker">하나의 계정, 연결된 도구</p><h2 id="moa-services-title">지금 하려는 일에 맞게.</h2></div>
+    </div>
+    <nav class="moa-services" aria-label="서비스 선택">
+      <a class="moa-service-card" data-service="library" href="/tbox/">
+        <span class="moa-service-label">자료실</span>
+        <h3>팀 파일을 함께 써요</h3>
+        <p>보관 중인 파일 {file_count}개,<br>폴더 {folder_count}개를 확인합니다 (M2에서 목록·업로드 연결).</p>
+        <span class="moa-service-go">자료실 열기 <b aria-hidden="true">↗</b></span>
+      </a>
+      <a class="moa-service-card" data-service="assistant" href="/tbox/settings">
+        <span class="moa-service-label">내 계정</span>
+        <h3>비밀번호 · 2단계 인증</h3>
+        <p>비밀번호 변경, 인증 앱(TOTP) 등록,<br>고대비 화면 설정을 관리합니다.</p>
+        <span class="moa-service-go">계정 설정 <b aria-hidden="true">↗</b></span>
+      </a>
+      <a class="moa-service-card" data-service="work" href="/tbox/activity">
+        <span class="moa-service-label">내 활동</span>
+        <h3>최근 로그인 · 보안 기록</h3>
+        <p>내가 수행한 로그인·설정 변경<br>감사 이력을 확인합니다.</p>
+        <span class="moa-service-go">내 활동 보기 <b aria-hidden="true">↗</b></span>
+      </a>
+      {admin_card}
+    </nav>
+  </section>
+  <p id="msg" class="msg" role="alert" aria-live="polite"></p>
+</main>
+{footer}"##
+    );
+    render_moa_document(
+        "모아 홈",
+        prefs,
+        r#" class="moa-site moa-home" data-base="/tbox" data-community-base="/community" data-signed="yes""#,
+        &body,
+    )
+}
+
+/// Split-pane MOA login page (`GET /tbox/login`), mirroring `src/handlers/login_page.php`.
+pub fn render_login_page(prefs: &DesignPrefs, next_path: Option<&str>) -> String {
+    let wm = render_wordmark(false, true);
     let next_val = escape_html(next_path.unwrap_or("/"));
     let body = format!(
-        r#"<section class="moa-auth-card" aria-labelledby="login-title">
-  <h1 id="login-title">모아 로그인</h1>
-  <p class="moa-muted">계정 아이디와 비밀번호를 입력해 주세요.</p>
-  <div id="form-status" class="moa-alert" role="status" aria-live="polite" hidden></div>
-  <form id="login-form" class="moa-form" method="post" action="/tbox/api/login" data-moa-form="login">
-    <input type="hidden" name="next" value="{next_val}">
-    <div class="moa-field">
-      <label for="username">아이디</label>
-      <input
-        id="username"
-        name="username"
-        type="text"
-        required
-        minlength="3"
-        maxlength="64"
-        pattern="[a-z0-9_.-]+"
-        autocomplete="username"
-        autocapitalize="none"
-        spellcheck="false"
-        aria-describedby="username-hint username-error"
-      >
-      <p id="username-hint" class="moa-hint">영문 소문자, 숫자, 밑줄(_), 점(.), 하이픈(-) 3~64자</p>
-      <p id="username-error" class="moa-error" aria-live="polite"></p>
+        r##"<a class="skip" href="#login-form">로그인 폼으로 건너뛰기</a>
+<div class="login">
+  <section class="login__brand">
+    <div class="login__brand-top">
+      <span class="brand__text">
+        <span class="login__brand-name">모아</span>
+        <span class="login__brand-sub">{wm}</span>
+      </span>
     </div>
-    <div class="moa-field">
-      <label for="password">비밀번호</label>
-      <input
-        id="password"
-        name="password"
-        type="password"
-        required
-        minlength="10"
-        autocomplete="current-password"
-        aria-describedby="password-error"
-      >
-      <p id="password-error" class="moa-error" aria-live="polite"></p>
+    <div>
+      <h2 class="login__lead">업무 · 자료실 · 메신저 · 우리 공간</h2>
+      <p class="login__brand-sub">우리 회사의 일과 자료를 한곳에 모아. 오늘 할 일 · 팀 파일 · 회의록 · 한마디를 계정 하나로 시작하세요.</p>
     </div>
-    <div class="moa-actions">
-      <button class="moa-btn moa-btn--primary" type="submit">로그인</button>
-    </div>
-  </form>
-</section>"#
+    <p class="login__foot"><a href="/">모아 홈</a> · 거부되거나 잘 안 되면 관리자에게 문의하세요.</p>
+  </section>
+  <section class="login__pane">
+    <section class="panel panel--narrow">
+      <form id="login-form" class="form" method="post" action="/tbox/api/login" data-moa-form="login" autocomplete="off">
+        <input type="hidden" name="next" value="{next_val}">
+        <div class="page-head__text">
+          <h1 class="page-head__title">로그인</h1>
+          <p class="page-head__sub">아이디와 비밀번호로 로그인하세요. 2단계 인증을 켠 계정은 다음 단계에서 6자리 코드를 입력합니다.</p>
+        </div>
+        <label class="field" for="username">
+          <span class="field__label">아이디</span>
+          <input
+            id="username"
+            name="username"
+            type="text"
+            inputmode="latin"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
+            autocomplete="username webauthn"
+            pattern="[a-z0-9_.-]+"
+            minlength="3"
+            maxlength="64"
+            aria-describedby="username-error"
+            required
+            autofocus
+          >
+          <span id="username-error" class="moa-field-err" aria-live="polite"></span>
+        </label>
+        <label class="field" for="password">
+          <span class="field__label">비밀번호</span>
+          <input
+            id="password"
+            name="password"
+            type="password"
+            autocomplete="current-password"
+            minlength="10"
+            maxlength="1024"
+            aria-describedby="password-error"
+            required
+          >
+          <span id="password-error" class="moa-field-err" aria-live="polite"></span>
+        </label>
+        <label class="field otp-box" id="otp-field" for="otp" hidden>
+          <span class="field__label">인증 앱의 6자리 코드</span>
+          <input
+            id="otp"
+            name="otp"
+            type="text"
+            inputmode="numeric"
+            autocomplete="one-time-code"
+            pattern="[0-9]{{6}}"
+            maxlength="6"
+            spellcheck="false"
+            aria-describedby="otp-error"
+          >
+          <span id="otp-error" class="moa-field-err" aria-live="polite"></span>
+        </label>
+        <button id="login-submit" class="btn btn--block" type="submit">로그인</button>
+        <p id="msg" class="msg" role="alert" aria-live="polite"></p>
+      </form>
+      <p class="legal-links"><a href="/">모아 홈</a> · <a href="/tbox/api/health">서비스 상태</a></p>
+    </section>
+  </section>
+</div>"##
     );
-    render_shell("로그인", "login", &body)
+    render_moa_document(
+        "로그인 · 모아",
+        prefs,
+        r#" data-page="login" data-base="/tbox" data-community-base="/community""#,
+        &body,
+    )
 }
 
-pub fn render_not_found_page() -> String {
-    let body = r#"<section class="moa-card" aria-labelledby="not-found-title">
-  <h1 id="not-found-title">찾을 수 없습니다</h1>
-  <p class="moa-muted">요청하신 주소가 없거나 이동되었습니다.</p>
-  <div class="moa-actions">
-    <a class="moa-btn moa-btn--secondary" href="/">홈으로 돌아가기</a>
+/// Account settings page (`GET /tbox/settings`).
+pub fn render_settings_page(prefs: &DesignPrefs, user: &PageUser) -> String {
+    let nav = render_signed_nav(user, "settings");
+    let footer = render_moa_footer();
+    let username = escape_html(&user.username);
+    let label = escape_html(&user.person_label());
+    let role_kr = escape_html(user.role_korean());
+    let mfa_status = if user.mfa_enabled {
+        "켜짐 (6자리 인증 앱 사용 중)"
+    } else {
+        "꺼짐"
+    };
+    let hc_checked = if user.high_contrast { " checked" } else { "" };
+    let mfa_action_html = if user.mfa_enabled {
+        r##"<form id="mfa-disable-form" class="form" data-moa-form="mfa-disable">
+  <label class="field" for="mfa-dis-pw"><span class="field__label">현재 비밀번호</span><input id="mfa-dis-pw" name="password" type="password" autocomplete="current-password" required></label>
+  <label class="field" for="mfa-dis-code"><span class="field__label">인증 앱 6자리 코드</span><input id="mfa-dis-code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required></label>
+  <button class="btn btn--quiet" type="submit">2단계 인증 끄기</button>
+</form>"##
+    } else {
+        r##"<div id="mfa-enroll-area" class="form">
+  <button id="mfa-enroll-btn" class="btn" type="button">2단계 인증 비밀키 발급</button>
+  <div id="mfa-enroll-secret" class="moa-rust-box" hidden>
+    <p>인증 앱(Google Authenticator · Aegis 등)에 아래 비밀키를 등록한 뒤 6자리 코드를 입력하세요.</p>
+    <p><strong>비밀키:</strong> <code id="mfa-secret-text"></code></p>
+    <p><strong>URI:</strong> <code id="mfa-uri-text"></code></p>
+    <form id="mfa-confirm-form" class="form" data-moa-form="mfa-confirm">
+      <label class="field" for="mfa-conf-code"><span class="field__label">확인 코드 (6자리)</span><input id="mfa-conf-code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required></label>
+      <button class="btn" type="submit">2단계 인증 켜기</button>
+    </form>
   </div>
-</section>"#;
-    render_shell("찾을 수 없습니다", "not-found", body)
+</div>"##
+    };
+
+    let body = format!(
+        r##"<a class="skip" href="#moa-main">본문으로 건너뛰기</a>
+{nav}
+<main class="moa-container moa-rust-main" id="moa-main" tabindex="-1">
+  <header class="page-head">
+    <div class="page-head__text">
+      <h1 class="page-head__title">내 계정</h1>
+      <p class="page-head__sub">{label} · 아이디 {username} · 역할 {role_kr}</p>
+    </div>
+  </header>
+  <p id="msg" class="msg" role="alert" aria-live="polite"></p>
+  <div class="moa-rust-grid">
+    <section class="panel" aria-labelledby="pw-title">
+      <h2 id="pw-title">비밀번호 변경</h2>
+      <p class="help">최소 10자 이상으로 설정하세요. 변경 후에도 보안 기준을 지킵니다.</p>
+      <form id="pw-form" class="form" data-moa-form="password">
+        <label class="field" for="pw-current">
+          <span class="field__label">현재 비밀번호</span>
+          <input id="pw-current" name="current_password" type="password" autocomplete="current-password" required>
+        </label>
+        <label class="field" for="pw-new">
+          <span class="field__label">새 비밀번호 (10자 이상)</span>
+          <input id="pw-new" name="new_password" type="password" autocomplete="new-password" minlength="10" maxlength="1024" required>
+        </label>
+        <button class="btn" type="submit">비밀번호 변경</button>
+      </form>
+    </section>
+    <section class="panel" aria-labelledby="mfa-title">
+      <h2 id="mfa-title">2단계 인증 (TOTP)</h2>
+      <p class="help">현재 상태: <strong id="mfa-status-text">{mfa_status}</strong></p>
+      {mfa_action_html}
+    </section>
+    <section class="panel" aria-labelledby="pref-title">
+      <h2 id="pref-title">화면 접근성 설정</h2>
+      <label class="moa-rust-check" for="hc-toggle">
+        <input id="hc-toggle" type="checkbox"{hc_checked}>
+        <span>고대비 화면 사용</span>
+      </label>
+    </section>
+  </div>
+</main>
+{footer}"##
+    );
+    render_moa_document(
+        "내 계정 · 모아",
+        prefs,
+        r#" class="moa-site" data-page="settings" data-base="/tbox" data-community-base="/community""#,
+        &body,
+    )
+}
+
+/// My activity page (`GET /tbox/activity`).
+pub fn render_activity_page(prefs: &DesignPrefs, user: &PageUser) -> String {
+    let nav = render_signed_nav(user, "activity");
+    let footer = render_moa_footer();
+    let label = escape_html(&user.person_label());
+
+    let body = format!(
+        r##"<a class="skip" href="#moa-main">본문으로 건너뛰기</a>
+{nav}
+<main class="moa-container moa-rust-main" id="moa-main" tabindex="-1">
+  <header class="page-head">
+    <div class="page-head__text">
+      <h1 class="page-head__title">내 활동</h1>
+      <p class="page-head__sub">{label} 계정의 최근 보안 및 활동 기록입니다.</p>
+    </div>
+  </header>
+  <p id="msg" class="msg" role="alert" aria-live="polite"></p>
+  <section class="panel" aria-label="내 활동 목록">
+    <table class="moa-rust-table">
+      <thead>
+        <tr><th scope="col">시각</th><th scope="col">요약</th><th scope="col">결과</th></tr>
+      </thead>
+      <tbody id="activity-tbody">
+        <tr><td colspan="3">활동 기록을 불러오는 중입니다...</td></tr>
+      </tbody>
+    </table>
+    <div class="moa-rust-pager">
+      <button id="activity-prev" class="btn btn--quiet" type="button" disabled>이전</button>
+      <span id="activity-page-info">1페이지</span>
+      <button id="activity-next" class="btn btn--quiet" type="button" disabled>다음</button>
+    </div>
+  </section>
+</main>
+{footer}"##
+    );
+    render_moa_document(
+        "내 활동 · 모아",
+        prefs,
+        r#" class="moa-site" data-page="activity" data-base="/tbox" data-community-base="/community""#,
+        &body,
+    )
+}
+
+/// Authenticated files landing page (`GET /tbox/` or `/tbox`) — M2 will add full folder tree & uploads.
+pub fn render_files_placeholder_page(
+    prefs: &DesignPrefs,
+    user: &PageUser,
+    file_count: i64,
+    folder_count: i64,
+) -> String {
+    let nav = render_signed_nav(user, "files");
+    let footer = render_moa_footer();
+    let role_kr = escape_html(user.role_korean());
+
+    let body = format!(
+        r##"<a class="skip" href="#moa-main">본문으로 건너뛰기</a>
+{nav}
+<main class="moa-container moa-rust-main" id="moa-main" tabindex="-1">
+  <header class="page-head">
+    <div class="page-head__text">
+      <h1 class="page-head__title">자료실</h1>
+      <p class="page-head__sub">역할({role_kr}) 기반 파일 보관 및 공유 공간입니다.</p>
+    </div>
+    <div class="page-head__actions">
+      <a class="btn btn--quiet" href="/">모아 홈</a>
+      <a class="btn" href="/tbox/settings">내 계정</a>
+    </div>
+  </header>
+  <section class="panel">
+    <h2>저장소 연결 상태</h2>
+    <p>현재 데이터베이스에 등록된 파일 <strong>{file_count}</strong>개, 폴더 <strong>{folder_count}</strong>개가 확인됩니다.</p>
+    <p class="help">파일 트리 조회 · 100MB 스트리밍 업로드 · 미리보기 · 공유 링크는 다음 단계(M2)에서 연결됩니다.</p>
+  </section>
+</main>
+{footer}"##
+    );
+    render_moa_document(
+        "자료실 · 모아",
+        prefs,
+        r#" class="moa-site" data-page="files" data-base="/tbox" data-community-base="/community""#,
+        &body,
+    )
+}
+
+pub fn render_not_found_page(prefs: &DesignPrefs) -> String {
+    let wm = render_wordmark(true, true);
+    let footer = render_moa_footer();
+    let body = format!(
+        r##"<header class="moa-nav"><a class="moa-logo" href="/">{wm}</a></header>
+<main class="moa-container moa-rust-main" id="moa-main" tabindex="-1">
+  <section class="panel panel--narrow" aria-labelledby="not-found-title">
+    <h1 id="not-found-title">찾을 수 없습니다</h1>
+    <p class="help">요청하신 주소가 없거나 이동되었습니다.</p>
+    <a class="btn" href="/">모아 홈으로 돌아가기</a>
+  </section>
+</main>
+{footer}"##
+    );
+    render_moa_document("찾을 수 없습니다 · 모아", prefs, r#" class="moa-site""#, &body)
 }
 
 #[cfg(test)]
@@ -101,13 +518,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn login_form_follows_autofill_and_accessibility_rules() {
-        let html = render_login_page(Some("/tbox\" onclick=\"alert(1)"));
-        assert!(html.contains(r#"autocomplete="username""#));
+    fn landing_renders_moa_wordmark_and_sections() {
+        let html = render_public_landing(&DesignPrefs::default());
+        assert!(html.contains("moa-wordmark"));
+        assert!(html.contains("우리 회사의 일과 자료를 한곳에 모아."));
+        assert!(html.contains("landing-hero"));
+        assert!(!html.contains("<script>"));
+    }
+
+    #[test]
+    fn login_form_follows_moa_split_and_autofill_rules() {
+        let html = render_login_page(&DesignPrefs::default(), Some("/tbox\" onclick=\"alert(1)"));
+        assert!(html.contains("login__brand"));
+        assert!(html.contains("login__pane"));
+        assert!(html.contains(r#"autocomplete="username webauthn""#));
         assert!(html.contains(r#"autocomplete="current-password""#));
-        assert!(html.contains(r#"<label for="username">"#));
-        assert!(html.contains(r#"<label for="password">"#));
-        assert!(html.contains(r#"aria-live="polite""#));
+        assert!(html.contains(r#"id="otp-field""#));
         assert!(!html.contains(r#"onclick="alert(1)"#));
     }
 }

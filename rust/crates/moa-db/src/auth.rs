@@ -1,0 +1,338 @@
+use chrono::{DateTime, Utc};
+use moa_core::security::{LOCKOUT_MINUTES, MAX_FAILED_LOGINS};
+
+use crate::models::{PermissionRow, UserRow};
+use crate::Database;
+
+#[derive(Debug, Clone)]
+pub struct SessionUser {
+    pub user: UserRow,
+    pub session_id: String,
+    pub session_expires_at: DateTime<Utc>,
+    pub session_reauth_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct SessionLookupRow {
+    pub id: i64,
+    pub username: String,
+    pub password_hash: String,
+    pub role: String,
+    pub team_id: Option<i64>,
+    pub is_active: bool,
+    pub failed_count: i32,
+    pub locked_until: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub mfa_secret: Option<String>,
+    pub mfa_enabled: bool,
+    pub mfa_last_step: Option<i64>,
+    pub updated_at: DateTime<Utc>,
+    pub must_change_password: bool,
+    pub mfa_setup_required: bool,
+    pub mfa_recovery_required: bool,
+    pub password_changed_at: Option<DateTime<Utc>>,
+    pub temp_password_issued_at: Option<DateTime<Utc>>,
+    pub display_name: Option<String>,
+    pub high_contrast: bool,
+    pub invited_account: bool,
+    pub session_id: String,
+    pub session_expires_at: DateTime<Utc>,
+    pub session_reauth_at: Option<DateTime<Utc>>,
+    pub is_invalid: bool,
+}
+
+impl Database {
+    pub async fn find_user_by_username(&self, username: &str) -> Result<Option<UserRow>, sqlx::Error> {
+        sqlx::query_as::<_, UserRow>(
+            "SELECT id, username, password_hash, role, team_id, is_active, failed_count, \
+                    locked_until, created_at, expires_at, mfa_secret, mfa_enabled, mfa_last_step, \
+                    updated_at, must_change_password, mfa_setup_required, mfa_recovery_required, \
+                    password_changed_at, temp_password_issued_at, display_name, high_contrast, \
+                    invited_account \
+             FROM users WHERE username = $1",
+        )
+        .bind(username)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    pub async fn find_user_by_id(&self, user_id: i64) -> Result<Option<UserRow>, sqlx::Error> {
+        sqlx::query_as::<_, UserRow>(
+            "SELECT id, username, password_hash, role, team_id, is_active, failed_count, \
+                    locked_until, created_at, expires_at, mfa_secret, mfa_enabled, mfa_last_step, \
+                    updated_at, must_change_password, mfa_setup_required, mfa_recovery_required, \
+                    password_changed_at, temp_password_issued_at, display_name, high_contrast, \
+                    invited_account \
+             FROM users WHERE id = $1",
+        )
+        .bind(user_id)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    pub async fn lookup_valid_session(
+        &self,
+        session_hash: &str,
+        idle_min: i64,
+    ) -> Result<Option<SessionUser>, sqlx::Error> {
+        let row = sqlx::query_as::<_, SessionLookupRow>(
+            "SELECT u.id, u.username, u.password_hash, u.role, u.team_id, u.is_active, \
+                    u.failed_count, u.locked_until, u.created_at, u.expires_at, u.mfa_secret, \
+                    u.mfa_enabled, u.mfa_last_step, u.updated_at, u.must_change_password, \
+                    u.mfa_setup_required, u.mfa_recovery_required, u.password_changed_at, \
+                    u.temp_password_issued_at, u.display_name, u.high_contrast, u.invited_account, \
+                    s.id AS session_id, s.expires_at AS session_expires_at, \
+                    s.reauth_at AS session_reauth_at, \
+                    (s.expires_at <= now() \
+                     OR s.last_seen_at + make_interval(mins => $2::int) <= now() \
+                     OR NOT u.is_active \
+                     OR (u.expires_at IS NOT NULL AND u.expires_at <= now())) AS is_invalid \
+             FROM sessions s \
+             JOIN users u ON u.id = s.user_id \
+             WHERE s.id = $1",
+        )
+        .bind(session_hash)
+        .bind(idle_min as i32)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        let Some(row) = row else {
+            return Ok(None);
+        };
+
+        if row.is_invalid {
+            let _ = self.delete_session(session_hash).await;
+            return Ok(None);
+        }
+
+        sqlx::query("UPDATE sessions SET last_seen_at = now() WHERE id = $1")
+            .bind(&row.session_id)
+            .execute(&self.pool)
+            .await?;
+
+        let user = UserRow {
+            id: row.id,
+            username: row.username,
+            password_hash: row.password_hash,
+            role: row.role,
+            team_id: row.team_id,
+            is_active: row.is_active,
+            failed_count: row.failed_count,
+            locked_until: row.locked_until,
+            created_at: row.created_at,
+            expires_at: row.expires_at,
+            mfa_secret: row.mfa_secret,
+            mfa_enabled: row.mfa_enabled,
+            mfa_last_step: row.mfa_last_step,
+            updated_at: row.updated_at,
+            must_change_password: row.must_change_password,
+            mfa_setup_required: row.mfa_setup_required,
+            mfa_recovery_required: row.mfa_recovery_required,
+            password_changed_at: row.password_changed_at,
+            temp_password_issued_at: row.temp_password_issued_at,
+            display_name: row.display_name,
+            high_contrast: row.high_contrast,
+            invited_account: row.invited_account,
+        };
+
+        Ok(Some(SessionUser {
+            user,
+            session_id: row.session_id,
+            session_expires_at: row.session_expires_at,
+            session_reauth_at: row.session_reauth_at,
+        }))
+    }
+
+    pub async fn create_session(
+        &self,
+        session_hash: &str,
+        user_id: i64,
+        max_hours: i64,
+        ip: Option<&str>,
+        ua: Option<&str>,
+    ) -> Result<(), sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM sessions WHERE expires_at <= now()")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT INTO sessions (id, user_id, expires_at, ip, user_agent) \
+             VALUES ($1, $2, now() + make_interval(hours => $3::int), $4::inet, $5)",
+        )
+        .bind(session_hash)
+        .bind(user_id)
+        .bind(max_hours as i32)
+        .bind(ip)
+        .bind(ua)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn delete_session(&self, session_hash: &str) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM sessions WHERE id = $1")
+            .bind(session_hash)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn delete_user_sessions(&self, user_id: i64) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+            .bind(user_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn record_failed_login(&self, user_id: i64) -> Result<i32, sqlx::Error> {
+        let count: i32 = sqlx::query_scalar(
+            "UPDATE users \
+             SET failed_count = failed_count + 1, \
+                 locked_until = CASE \
+                     WHEN failed_count + 1 >= $2 THEN now() + make_interval(mins => $3::int) \
+                     ELSE locked_until \
+                 END \
+             WHERE id = $1 \
+             RETURNING failed_count",
+        )
+        .bind(user_id)
+        .bind(MAX_FAILED_LOGINS)
+        .bind(LOCKOUT_MINUTES as i32)
+        .fetch_one(&self.pool)
+        .await?;
+
+        if count >= MAX_FAILED_LOGINS {
+            let _ = self.delete_user_sessions(user_id).await;
+        }
+        Ok(count)
+    }
+
+    pub async fn record_login_success(
+        &self,
+        user_id: i64,
+        mfa_step: Option<i64>,
+    ) -> Result<(), sqlx::Error> {
+        if let Some(step) = mfa_step {
+            sqlx::query(
+                "UPDATE users \
+                 SET failed_count = 0, locked_until = NULL, mfa_last_step = $2 \
+                 WHERE id = $1",
+            )
+            .bind(user_id)
+            .bind(step)
+            .execute(&self.pool)
+            .await?;
+        } else {
+            sqlx::query(
+                "UPDATE users \
+                 SET failed_count = 0, locked_until = NULL \
+                 WHERE id = $1",
+            )
+            .bind(user_id)
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(())
+    }
+
+    pub async fn update_password(&self, user_id: i64, new_hash: &str) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE users \
+             SET password_hash = $2, \
+                 must_change_password = false, \
+                 password_changed_at = now(), \
+                 temp_password_issued_at = NULL, \
+                 updated_at = now() \
+             WHERE id = $1",
+        )
+        .bind(user_id)
+        .bind(new_hash)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn set_mfa_secret_pending(&self, user_id: i64, secret: &str) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE users \
+             SET mfa_secret = $2, updated_at = now() \
+             WHERE id = $1 AND mfa_enabled = false",
+        )
+        .bind(user_id)
+        .bind(secret)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn enable_mfa(&self, user_id: i64, step: i64) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE users \
+             SET mfa_enabled = true, \
+                 mfa_setup_required = false, \
+                 mfa_recovery_required = false, \
+                 mfa_last_step = $2, \
+                 updated_at = now() \
+             WHERE id = $1",
+        )
+        .bind(user_id)
+        .bind(step)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn disable_mfa(&self, user_id: i64) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE users \
+             SET mfa_enabled = false, \
+                 mfa_secret = NULL, \
+                 mfa_last_step = NULL, \
+                 updated_at = now() \
+             WHERE id = $1",
+        )
+        .bind(user_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn update_high_contrast(&self, user_id: i64, enabled: bool) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE users SET high_contrast = $2, updated_at = now() WHERE id = $1")
+            .bind(user_id)
+            .bind(enabled)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn list_permissions(&self, role: &str) -> Result<Vec<PermissionRow>, sqlx::Error> {
+        sqlx::query_as::<_, PermissionRow>(
+            "SELECT role, access_level, can_read, can_upload \
+             FROM permissions WHERE role = $1 ORDER BY access_level",
+        )
+        .bind(role)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    pub async fn count_visible_files_summary(&self) -> Result<(i64, i64), sqlx::Error> {
+        let files_count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM files WHERE deleted_at IS NULL")
+                .fetch_one(&self.pool)
+                .await
+                .unwrap_or(0);
+        let folders_count: i64 = sqlx::query_scalar("SELECT count(*) FROM folders")
+            .fetch_one(&self.pool)
+            .await
+            .unwrap_or(0);
+        Ok((files_count, folders_count))
+    }
+}

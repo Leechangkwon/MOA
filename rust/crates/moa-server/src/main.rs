@@ -1,3 +1,4 @@
+mod auth_handlers;
 mod middleware;
 mod router;
 

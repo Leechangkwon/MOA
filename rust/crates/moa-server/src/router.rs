@@ -1,21 +1,23 @@
 use std::collections::HashMap;
 
 use axum::extract::{Query, State};
-use axum::http::{header::CACHE_CONTROL, HeaderValue, StatusCode, Uri};
+use axum::http::{header::CACHE_CONTROL, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::middleware;
-use axum::response::{Html, IntoResponse, Json, Response};
-use axum::routing::get;
+use axum::response::{Html, IntoResponse, Json, Redirect, Response};
+use axum::routing::{get, patch, post};
 use axum::Router;
 use chrono::Utc;
+use moa_core::authz::can_admin;
 use moa_core::AppConfig;
 use moa_db::{Database, HealthState};
-use moa_web::pages;
+use moa_web::pages::{self, PageUser};
 use serde::Serialize;
 use tower_http::compression::CompressionLayer;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::services::ServeDir;
 
-use crate::middleware::security_headers;
+use crate::auth_handlers;
+use crate::middleware::{parse_design_prefs, resolve_session, security_headers};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -48,36 +50,136 @@ struct ErrorBody<'a> {
 }
 
 pub fn build_router(state: AppState) -> Router {
-    let assets_service = ServeDir::new(&state.config.assets_dir);
+    let rust_assets_service = ServeDir::new(&state.config.assets_dir);
+    let public_assets_service = ServeDir::new(&state.config.public_assets_dir);
 
     Router::new()
         .route("/", get(launcher_page))
+        .route("/tbox", get(files_page))
+        .route("/tbox/", get(files_page))
         .route("/tbox/login", get(login_page))
+        .route("/tbox/settings", get(settings_page))
+        .route("/tbox/activity", get(activity_page))
         .route("/tbox/api/health", get(health_check))
         .route("/api/health", get(health_check))
         .route("/tbox/api/time", get(time_check))
         .route("/api/time", get(time_check))
+        .route("/tbox/api/login", post(auth_handlers::post_login))
+        .route("/api/login", post(auth_handlers::post_login))
+        .route("/tbox/api/logout", post(auth_handlers::post_logout))
+        .route("/api/logout", post(auth_handlers::post_logout))
+        .route("/tbox/api/me", get(auth_handlers::get_me))
+        .route("/api/me", get(auth_handlers::get_me))
+        .route("/tbox/api/me/password", post(auth_handlers::post_change_password))
+        .route("/api/me/password", post(auth_handlers::post_change_password))
+        .route("/tbox/api/me/mfa/enroll", post(auth_handlers::post_mfa_enroll))
+        .route("/api/me/mfa/enroll", post(auth_handlers::post_mfa_enroll))
+        .route("/tbox/api/me/mfa/confirm", post(auth_handlers::post_mfa_confirm))
+        .route("/api/me/mfa/confirm", post(auth_handlers::post_mfa_confirm))
+        .route("/tbox/api/me/mfa/disable", post(auth_handlers::post_mfa_disable))
+        .route("/api/me/mfa/disable", post(auth_handlers::post_mfa_disable))
+        .route("/tbox/api/me/settings", patch(auth_handlers::patch_me_settings))
+        .route("/api/me/settings", patch(auth_handlers::patch_me_settings))
+        .route("/tbox/api/activity", get(auth_handlers::get_activity))
+        .route("/api/activity", get(auth_handlers::get_activity))
         .route("/community/whiteboard-relay", get(whiteboard_reserved))
-        .nest_service("/tbox/assets", assets_service)
+        .nest_service("/tbox/assets/rust", rust_assets_service)
+        .nest_service("/tbox/assets", public_assets_service)
         .fallback(not_found_fallback)
-        .layer(middleware::from_fn(security_headers))
+        .layer(middleware::from_fn_with_state(state.clone(), security_headers))
         .layer(CompressionLayer::new())
         .layer(RequestBodyLimitLayer::new(101 * 1024 * 1024))
         .with_state(state)
 }
 
-async fn launcher_page(State(state): State<AppState>) -> impl IntoResponse {
-    let html = pages::render_launcher_page(&state.config.app_url, env!("CARGO_PKG_VERSION"));
-    no_store_html(StatusCode::OK, html)
+fn to_page_user(u: &moa_db::models::UserRow) -> PageUser {
+    PageUser {
+        username: u.username.clone(),
+        display_name: u.display_name.clone(),
+        role: u.role.clone(),
+        mfa_enabled: u.mfa_enabled,
+        high_contrast: u.high_contrast,
+        can_admin: can_admin(&u.role),
+    }
 }
 
-async fn login_page(Query(q): Query<HashMap<String, String>>) -> impl IntoResponse {
+async fn launcher_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(sess) = resolve_session(&state, &headers).await {
+        let prefs = parse_design_prefs(&headers, sess.user.high_contrast);
+        let (file_count, folder_count) = state
+            .db
+            .count_visible_files_summary()
+            .await
+            .unwrap_or((0, 0));
+        let html = pages::render_authenticated_home(
+            &prefs,
+            &to_page_user(&sess.user),
+            file_count,
+            folder_count,
+        );
+        return no_store_html(StatusCode::OK, html);
+    }
+    let prefs = parse_design_prefs(&headers, false);
+    no_store_html(StatusCode::OK, pages::render_public_landing(&prefs))
+}
+
+async fn login_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if resolve_session(&state, &headers).await.is_some() {
+        return Redirect::to("/").into_response();
+    }
     let next_path = q
-        .get("next")
+        .get("to")
         .map(String::as_str)
-        .filter(|s| s.starts_with('/') && !s.starts_with("//"));
-    let html = pages::render_login_page(next_path);
-    no_store_html(StatusCode::OK, html)
+        .map(|s| match s {
+            "tbox" => "/tbox/",
+            "home" => "/",
+            other if other.starts_with('/') && !other.starts_with("//") => other,
+            _ => "/",
+        });
+    let prefs = parse_design_prefs(&headers, false);
+    no_store_html(StatusCode::OK, pages::render_login_page(&prefs, next_path))
+}
+
+async fn files_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(sess) = resolve_session(&state, &headers).await else {
+        return Redirect::to("/tbox/login?to=tbox").into_response();
+    };
+    let prefs = parse_design_prefs(&headers, sess.user.high_contrast);
+    let (file_count, folder_count) = state
+        .db
+        .count_visible_files_summary()
+        .await
+        .unwrap_or((0, 0));
+    no_store_html(
+        StatusCode::OK,
+        pages::render_files_placeholder_page(&prefs, &to_page_user(&sess.user), file_count, folder_count),
+    )
+}
+
+async fn settings_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(sess) = resolve_session(&state, &headers).await else {
+        return Redirect::to("/tbox/login?to=/tbox/settings").into_response();
+    };
+    let prefs = parse_design_prefs(&headers, sess.user.high_contrast);
+    no_store_html(
+        StatusCode::OK,
+        pages::render_settings_page(&prefs, &to_page_user(&sess.user)),
+    )
+}
+
+async fn activity_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(sess) = resolve_session(&state, &headers).await else {
+        return Redirect::to("/tbox/login?to=/tbox/activity").into_response();
+    };
+    let prefs = parse_design_prefs(&headers, sess.user.high_contrast);
+    no_store_html(
+        StatusCode::OK,
+        pages::render_activity_page(&prefs, &to_page_user(&sess.user)),
+    )
 }
 
 async fn health_check(State(state): State<AppState>) -> Response {
@@ -131,7 +233,7 @@ async fn whiteboard_reserved() -> (StatusCode, Json<ErrorBody<'static>>) {
     )
 }
 
-async fn not_found_fallback(uri: Uri) -> Response {
+async fn not_found_fallback(headers: HeaderMap, uri: Uri) -> Response {
     let p = uri.path();
     if p.starts_with("/api/") || p.starts_with("/tbox/api/") || p.starts_with("/community/api/") {
         return (
@@ -142,7 +244,8 @@ async fn not_found_fallback(uri: Uri) -> Response {
         )
             .into_response();
     }
-    no_store_html(StatusCode::NOT_FOUND, pages::render_not_found_page())
+    let prefs = parse_design_prefs(&headers, false);
+    no_store_html(StatusCode::NOT_FOUND, pages::render_not_found_page(&prefs))
 }
 
 fn no_store_html(status: StatusCode, body: String) -> Response {
