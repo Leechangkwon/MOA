@@ -1,11 +1,11 @@
-import { drawCalendar, drawLegend, rangeFor, shifted } from './calendar.js?v=0df6d1ffba65';
-import { renderDoc } from './doc-render.js?v=0df6d1ffba65';
-import { createMentionInput } from './mention-input.js?v=0df6d1ffba65';
-import { personText } from './cafe.js?v=0df6d1ffba65';
-import { optionLabel } from './db-option-label.js?v=0df6d1ffba65';
-import { repeatDialog } from './automations.js?v=0df6d1ffba65';
-import { renderProjectDashboard } from './dashboard.js?v=0df6d1ffba65';
-import { loadUnreadBadge } from './inbox.js?v=0df6d1ffba65';
+import { drawCalendar, drawLegend, rangeFor, shifted } from './calendar.js?v=cb3868f7640d';
+import { renderDoc } from './doc-render.js?v=cb3868f7640d';
+import { createMentionInput } from './mention-input.js?v=cb3868f7640d';
+import { personText } from './cafe.js?v=cb3868f7640d';
+import { optionLabel } from './db-option-label.js?v=cb3868f7640d';
+import { repeatDialog } from './automations.js?v=cb3868f7640d';
+import { renderProjectDashboard } from './dashboard.js?v=cb3868f7640d';
+import { loadUnreadBadge } from './inbox.js?v=cb3868f7640d';
 /*
  * public/assets/community/work.js — 업무 화면(사이트 Q:F-12 · 조각 D): 업무 홈 · 내 작업 · 프로젝트(작업 목록 + 오른쪽 작업 상세 칸 ·
  * 프로젝트 머리 · 상태) · 포트폴리오 · 「새로 만들기」(작업 · 프로젝트) · 사이드바 포트폴리오 묶음.
@@ -1942,7 +1942,7 @@ export function createWork(deps) {
         foot.insertBefore(mention.notice, send);
         foot.addEventListener('submit', (e) => {
           e.preventDefault();
-          const text = ta.value.trim();
+          const text = mention.expandLinks(ta.value).trim();
           if (text === '') { ta.focus(); return; }
           send.disabled = true;
           api('POST', '/api/pages/' + id + '/comments', { body: text }).then((r) => {

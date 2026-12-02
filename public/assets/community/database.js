@@ -1,9 +1,9 @@
-import { dayText, drawCalendar, drawLegend, rangeFor, shifted } from './calendar.js?v=0df6d1ffba65';
-import { optionLabel } from './db-option-label.js?v=0df6d1ffba65';
-import { drawChart } from './charts.js?v=0df6d1ffba65';
-import { openViewSettings } from './db-view-config.js?v=0df6d1ffba65';
-import { drawGantt } from './gantt.js?v=0df6d1ffba65';
-import { renderProjectDashboard } from './dashboard.js?v=0df6d1ffba65';
+import { dayText, drawCalendar, drawLegend, rangeFor, shifted } from './calendar.js?v=cb3868f7640d';
+import { optionLabel } from './db-option-label.js?v=cb3868f7640d';
+import { drawChart } from './charts.js?v=cb3868f7640d';
+import { openViewSettings } from './db-view-config.js?v=cb3868f7640d';
+import { drawGantt } from './gantt.js?v=cb3868f7640d';
+import { renderProjectDashboard } from './dashboard.js?v=cb3868f7640d';
 import {
   buildProjectToolbar,
   renderProjectKnowledgeTab,
@@ -11,7 +11,7 @@ import {
   renderProjectOverviewTab,
   resolveInitialProjectView,
   saveLastVisitedTab,
-} from './project-tabs.js?v=0df6d1ffba65';
+} from './project-tabs.js?v=cb3868f7640d';
 /*
  * public/assets/community/database.js — 데이터베이스(6-A) 화면: DB 페이지의 **표**와 행 페이지의 **속성 줄**.
  *
@@ -28,7 +28,7 @@ import {
  * editor.js 가 `createDatabaseView(deps)` 로 한 번 만들고, 페이지를 읽을 때마다 `draw(data)` 를 부른다.
  * 7-B — 새 행 고르개(「빈 행」 + 이 DB 의 행 템플릿 · 고른 템플릿 지우기)는 `templates.js` 의 `createRowTemplatePicker` 가 맡는다.
  */
-import { createRowTemplatePicker } from './templates.js?v=0df6d1ffba65';
+import { createRowTemplatePicker } from './templates.js?v=cb3868f7640d';
 
 const TYPE_LABELS = {
   text: '글', number: '숫자', checkbox: '체크', url: '주소', email: '메일', phone: '전화',

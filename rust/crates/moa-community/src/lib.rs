@@ -191,6 +191,7 @@ pub fn p4_router(db: Database, config: Arc<AppConfig>) -> Router {
         .route("/community/api/comments/{id}/helpful", post(comments_notify::comment_helpful_post).delete(comments_notify::comment_helpful_delete))
         .route("/community/api/comments/{id}/hide", post(comments_notify::comment_hide_post).delete(comments_notify::comment_hide_delete))
         .route("/community/api/mention-candidates", get(comments_notify::mention_candidates))
+        .route("/community/api/link-previews", get(comments_notify::link_previews_get))
         .route("/community/api/notifications", get(comments_notify::notifications_list))
         .route("/community/api/notifications/read", post(comments_notify::notifications_read))
         .route("/community/api/pages/{id}/reads", get(comments_notify::page_reads))

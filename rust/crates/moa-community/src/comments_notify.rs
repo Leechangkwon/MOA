@@ -44,6 +44,114 @@ const MENTION_STATUS_MAX: usize = 20;
 /// Maximum linked page/task preview lookups per `comments_list` call.
 const LINK_PREVIEW_MAX: usize = 40;
 
+/// Shared RBAC-filtered link preview resolver (`decide_page_read` per target UUID).
+async fn resolve_readable_link_previews(
+    pool: &PgPool,
+    uuids: &[Uuid],
+    viewer: &UserRow,
+    auth_user: &AuthUser,
+    perms: &[PermissionSpec],
+) -> Map<String, Value> {
+    let mut out = Map::new();
+    if uuids.is_empty() {
+        return out;
+    }
+    let Ok(rows) = community_page_rows_by_public_ids_nodoc(pool, uuids, viewer).await else {
+        return out;
+    };
+    for lr in &rows {
+        let target_auth_page = to_auth_page_row(lr);
+        if !decide_page_read(auth_user, &target_auth_page, perms).0 {
+            continue;
+        }
+        let kind = if lr.db_self_id.is_some() && lr.db_self_purpose.is_some() {
+            "project"
+        } else if lr.database_id.is_some() && lr.db_row_purpose.is_some() {
+            "task"
+        } else {
+            "doc"
+        };
+        let trimmed_title = lr.title.trim();
+        let title = if trimmed_title.is_empty() {
+            "제목 없음"
+        } else {
+            trimmed_title
+        };
+        let done = lr.status.as_deref() == Some("done") || lr.completed_at.is_some();
+        out.insert(
+            lr.public_id.to_string(),
+            json!({
+                "kind": kind,
+                "title": title,
+                "status": lr.status,
+                "done": done,
+                "project_id": lr.db_row_page_public_id.map(|u| u.to_string()),
+            }),
+        );
+    }
+    out
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LinkPreviewsQuery {
+    pub ids: Option<String>,
+}
+
+/// `GET /community/api/link-previews?ids=...` — Resolves readable page/task titles for live comment composer chips.
+pub async fn link_previews_get(
+    State(state): State<CommunityState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Query(q): Query<LinkPreviewsQuery>,
+) -> Response {
+    let session = match require_community(
+        &state,
+        &ctx,
+        &headers,
+        "community.read",
+        "GET /api/link-previews",
+        false,
+        false,
+        None,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+
+    let mut uuids: Vec<Uuid> = Vec::new();
+    let mut seen: HashSet<Uuid> = HashSet::new();
+    if let Some(raw_ids) = q.ids.as_deref() {
+        for tok in raw_ids.split(',') {
+            let trimmed = tok.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(uuid) = Uuid::parse_str(trimmed) {
+                if uuids.len() < LINK_PREVIEW_MAX && seen.insert(uuid) {
+                    uuids.push(uuid);
+                }
+            }
+        }
+    }
+
+    let pool = state.db.pool();
+    let perms = match load_user_permissions(pool, &session.user.role).await {
+        Ok(p) => p,
+        Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
+    };
+    let auth_user = to_auth_user(&session.user);
+    let link_previews =
+        resolve_readable_link_previews(pool, &uuids, &session.user, &auth_user, &perms).await;
+
+    (
+        StatusCode::OK,
+        Json(json!({ "link_previews": Value::Object(link_previews) })),
+    )
+        .into_response()
+}
+
 /// Extracts unique internal page/task UUIDs referenced in comment links (`/community/p/<uuid>`, `?task=<uuid>`).
 pub fn community_linked_uuids_in(text: &str) -> Vec<Uuid> {
     let bytes = text.as_bytes();
@@ -699,43 +807,8 @@ pub async fn comments_list(
         }
     }
 
-    let mut link_previews = Map::new();
-    if !linked_uuids.is_empty() {
-        if let Ok(linked_rows) =
-            community_page_rows_by_public_ids_nodoc(pool, &linked_uuids, &session.user).await
-        {
-            for lr in &linked_rows {
-                let target_auth_page = to_auth_page_row(lr);
-                if !decide_page_read(&auth_user, &target_auth_page, &perms).0 {
-                    continue;
-                }
-                let kind = if lr.db_self_id.is_some() && lr.db_self_purpose.is_some() {
-                    "project"
-                } else if lr.database_id.is_some() && lr.db_row_purpose.is_some() {
-                    "task"
-                } else {
-                    "doc"
-                };
-                let trimmed_title = lr.title.trim();
-                let title = if trimmed_title.is_empty() {
-                    "제목 없음"
-                } else {
-                    trimmed_title
-                };
-                let done = lr.status.as_deref() == Some("done") || lr.completed_at.is_some();
-                link_previews.insert(
-                    lr.public_id.to_string(),
-                    json!({
-                        "kind": kind,
-                        "title": title,
-                        "status": lr.status,
-                        "done": done,
-                        "project_id": lr.db_row_page_public_id.map(|u| u.to_string()),
-                    }),
-                );
-            }
-        }
-    }
+    let link_previews =
+        resolve_readable_link_previews(pool, &linked_uuids, &session.user, &auth_user, &perms).await;
 
     (
         StatusCode::OK,

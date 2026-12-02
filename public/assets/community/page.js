@@ -1,17 +1,17 @@
-import { createDeferredEditor } from './editor-loader.js?v=0df6d1ffba65';
-import { renderDoc } from './doc-render.js?v=0df6d1ffba65';
+import { createDeferredEditor } from './editor-loader.js?v=cb3868f7640d';
+import { renderDoc } from './doc-render.js?v=cb3868f7640d';
 /** Page reading, properties, comments and history. Editing dependencies arrive only on demand. */
-import { hydrateDashboard } from './dashboard.js?v=0df6d1ffba65';
-import { buildSuggestionOps, createSuggestions, suggestionEqual } from './suggestions.js?v=0df6d1ffba65';
-import { createMentionInput } from './mention-input.js?v=0df6d1ffba65';
-import { createDatabaseView } from './database.js?v=0df6d1ffba65';
-import { createTemplateSave } from './templates.js?v=0df6d1ffba65';
-import { drawAutomationPage } from './automations.js?v=0df6d1ffba65';
-import { drawTrust } from './procedures.js?v=0df6d1ffba65';
-import { createPageExport } from './export.js?v=0df6d1ffba65';
-import { drawPageAi } from './ai.js?v=0df6d1ffba65';
-import { drawIntegrations } from './integrations.js?v=0df6d1ffba65';
-import { isAnon, personInto } from './cafe.js?v=0df6d1ffba65';
+import { hydrateDashboard } from './dashboard.js?v=cb3868f7640d';
+import { buildSuggestionOps, createSuggestions, suggestionEqual } from './suggestions.js?v=cb3868f7640d';
+import { createMentionInput } from './mention-input.js?v=cb3868f7640d';
+import { createDatabaseView } from './database.js?v=cb3868f7640d';
+import { createTemplateSave } from './templates.js?v=cb3868f7640d';
+import { drawAutomationPage } from './automations.js?v=cb3868f7640d';
+import { drawTrust } from './procedures.js?v=cb3868f7640d';
+import { createPageExport } from './export.js?v=cb3868f7640d';
+import { drawPageAi } from './ai.js?v=cb3868f7640d';
+import { drawIntegrations } from './integrations.js?v=cb3868f7640d';
+import { isAnon, personInto } from './cafe.js?v=cb3868f7640d';
 
 export function initPage(deps) {
   const { APP_BASE, BOARD_LEVEL_LABELS, BOARD_REASONS, COMMUNITY_BASE, GENERIC_ERROR, IS_CAFE, SHARE_LABELS, STATUS_LABELS, VISIBILITY_REASONS, allBoards, api, boardLevelBadge, body, cafe, clear, commentBodyInto, drafts, errorMessage, favoriteListeners, fillTagOptions, leaveHooks, loadFavoritesNav, loadRecentNav, localWhen, makeIcon, meCanWrite, meUsername, mentionInto, paintStatus, paintVisibility, personLabel, propValueText, redrawAttachmentViews, roleText, setText, setWhenParts, shareBadge, shortWhen, show, spaceHref, splitTags, titleForInput, toLogin, watchAttachments, whileVisible, work, shared, loadEditorRuntime } = deps;
@@ -1066,7 +1066,8 @@ export function initPage(deps) {
     commentKeyNow = k;
     commentSeq += 1;
     const mySeq = commentSeq;
-    const text = commentInput.value;
+    const rawText = commentInput.value;
+    const text = commentMention ? commentMention.expandLinks(rawText) : rawText;
     if (text.trim() === '') { drafts.remove(k); return Promise.resolve(); }
     return drafts.write(k, { body: text }, () => mySeq === commentSeq).then((ok) => { draftOff(!ok); });
   }
@@ -1228,16 +1229,25 @@ export function initPage(deps) {
           area.value = c.body || '';
           area.setAttribute('aria-label', '댓글 고치기');
           box.appendChild(area);
+          const editMention = createMentionInput(area, {
+            pageId: pageId,
+            api: api,
+            personLabel: personLabel,
+            disabled: () => shared.pageIsAnon,
+          });
           const row = document.createElement('div');
           row.className = 'toolbar';
+          row.appendChild(editMention.notice);
           row.appendChild(commentButton('저장', () => {
-            if (area.value.trim() !== '') { commentCall('PATCH', '/api/comments/' + c.id, { body: area.value }); }
+            const expanded = editMention.expandLinks(area.value);
+            if (expanded.trim() !== '') { commentCall('PATCH', '/api/comments/' + c.id, { body: expanded }); }
           }));
           row.appendChild(commentButton('그만두기', () => loadComments()));
           box.appendChild(row);
           body.replaceWith(box);
           actions.hidden = true;
           area.focus();
+          editMention.hydrateLinks();
         }));
         // 지우기 — 되돌릴 수 없는 동작이라 한 번 더 누르게 한다(DESIGN 4장 「위험 동작 → 확인」).
         const del = commentButton('지우기', () => {
@@ -1347,7 +1357,8 @@ export function initPage(deps) {
   if (commentForm) {
     commentForm.addEventListener('submit', (event) => {
       event.preventDefault();
-      const text = commentInput ? commentInput.value : '';
+      const rawText = commentInput ? commentInput.value : '';
+      const text = commentMention ? commentMention.expandLinks(rawText) : rawText;
       if (text.trim() === '') { setText(commentsMsg, '댓글을 적어 주세요.'); return; }
       const payload = { body: text };
       if (replyTo) { payload.parent_id = replyTo.id; }
@@ -2457,7 +2468,7 @@ export function initPage(deps) {
         if (li && !li.classList.contains('is-reply')) { replyTo = { id: c.target, who: who ? who.textContent : '' }; }
       }
       commentInput.value = c.body;
-      if (commentMention) { commentMention.refresh(); }
+      if (commentMention) { commentMention.refresh(); commentMention.hydrateLinks(); }
       commentKeyNow = c.key;
       drawComposer();   // 대상 댓글이 사라졌으면 새 댓글 열쇠로 옮겨 쓴다(drawComposer 안)
     });

@@ -1262,10 +1262,12 @@ body[data-page="community-board"] .table-foot {
 .mention-field > textarea::-webkit-scrollbar { display: none; }
 .mention-field > textarea:focus-visible { border-color: var(--ring); }
 .mention-field > .mention-backdrop { position: absolute; inset: 0; z-index: 0; height: auto; overflow: hidden; border-color: transparent; color: transparent; pointer-events: none; user-select: none; }
-.mention-mark--ok, .mention-mark--miss { border-radius: 3px; color: transparent; }
+.mention-mark--ok, .mention-mark--miss, .mention-link--chip, .mention-link--done { border-radius: 4px; color: transparent; }
 /* 바탕(옅은 색)만으로는 밝은 테마에서 잘 안 보여 같은 층에 2px 밑줄(같은 뜻의 진한 색)을 더한다 — box-shadow 라 글자 자리 · 줄 높이는 그대로 */
 .mention-mark--ok { background: var(--accent-soft); box-shadow: inset 0 -2px 0 var(--accent); }
 .mention-mark--miss { background: var(--danger-soft); box-shadow: inset 0 -2px 0 var(--danger); }
+.mention-link--chip { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-line), inset 0 -2px 0 var(--accent); }
+.mention-link--done { background: var(--ok-bg); box-shadow: inset 0 0 0 1px var(--ok-line), inset 0 -2px 0 var(--ok-fg); }
 /* 카페 C4 (DESIGN 2.27 「남긴 댓글의 멘션」) — 남긴 댓글(전체 화면 `.list__body` · 작업 칸 `.task-comment`)의 `@아이디` 는 입력 칸과 같은 바탕에 **글자가 보인다**:
    확인됨 = 글자 --accent-dark · 500(밑줄 2px 그대로) · 못 찾음 = 글자 --danger 를 --fg 쪽으로 18% 당긴 값(토큰 섞기 — 밝은 테마에서 --danger 가 --danger-soft 위
    4.41:1 이라 4.5 를 넘기려고 · 새 색값 0) + 물결 밑줄(색만으로 가르지 않는다 — title · aria-label 이 글자로도 말한다). 그림자 층 안 표시(글자 투명)는 위 그대로 */

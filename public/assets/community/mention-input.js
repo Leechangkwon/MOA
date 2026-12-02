@@ -25,9 +25,37 @@
 
 const TOKEN_RE = /(^|[^a-z0-9_.@-])@([a-z0-9_.-]{1,64})/g;
 const NAME_RE = /^[a-z0-9_.-]{3,64}$/;
+const URL_SPLIT_RE = /(https?:\/\/[^\s<>"'「」『』\u3131-\u318e\uac00-\ud7a3]+)/g;
+const URL_TAIL_RE = /[.,;:!?)\]}'"。、…]+$/;
+const PAGE_PATH_RE = /^\/community\/p\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/?$/i;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMPTY_TEXT = '부를 수 있는 사람이 없어요 — 이 문서를 볼 수 있는 사람만 부를 수 있어요';
 const OFF_TEXT = '익명게시판에서는 @ 부르기를 쓸 수 없어요';
 let seqId = 0;
+
+function findInternalUrls(text) {
+  const out = [];
+  const s = String(text || '');
+  URL_SPLIT_RE.lastIndex = 0;
+  let m = null;
+  while ((m = URL_SPLIT_RE.exec(s)) !== null) {
+    const raw = m[1].replace(URL_TAIL_RE, '');
+    if (!raw) { continue; }
+    let url = null;
+    try { url = new URL(raw); } catch (e) { url = null; }
+    if (!url || (url.protocol !== 'https:' && url.protocol !== 'http:') || url.hostname === '' || url.username !== '' || url.password !== '') {
+      continue;
+    }
+    if (url.origin !== window.location.origin) { continue; }
+    const pm = PAGE_PATH_RE.exec(url.pathname);
+    if (!pm) { continue; }
+    const pageUuid = pm[1].toLowerCase();
+    const taskParam = (url.searchParams.get('task') || '').toLowerCase();
+    const targetUuid = UUID_RE.test(taskParam) ? taskParam : pageUuid;
+    out.push({ at: m.index, end: m.index + raw.length, rawUrl: raw, targetUuid: targetUuid });
+  }
+  return out;
+}
 
 function el(tag, cls, text) {
   const n = document.createElement(tag);
@@ -95,7 +123,12 @@ export function createMentionInput(textarea, opts) {
 
   /* 확인 — 아이디 → { state: 'ok'|'miss'|'wait', who } (창구 답 그대로 · 화면 수명 동안) */
   const known = new Map();
+  const previewCache = new Map();   // uuid -> previewObj | false
+  const linkInFlight = new Set();
+  const tokenToLink = new Map();    // tokenStr -> { rawUrl, preview }
   let checkTimer = null;
+  let linkTimer = null;
+  let isReplacing = false;
   let listSeq = 0;
   let listTimer = null;
   let open = null;          // { at, end, q, people, active }
@@ -108,6 +141,46 @@ export function createMentionInput(textarea, opts) {
 
   function remember(p) {
     if (p && typeof p.username === 'string') { known.set(p.username, { state: 'ok', who: p }); }
+  }
+
+  function allocateChipToken(rawUrl, preview) {
+    for (const [k, v] of tokenToLink.entries()) {
+      if (v.rawUrl === rawUrl) { return k; }
+    }
+    const mark = preview.kind === 'task' ? '✓ ' : (preview.kind === 'project' ? '■ ' : '📄 ');
+    const clean = String(preview.title || '').replace(/[\r\n]+/g, ' ').trim() || '제목 없음';
+    const baseTok = '[' + mark + clean + ']';
+    let candidate = baseTok;
+    let n = 2;
+    while (tokenToLink.has(candidate)) {
+      candidate = baseTok + ' #' + String(n++);
+    }
+    tokenToLink.set(candidate, { rawUrl: rawUrl, preview: preview });
+    return candidate;
+  }
+
+  function collectChipRanges(text) {
+    const out = [];
+    if (!tokenToLink.size || !text) { return out; }
+    const keys = Array.from(tokenToLink.keys()).sort((a, b) => b.length - a.length);
+    let i = 0;
+    while (i < text.length) {
+      let matched = null;
+      for (const k of keys) {
+        if (text.startsWith(k, i)) { matched = k; break; }
+      }
+      if (matched) {
+        const entry = tokenToLink.get(matched);
+        const cls = entry && entry.preview && entry.preview.kind === 'task' && entry.preview.done
+          ? 'mention-link--done'
+          : 'mention-link--chip';
+        out.push({ at: i, end: i + matched.length, cls: cls });
+        i += matched.length;
+      } else {
+        i += 1;
+      }
+    }
+    return out;
   }
 
   /* ── 그림자 층 · 아래 줄 ── */
@@ -123,20 +196,27 @@ export function createMentionInput(textarea, opts) {
       notice.hidden = true;
       return;
     }
-    let pos = 0;
+    const chipRanges = collectChipRanges(text);
+    const allRanges = chipRanges.slice();
     const ok = [];
     const miss = [];
     for (const t of mentionTokens(text)) {
       if (!NAME_RE.test(t.name)) { continue; }
+      if (chipRanges.some((r) => !(t.end <= r.at || t.at >= r.end))) { continue; }
       const k = known.get(t.name);
       if (!k || k.state === 'wait') { continue; }
-      if (t.at > pos) { backdrop.appendChild(document.createTextNode(text.slice(pos, t.at))); }
-      const mark = el('span', k.state === 'ok' ? 'mention-mark--ok' : 'mention-mark--miss', text.slice(t.at, t.end));
-      backdrop.appendChild(mark);
-      pos = t.end;
+      allRanges.push({ at: t.at, end: t.end, cls: k.state === 'ok' ? 'mention-mark--ok' : 'mention-mark--miss' });
       const list_ = k.state === 'ok' ? ok : miss;
       const word = k.state === 'ok' ? label(k.who.display_name || null, k.who.username) : '@' + t.name;
       if (list_.indexOf(word) === -1) { list_.push(word); }
+    }
+    allRanges.sort((a, b) => a.at - b.at);
+    let pos = 0;
+    for (const r of allRanges) {
+      if (r.at < pos) { continue; }
+      if (r.at > pos) { backdrop.appendChild(document.createTextNode(text.slice(pos, r.at))); }
+      backdrop.appendChild(el('span', r.cls, text.slice(r.at, r.end)));
+      pos = r.end;
     }
     // 끝 줄바꿈도 같은 높이로 재게 보이지 않는 글자 하나
     backdrop.appendChild(document.createTextNode(text.slice(pos) + '​'));
@@ -148,6 +228,124 @@ export function createMentionInput(textarea, opts) {
     help.hidden = parts.length === 0;
     notice.textContent = miss.length ? '찾을 수 없는 사람 ' + String(miss.length) + '명 — 그 이름은 알림이 가지 않아요' : '';
     notice.hidden = miss.length === 0;
+  }
+
+  function applyResolvedReplacements(immediate) {
+    if (off() || !textarea.isConnected) { return; }
+    const curVal = textarea.value;
+    const hits = findInternalUrls(curVal);
+    if (!hits.length) { return; }
+    const activeFocused = document.activeElement === textarea;
+    const curSelStart = typeof textarea.selectionStart === 'number' ? textarea.selectionStart : curVal.length;
+    const curSelEnd = typeof textarea.selectionEnd === 'number' ? textarea.selectionEnd : curVal.length;
+
+    let nextVal = '';
+    let pos = 0;
+    let delta = 0;
+    let nextStart = curSelStart;
+    let nextEnd = curSelEnd;
+    let changed = false;
+
+    for (const h of hits) {
+      if (!immediate && activeFocused && curSelStart === curSelEnd && h.end === curSelStart) {
+        continue;
+      }
+      const p = previewCache.get(h.targetUuid);
+      if (!p || typeof p !== 'object' || typeof p.title !== 'string') {
+        continue;
+      }
+      const tok = allocateChipToken(h.rawUrl, p);
+      nextVal += curVal.slice(pos, h.at) + tok;
+      const diff = tok.length - (h.end - h.at);
+      const tokEndNew = h.at + delta + tok.length;
+      if (curSelStart >= h.end) { nextStart += diff; }
+      else if (curSelStart > h.at) { nextStart = tokEndNew; }
+      if (curSelEnd >= h.end) { nextEnd += diff; }
+      else if (curSelEnd > h.at) { nextEnd = tokEndNew; }
+      delta += diff;
+      pos = h.end;
+      changed = true;
+    }
+    if (!changed) { return; }
+    nextVal += curVal.slice(pos);
+    isReplacing = true;
+    try {
+      textarea.value = nextVal;
+      if (activeFocused && typeof textarea.setSelectionRange === 'function') {
+        textarea.setSelectionRange(nextStart, nextEnd);
+      }
+      paint();
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    } finally {
+      isReplacing = false;
+    }
+  }
+
+  function resolveLinks(immediate) {
+    if (off() || !textarea.isConnected) { return; }
+    const curVal = textarea.value;
+    const hits = findInternalUrls(curVal);
+    if (!hits.length) { return; }
+    const activeFocused = document.activeElement === textarea;
+    const curSelStart = typeof textarea.selectionStart === 'number' ? textarea.selectionStart : curVal.length;
+    const curSelEnd = typeof textarea.selectionEnd === 'number' ? textarea.selectionEnd : curVal.length;
+
+    const needFetch = [];
+    for (const h of hits) {
+      if (!immediate && activeFocused && curSelStart === curSelEnd && h.end === curSelStart) {
+        continue;
+      }
+      if (!previewCache.has(h.targetUuid) && !linkInFlight.has(h.targetUuid) && needFetch.indexOf(h.targetUuid) === -1) {
+        needFetch.push(h.targetUuid);
+      }
+    }
+    if (!needFetch.length) {
+      applyResolvedReplacements(immediate);
+      return;
+    }
+    for (const u of needFetch) { linkInFlight.add(u); }
+    api('GET', '/api/link-previews?ids=' + encodeURIComponent(needFetch.slice(0, 40).join(',')))
+      .then((r) => {
+        for (const u of needFetch) { linkInFlight.delete(u); }
+        const lp = r.status === 200 && r.data && r.data.link_previews && typeof r.data.link_previews === 'object'
+          ? r.data.link_previews : null;
+        if (lp) {
+          for (const u of needFetch) {
+            previewCache.set(u, Object.prototype.hasOwnProperty.call(lp, u) ? lp[u] : false);
+          }
+          applyResolvedReplacements(immediate);
+        }
+      })
+      .catch(() => {
+        for (const u of needFetch) { linkInFlight.delete(u); }
+      });
+  }
+
+  function scheduleLinks() {
+    window.clearTimeout(linkTimer);
+    linkTimer = window.setTimeout(() => resolveLinks(false), 250);
+  }
+
+  function expandLinks(str) {
+    const out = String(str === null || str === undefined ? '' : str);
+    if (!tokenToLink.size || !out) { return out; }
+    const keys = Array.from(tokenToLink.keys()).sort((a, b) => b.length - a.length);
+    let res = '';
+    let i = 0;
+    while (i < out.length) {
+      let matched = null;
+      for (const k of keys) {
+        if (out.startsWith(k, i)) { matched = k; break; }
+      }
+      if (matched) {
+        res += tokenToLink.get(matched).rawUrl;
+        i += matched.length;
+      } else {
+        res += out[i];
+        i += 1;
+      }
+    }
+    return res;
   }
 
   /** 아직 모르는 아이디를 창구에 묻는다(정확히 같은 아이디가 돌아오면 확인 · 아니면 못 찾음). 300ms 묶음 —
@@ -275,14 +473,51 @@ export function createMentionInput(textarea, opts) {
     textarea.dispatchEvent(new Event('input', { bubbles: true }));
   }
 
-  textarea.addEventListener('input', () => { paint(); scheduleCheck(); sync(true); });
+  textarea.addEventListener('paste', () => {
+    window.setTimeout(() => resolveLinks(true), 0);
+  });
+  textarea.addEventListener('input', (e) => {
+    paint();
+    scheduleCheck();
+    sync(true);
+    if (!isReplacing && !(e && e.isComposing)) {
+      scheduleLinks();
+    }
+  });
   textarea.addEventListener('click', () => sync(false));
   textarea.addEventListener('keyup', (e) => {
     if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].indexOf(e.key) !== -1) { sync(false); }
   });
   textarea.addEventListener('scroll', () => { backdrop.scrollTop = textarea.scrollTop; });
-  textarea.addEventListener('blur', () => { window.setTimeout(() => { if (document.activeElement !== textarea) { close(); } scheduleCheck(); }, 120); });
+  textarea.addEventListener('blur', () => {
+    window.setTimeout(() => {
+      if (document.activeElement !== textarea) {
+        close();
+        resolveLinks(true);
+      }
+      scheduleCheck();
+    }, 120);
+  });
   textarea.addEventListener('keydown', (e) => {
+    if (e.key === 'Backspace' && !e.isComposing && e.keyCode !== 229
+        && textarea.selectionStart === textarea.selectionEnd && textarea.selectionStart > 0 && tokenToLink.size) {
+      const pos = textarea.selectionStart;
+      const before = textarea.value.slice(0, pos);
+      const keys = Array.from(tokenToLink.keys()).sort((a, b) => b.length - a.length);
+      for (const k of keys) {
+        if (before.endsWith(k)) {
+          e.preventDefault();
+          const nextPos = pos - k.length;
+          textarea.value = before.slice(0, nextPos) + textarea.value.slice(pos);
+          if (typeof textarea.setSelectionRange === 'function') {
+            textarea.setSelectionRange(nextPos, nextPos);
+          }
+          paint();
+          textarea.dispatchEvent(new Event('input', { bubbles: true }));
+          return;
+        }
+      }
+    }
     if (!open || list.hidden || e.isComposing || e.keyCode === 229) { return; }
     const n = open.people.length;
     if (e.key === 'ArrowDown' && n) { e.preventDefault(); open.active = (open.active + 1) % n; draw(); return; }
@@ -308,8 +543,10 @@ export function createMentionInput(textarea, opts) {
     notice: notice,
     /** 칸 값을 밖에서 바꾼 뒤(보낸 뒤 비우기 · 사본 되살리기) 다시 그린다 */
     refresh: () => { paint(); scheduleCheck(); },
-    reset: () => { close(); paint(); },
+    reset: () => { tokenToLink.clear(); close(); paint(); },
     close: close,
+    expandLinks: expandLinks,
+    hydrateLinks: () => resolveLinks(true),
     /** 지금 못 찾은 아이디 수 */
     missing: () => mentionTokens(textarea.value).filter((t) => (known.get(t.name) || {}).state === 'miss').length
   };
