@@ -1111,6 +1111,31 @@ pub async fn pages_create(
     )
     .await;
 
+    let triggered_rules = if !is_db_create {
+        if let Some(db_id) = parent_db_id {
+            let init_sec = row_props_json
+                .as_ref()
+                .and_then(|v| v.get("section"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            crate::project_rules_handlers::run_matching_project_rules(
+                pool,
+                created.public_id,
+                &session.user,
+                &perms,
+                crate::project_rules_handlers::RuleEvent::TaskAdded {
+                    database_id: db_id,
+                    section: init_sec.as_deref(),
+                },
+            )
+            .await
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+
     let row = match community_page_row(pool, created.public_id, &session.user).await {
         Ok(Some(r)) => r,
         _ => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
@@ -1123,6 +1148,7 @@ pub async fn pages_create(
         "start": row.start_date,
         "work_item_type": row.work_item_type,
         "approval_state": row.approval_state,
+        "triggered_rules": triggered_rules,
     });
     if let Some(k) = idem_key {
         crate::work_asana_handlers::idempotency_store(
@@ -3136,6 +3162,26 @@ pub async fn pages_properties(
     )
     .await;
 
+    let triggered_rules = if let Some(ref st_opt) = next_status {
+        if *st_opt != row.status {
+            crate::project_rules_handlers::run_matching_project_rules(
+                pool,
+                public_id,
+                &session.user,
+                &perms,
+                crate::project_rules_handlers::RuleEvent::StatusChanged {
+                    old_status: row.status.as_deref(),
+                    new_status: st_opt.as_deref(),
+                },
+            )
+            .await
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+
     let updated = match community_page_row_nodoc(pool, public_id, &session.user).await {
         Ok(Some(r)) => r,
         _ => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
@@ -3179,6 +3225,7 @@ pub async fn pages_properties(
             })),
             "assignee_can_edit": assignee_can_edit,
             "auto_shifted": shifted,
+            "triggered_rules": triggered_rules,
         })),
     )
         .into_response()

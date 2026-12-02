@@ -35,6 +35,7 @@ pub mod moderation_handlers;
 pub mod pages_handlers;
 pub mod palette;
 pub mod portfolios_templates;
+pub mod project_rules_handlers;
 pub mod publications_handlers;
 pub mod save_doc;
 pub mod search_handlers;
@@ -146,6 +147,9 @@ pub fn p4_router(db: Database, config: Arc<AppConfig>) -> Router {
         .route("/community/api/project-messages/{mid}", delete(work_asana_handlers::project_message_delete))
         .route("/community/api/projects/{id}/knowledge", get(work_asana_handlers::project_knowledge))
         .route("/community/api/projects/{id}/baseline", get(work_asana_handlers::project_baseline_get).put(work_asana_handlers::project_baseline_put))
+        .route("/community/api/projects/{id}/rules", get(project_rules_handlers::project_rules_list).post(project_rules_handlers::project_rules_create))
+        .route("/community/api/projects/{id}/rules/runs", get(project_rules_handlers::project_rule_runs_list))
+        .route("/community/api/projects/{id}/rules/{rule_id}", patch(project_rules_handlers::project_rules_update).delete(project_rules_handlers::project_rules_delete))
         .route("/community/api/pages/{id}/assignee-candidates", get(pages_handlers::assignee_candidates))
         .route("/community/api/pages/{id}/restore", post(versions_trash::page_restore))
         .route("/community/api/pages/{id}/favorite", put(favorites_collections::favorite_put).delete(favorites_collections::favorite_delete))

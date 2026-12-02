@@ -1246,6 +1246,48 @@ CREATE TABLE IF NOT EXISTS community.idempotency_keys (
 CREATE INDEX IF NOT EXISTS idempotency_keys_created_idx
     ON community.idempotency_keys (created_at);
 
+CREATE TABLE IF NOT EXISTS community.project_rules (
+    id          BIGSERIAL   PRIMARY KEY,
+    public_id   UUID        NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+    database_id BIGINT      NOT NULL REFERENCES community.databases(id) ON DELETE CASCADE,
+    name        TEXT        NOT NULL CONSTRAINT project_rules_name_check
+                            CHECK (char_length(btrim(name)) BETWEEN 1 AND 120),
+    is_enabled  BOOLEAN     NOT NULL DEFAULT true,
+    trigger     JSONB       NOT NULL CONSTRAINT project_rules_trigger_check
+                            CHECK (jsonb_typeof(trigger) = 'object'),
+    actions     JSONB       NOT NULL CONSTRAINT project_rules_actions_check
+                            CHECK (jsonb_typeof(actions) = 'array' AND jsonb_array_length(actions) BETWEEN 1 AND 5),
+    created_by  BIGINT      NOT NULL REFERENCES public.users(id),
+    updated_by  BIGINT      NOT NULL REFERENCES public.users(id),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    deleted_at  TIMESTAMPTZ,
+    deleted_by  BIGINT      REFERENCES public.users(id)
+);
+CREATE INDEX IF NOT EXISTS project_rules_db_active_idx
+    ON community.project_rules (database_id, id ASC)
+    WHERE deleted_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS community.project_rule_runs (
+    id          BIGSERIAL   PRIMARY KEY,
+    public_id   UUID        NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+    rule_id     BIGINT      NOT NULL REFERENCES community.project_rules(id) ON DELETE CASCADE,
+    database_id BIGINT      NOT NULL REFERENCES community.databases(id) ON DELETE CASCADE,
+    task_id     BIGINT      REFERENCES community.pages(id) ON DELETE SET NULL,
+    actor_id    BIGINT      REFERENCES public.users(id),
+    status      TEXT        NOT NULL CONSTRAINT project_rule_runs_status_check
+                            CHECK (status IN ('ok', 'partial', 'skipped', 'failed')),
+    summary     TEXT        NOT NULL CONSTRAINT project_rule_runs_summary_check
+                            CHECK (char_length(summary) BETWEEN 1 AND 400),
+    steps       JSONB       NOT NULL DEFAULT '[]'::jsonb CONSTRAINT project_rule_runs_steps_check
+                            CHECK (jsonb_typeof(steps) = 'array'),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS project_rule_runs_db_created_idx
+    ON community.project_rule_runs (database_id, id DESC);
+CREATE INDEX IF NOT EXISTS project_rule_runs_rule_created_idx
+    ON community.project_rule_runs (rule_id, id DESC);
+
 DO $$
 DECLARE c record;
 BEGIN

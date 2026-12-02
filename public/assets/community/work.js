@@ -1,11 +1,12 @@
-import { drawCalendar, drawLegend, rangeFor, shifted } from './calendar.js?v=5fb09744e3dc';
-import { renderDoc } from './doc-render.js?v=5fb09744e3dc';
-import { createMentionInput } from './mention-input.js?v=5fb09744e3dc';
-import { personText } from './cafe.js?v=5fb09744e3dc';
-import { optionLabel } from './db-option-label.js?v=5fb09744e3dc';
-import { repeatDialog } from './automations.js?v=5fb09744e3dc';
-import { renderProjectDashboard } from './dashboard.js?v=5fb09744e3dc';
-import { loadUnreadBadge } from './inbox.js?v=5fb09744e3dc';
+import { drawCalendar, drawLegend, rangeFor, shifted } from './calendar.js?v=735b1e51e9fc';
+import { renderDoc } from './doc-render.js?v=735b1e51e9fc';
+import { createMentionInput } from './mention-input.js?v=735b1e51e9fc';
+import { personText } from './cafe.js?v=735b1e51e9fc';
+import { optionLabel } from './db-option-label.js?v=735b1e51e9fc';
+import { repeatDialog } from './automations.js?v=735b1e51e9fc';
+import { renderProjectDashboard } from './dashboard.js?v=735b1e51e9fc';
+import { loadUnreadBadge } from './inbox.js?v=735b1e51e9fc';
+import { showTriggeredRulesToast } from './project-rules.js?v=735b1e51e9fc';
 /*
  * public/assets/community/work.js — 업무 화면(사이트 Q:F-12 · 조각 D): 업무 홈 · 내 작업 · 프로젝트(작업 목록 + 오른쪽 작업 상세 칸 ·
  * 프로젝트 머리 · 상태) · 포트폴리오 · 「새로 만들기」(작업 · 프로젝트) · 사이드바 포트폴리오 묶음.
@@ -515,9 +516,18 @@ export function createWork(deps) {
   }
 
   /** 상태 바꾸기(완료 원) — `PATCH /properties {status}`. 끝나면 done → 「완료」, 아니면 「할 일」 */
+  function maybeNotifyRules(data) {
+    const fired = data && Array.isArray(data.triggered_rules) ? data.triggered_rules : [];
+    if (fired.length > 0) {
+      showTriggeredRulesToast(fired);
+      if (project && typeof project.reload === 'function') { project.reload(); }
+    }
+  }
+
   function setDone(id, done) {
     return api('PATCH', '/api/pages/' + id + '/properties', { status: done ? 'done' : 'todo' }).then((r) => {
       if (r.status !== 200) { throw new Error(failMessage(r)); }
+      maybeNotifyRules(r.data);
       emitWorkSync({ taskId: id });
       return r.data;
     });
@@ -526,6 +536,7 @@ export function createWork(deps) {
   function setStatus(id, status) {
     return api('PATCH', '/api/pages/' + id + '/properties', { status: status || null }).then((r) => {
       if (r.status !== 200) { throw new Error(failMessage(r)); }
+      maybeNotifyRules(r.data);
       emitWorkSync({ taskId: id });
       return r.data;
     });
@@ -1076,6 +1087,7 @@ export function createWork(deps) {
       say(msg, '');
       return api('PATCH', '/api/pages/' + id + '/properties', payload).then((r) => {
         if (r.status !== 200) { say(msg, failMessage(r)); return false; }
+        maybeNotifyRules(r.data);
         changed(id);
         return true;
       }).catch(() => { say(msg, genericError); return false; });
@@ -1481,7 +1493,7 @@ export function createWork(deps) {
           const pid = window.prompt('연결할 프로젝트 또는 데이터베이스 ID(UUID)를 입력하세요');
           if (!pid || !pid.trim()) return;
           const r = await api('POST', '/api/pages/' + id + '/projects', { project_id: pid.trim() });
-          if (r.status === 200) changed(id);
+          if (r.status === 200) { maybeNotifyRules(r.data); changed(id); }
           else say(msg, failMessage(r));
         });
         ddProjects.appendChild(addP);
@@ -3237,23 +3249,17 @@ export function createWork(deps) {
     }).catch(() => say(msg, genericError));
   }
 
-  /** 보기 탭에 「규칙(= 자동 작업)」 링크와 「＋」(보기 더하기 — 지금 「폼 · 일정 · 차트 추가」 단추)를 옮겨 둔다 — 한 번만 */
+  /** 보기 탭에 「＋」(보기 더하기 — 지금 「폼 · 일정 · 차트 추가」 단추)를 옮겨 둔다 — 한 번만 */
   function moveViewExtras() {
     const bar = document.querySelector('#db-wrap .db-viewbar');
-    if (!bar || bar.querySelector('[data-project-rules]')) { return; }
-    const rules = el('a', 'project-tab', '규칙');
-    rules.href = base + '/automations';
-    rules.setAttribute('data-project-rules', '');
-    bar.appendChild(rules);
     const addView = $('db-add-view');
-    if (addView) {
-      clear(addView);
-      addView.appendChild(icon('plus'));
-      addView.appendChild(el('span', null, '탭 추가'));
-      addView.setAttribute('aria-label', '보기 더하기 — 폼 · 일정 · 차트');
-      addView.className = 'project-tab project-tab--add';
-      bar.appendChild(addView);
-    }
+    if (!bar || !addView || addView.parentElement === bar) { return; }
+    clear(addView);
+    addView.appendChild(icon('plus'));
+    addView.appendChild(el('span', null, '탭 추가'));
+    addView.setAttribute('aria-label', '보기 더하기 — 폼 · 일정 · 차트');
+    addView.className = 'project-tab project-tab--add';
+    bar.appendChild(addView);
   }
 
   function bindProjectHead() {
@@ -3565,7 +3571,8 @@ export function createWork(deps) {
     say(msg, '');
     api('POST', '/api/pages', payload).then((r) => {
       if (r.status !== 201) { throw new Error(failMessage(r)); }
-      return api('PATCH', '/api/pages/' + r.data.page.id + '/properties', { status: 'todo' }).then(() => r.data.page.id);
+      maybeNotifyRules(r.data);
+      return api('PATCH', '/api/pages/' + r.data.page.id + '/properties', { status: 'todo' }).then((pr) => { maybeNotifyRules(pr.data); return r.data.page.id; });
     }).then((id) => {
       const ctx = place.ctx || project;
       return Promise.resolve(ctx && typeof ctx.reload === 'function' ? ctx.reload() : null).then(() => { if (projectPane) { projectPane.open(id, { push: true }); } });
@@ -3819,6 +3826,7 @@ export function createWork(deps) {
       if (!ids.length) { return Promise.resolve(); }
       return api('POST', '/api/work/tasks/bulk', Object.assign({ ids: ids, database_id: db.id }, payload)).then((r) => {
         if (r.status !== 200) { say(msg, failMessage(r)); return; }
+        maybeNotifyRules(r.data);
         const applied = Array.isArray(r.data.applied) ? r.data.applied : [];
         const denied = Array.isArray(r.data.denied) ? r.data.denied : [];
         if (denied.length) {
@@ -3994,9 +4002,11 @@ export function createWork(deps) {
                 if (activeGroupMode === 'section' && gp && g.value !== '') { payload.properties = {}; payload.properties[gp.key] = g.value; }
                 return api('POST', '/api/pages', payload).then((r) => {
                   if (r.status !== 201) { throw new Error(failMessage(r)); }
+                  maybeNotifyRules(r.data);
                   const props = { status: activeGroupMode === 'status' && g.value ? g.value : 'todo' };
                   if (activeGroupMode === 'assignee' && g.value) { props.assignee = g.value; }
                   return api('PATCH', '/api/pages/' + r.data.page.id + '/properties', props).then((pr) => {
+                    maybeNotifyRules(pr.data);
                     emitWorkSync({ taskId: r.data.page.id });
                     return pr;
                   });

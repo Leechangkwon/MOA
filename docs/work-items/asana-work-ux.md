@@ -37,6 +37,8 @@ Windows 앱은 같은 웹 화면과 계정을 사용한다. 구현은 [Windows �
     - `public/assets/community/work.js`: 빠른 작성 빈 제목 제출 비활성화 + 초안별 `X-Idempotency-Key` 유지, `BroadcastChannel('moa:work-sync')` 다중 탭 실시간 생성·수정·완료·삭제 반영, 브라우저 작업 상세 `더보기`의 `PC 앱에서 열기`(`moawork://open?url=...`) 추가, `?focus=comments` 비동기 댓글 로딩 후 스크롤 보정(JS 자산 해시 `5fb09744e3dc`).
     - `clients/windows/` + `tests/windows-client/`: `moawork:` 프로토콜 등록(`ProtocolRegistrar.cs`) 및 단일 인스턴스 딥링크 라우팅, 다중 모니터 이탈 복구·설정 저장(`DesktopSettings.cs`), 오프라인 복구 UI(`WorkPage.cs`), 트레이 내 작업 미니 창(`TrayPopupForm.cs`), UTC 벽시계 집중 타이머(`FocusTimer.cs`), 집중 중 알림 보류·미리 보기 분리·로그아웃/계정 전환 시 기록 초기화(`Notifications.cs`, `MainWindow.cs`), 설정 대화상자(`DesktopSettingsDialog.cs`).
     - 상세 구현·빌드·검수 기록은 [Windows 앱 인계서](moa-windows-app.md)에 기록했다.
+  - **프로젝트 자동화 규칙 빌더·엔진 (후속)**:
+    - Asana 스타일 `[구축 | 활동]` 규칙 빌더, 인라인 섹션 생성, 동기 단일 패스 실행 엔진, 좌하단 실행 토스트(`735b1e51e9fc`) 구현 및 검증 기록은 [프로젝트 자동화 규칙 인계서](project-automation-rules.md)에 기록했다.
 
 ## 검사
 

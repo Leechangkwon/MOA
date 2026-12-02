@@ -1702,7 +1702,7 @@ pub async fn view_prefs_put(
 }
 
 /// 프로젝트 ID(`pages.public_id` 또는 `databases.public_id`) 로 프로젝트 페이지와 DB 행을 연다.
-async fn resolve_project_for_viewer(
+pub(crate) async fn resolve_project_for_viewer(
     pool: &sqlx::PgPool,
     id_str: &str,
     viewer: &UserRow,
@@ -2296,8 +2296,27 @@ pub async fn page_projects_add(
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
     }
 
+    let perms = load_user_permissions(pool, &session.user.role)
+        .await
+        .unwrap_or_default();
+    let triggered_rules = crate::project_rules_handlers::run_matching_project_rules(
+        pool,
+        page.public_id,
+        &session.user,
+        &perms,
+        crate::project_rules_handlers::RuleEvent::TaskAdded {
+            database_id: db_row.id,
+            section: sec.as_deref(),
+        },
+    )
+    .await;
+
     let projects = load_visible_task_projects_json(pool, &page, &session.user).await;
-    (StatusCode::OK, Json(json!({ "projects": projects }))).into_response()
+    (
+        StatusCode::OK,
+        Json(json!({ "projects": projects, "triggered_rules": triggered_rules })),
+    )
+        .into_response()
 }
 
 #[derive(Debug, Deserialize)]
@@ -2353,6 +2372,7 @@ pub async fn page_projects_patch(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
+    let old_sec: Option<String>;
     if page.database_id == Some(db_row.id) {
         let mut props = page
             .properties
@@ -2360,6 +2380,12 @@ pub async fn page_projects_patch(
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
+        old_sec = props
+            .get("section")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         if let Some(ref sv) = sec {
             props.insert("section".to_string(), Value::String(sv.clone()));
         } else {
@@ -2374,25 +2400,61 @@ pub async fn page_projects_patch(
         {
             return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
         }
-    } else if sqlx::query(
-        "UPDATE community.task_project_placements \
-            SET section_value = $3, \
-                position = COALESCE($4, position) \
-          WHERE page_id = $1 AND database_id = $2",
-    )
-    .bind(page.id)
-    .bind(db_row.id)
-    .bind(&sec)
-    .bind(body.position)
-    .execute(pool)
-    .await
-    .is_err()
-    {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
+    } else {
+        old_sec = sqlx::query_scalar(
+            "SELECT section_value FROM community.task_project_placements WHERE page_id = $1 AND database_id = $2",
+        )
+        .bind(page.id)
+        .bind(db_row.id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .flatten();
+        if sqlx::query(
+            "UPDATE community.task_project_placements \
+                SET section_value = $3, \
+                    position = COALESCE($4, position) \
+              WHERE page_id = $1 AND database_id = $2",
+        )
+        .bind(page.id)
+        .bind(db_row.id)
+        .bind(&sec)
+        .bind(body.position)
+        .execute(pool)
+        .await
+        .is_err()
+        {
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
+        }
     }
 
+    let triggered_rules = if old_sec.as_deref().unwrap_or("") != sec.as_deref().unwrap_or("") {
+        let perms = load_user_permissions(pool, &session.user.role)
+            .await
+            .unwrap_or_default();
+        crate::project_rules_handlers::run_matching_project_rules(
+            pool,
+            page.public_id,
+            &session.user,
+            &perms,
+            crate::project_rules_handlers::RuleEvent::SectionChanged {
+                database_id: db_row.id,
+                old_section: old_sec.as_deref(),
+                new_section: sec.as_deref(),
+            },
+        )
+        .await
+    } else {
+        Vec::new()
+    };
+
     let projects = load_visible_task_projects_json(pool, &page, &session.user).await;
-    (StatusCode::OK, Json(json!({ "projects": projects }))).into_response()
+    (
+        StatusCode::OK,
+        Json(json!({ "projects": projects, "triggered_rules": triggered_rules })),
+    )
+        .into_response()
 }
 
 /// `DELETE /community/api/pages/{id}/projects/{db_id}` — 추가 프로젝트 배치만 해제(작업 원본 유지).
@@ -2899,6 +2961,7 @@ pub async fn work_tasks_bulk(
 
     let mut applied: Vec<String> = Vec::new();
     let mut denied: Vec<Value> = Vec::new();
+    let mut triggered_rules: Vec<Value> = Vec::new();
 
     // action 별 파라미터 선파싱
     let mut target_assignee: Option<Option<UserRow>> = None;
@@ -3002,6 +3065,20 @@ pub async fn work_tasks_bulk(
                     )
                     .await;
                     applied.push(task_uuid.to_string());
+                    if row.status.as_deref() != st_opt {
+                        let mut fired = crate::project_rules_handlers::run_matching_project_rules(
+                            pool,
+                            task_uuid,
+                            &session.user,
+                            &perms,
+                            crate::project_rules_handlers::RuleEvent::StatusChanged {
+                                old_status: row.status.as_deref(),
+                                new_status: st_opt,
+                            },
+                        )
+                        .await;
+                        triggered_rules.append(&mut fired);
+                    }
                 } else {
                     denied.push(json!({ "id": id_str, "reason": "db_error" }));
                 }
@@ -3085,9 +3162,20 @@ pub async fn work_tasks_bulk(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
+                let mut handled_mh = false;
                 if let Some(db_u) = context_db_uuid {
                     if let Ok(Some(db_r)) = community_db_row(pool, db_u).await {
                         if row.database_id != Some(db_r.id) {
+                            let old_mh: Option<String> = sqlx::query_scalar(
+                                "SELECT section_value FROM community.task_project_placements WHERE page_id = $1 AND database_id = $2",
+                            )
+                            .bind(row.id)
+                            .bind(db_r.id)
+                            .fetch_optional(pool)
+                            .await
+                            .ok()
+                            .flatten()
+                            .flatten();
                             let _ = sqlx::query(
                                 "UPDATE community.task_project_placements \
                                     SET section_value = $3 \
@@ -3099,9 +3187,27 @@ pub async fn work_tasks_bulk(
                             .execute(pool)
                             .await;
                             applied.push(task_uuid.to_string());
-                            continue;
+                            if old_mh.as_deref().unwrap_or("") != sec_val.as_deref().unwrap_or("") {
+                                let mut fired = crate::project_rules_handlers::run_matching_project_rules(
+                                    pool,
+                                    task_uuid,
+                                    &session.user,
+                                    &perms,
+                                    crate::project_rules_handlers::RuleEvent::SectionChanged {
+                                        database_id: db_r.id,
+                                        old_section: old_mh.as_deref(),
+                                        new_section: sec_val.as_deref(),
+                                    },
+                                )
+                                .await;
+                                triggered_rules.append(&mut fired);
+                            }
+                            handled_mh = true;
                         }
                     }
+                }
+                if handled_mh {
+                    continue;
                 }
                 let mut props = row
                     .properties
@@ -3109,8 +3215,14 @@ pub async fn work_tasks_bulk(
                     .and_then(Value::as_object)
                     .cloned()
                     .unwrap_or_default();
-                if let Some(sv) = sec_val {
-                    props.insert("section".to_string(), Value::String(sv));
+                let old_sec = props
+                    .get("section")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                if let Some(ref sv) = sec_val {
+                    props.insert("section".to_string(), Value::String(sv.clone()));
                 } else {
                     props.remove("section");
                 }
@@ -3122,6 +3234,23 @@ pub async fn work_tasks_bulk(
                     .is_ok()
                 {
                     applied.push(task_uuid.to_string());
+                    if let Some(primary_db_id) = row.database_id {
+                        if old_sec.as_deref().unwrap_or("") != sec_val.as_deref().unwrap_or("") {
+                            let mut fired = crate::project_rules_handlers::run_matching_project_rules(
+                                pool,
+                                task_uuid,
+                                &session.user,
+                                &perms,
+                                crate::project_rules_handlers::RuleEvent::SectionChanged {
+                                    database_id: primary_db_id,
+                                    old_section: old_sec.as_deref(),
+                                    new_section: sec_val.as_deref(),
+                                },
+                            )
+                            .await;
+                            triggered_rules.append(&mut fired);
+                        }
+                    }
                 }
             }
             "trash" => {
@@ -3145,7 +3274,11 @@ pub async fn work_tasks_bulk(
 
     (
         StatusCode::OK,
-        Json(json!({ "applied": applied, "denied": denied })),
+        Json(json!({
+            "applied": applied,
+            "denied": denied,
+            "triggered_rules": triggered_rules,
+        })),
     )
         .into_response()
 }

@@ -1,5 +1,5 @@
-import {drawCalendar,rangeFor} from './calendar.js?v=5fb09744e3dc';
-import {drawChart} from './charts.js?v=5fb09744e3dc';
+import {drawCalendar,rangeFor} from './calendar.js?v=735b1e51e9fc';
+import {drawChart} from './charts.js?v=735b1e51e9fc';
 
 export async function renderProjectDashboard(host, opts) {
   const { dbId, api, rows = [] } = opts || {};

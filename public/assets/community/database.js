@@ -1,9 +1,10 @@
-import { dayText, drawCalendar, drawLegend, rangeFor, shifted } from './calendar.js?v=5fb09744e3dc';
-import { optionLabel } from './db-option-label.js?v=5fb09744e3dc';
-import { drawChart } from './charts.js?v=5fb09744e3dc';
-import { openViewSettings } from './db-view-config.js?v=5fb09744e3dc';
-import { drawGantt } from './gantt.js?v=5fb09744e3dc';
-import { renderProjectDashboard } from './dashboard.js?v=5fb09744e3dc';
+import { dayText, drawCalendar, drawLegend, rangeFor, shifted } from './calendar.js?v=735b1e51e9fc';
+import { optionLabel } from './db-option-label.js?v=735b1e51e9fc';
+import { drawChart } from './charts.js?v=735b1e51e9fc';
+import { openViewSettings } from './db-view-config.js?v=735b1e51e9fc';
+import { drawGantt } from './gantt.js?v=735b1e51e9fc';
+import { renderProjectDashboard } from './dashboard.js?v=735b1e51e9fc';
+import { renderProjectRulesTab, showTriggeredRulesToast } from './project-rules.js?v=735b1e51e9fc';
 import {
   buildProjectToolbar,
   renderProjectKnowledgeTab,
@@ -11,7 +12,7 @@ import {
   renderProjectOverviewTab,
   resolveInitialProjectView,
   saveLastVisitedTab,
-} from './project-tabs.js?v=5fb09744e3dc';
+} from './project-tabs.js?v=735b1e51e9fc';
 /*
  * public/assets/community/database.js — 데이터베이스(6-A) 화면: DB 페이지의 **표**와 행 페이지의 **속성 줄**.
  *
@@ -28,7 +29,7 @@ import {
  * editor.js 가 `createDatabaseView(deps)` 로 한 번 만들고, 페이지를 읽을 때마다 `draw(data)` 를 부른다.
  * 7-B — 새 행 고르개(「빈 행」 + 이 DB 의 행 템플릿 · 고른 템플릿 지우기)는 `templates.js` 의 `createRowTemplatePicker` 가 맡는다.
  */
-import { createRowTemplatePicker } from './templates.js?v=5fb09744e3dc';
+import { createRowTemplatePicker } from './templates.js?v=735b1e51e9fc';
 
 const TYPE_LABELS = {
   text: '글', number: '숫자', checkbox: '체크', url: '주소', email: '메일', phone: '전화',
@@ -360,6 +361,14 @@ export function createDatabaseView(deps) {
     return box;
   }
 
+  function maybeNotifyRules(data, shouldReload) {
+    const fired = data && Array.isArray(data.triggered_rules) ? data.triggered_rules : [];
+    if (fired.length > 0) {
+      showTriggeredRulesToast(fired);
+      if (shouldReload) { loadRows(); }
+    }
+  }
+
   function saveValue(rowId, prop, value) {
     const values = {};
     values[prop.key] = value;
@@ -367,6 +376,7 @@ export function createDatabaseView(deps) {
     return api('PATCH', '/api/pages/' + rowId + '/values', body).then((r) => {
       if (r.status === 401) { toLogin(); return null; }
       if (r.status !== 200) { throw new Error(errorMessage(r.data)); }
+      maybeNotifyRules(r.data, prop && prop.key === 'section');
       return r.data.values || {};
     });
   }
@@ -374,6 +384,7 @@ export function createDatabaseView(deps) {
   function saveStatus(rowId, status) {
     return api('PATCH', '/api/pages/' + rowId + '/properties', { status: status }).then((r) => {
       if (r.status !== 200) { throw new Error(errorMessage(r.data)); }
+      maybeNotifyRules(r.data, true);
     });
   }
 
@@ -538,7 +549,7 @@ export function createDatabaseView(deps) {
           const params = new URLSearchParams(location.search);
           const urlTab = params.get('tab');
           const urlV = params.get('view');
-          if (urlTab && ['overview', 'gantt', 'dashboard', 'messages', 'knowledge'].includes(urlTab)) {
+          if (urlTab && ['overview', 'gantt', 'dashboard', 'messages', 'knowledge', 'rules'].includes(urlTab)) {
             virtualProjectTab = urlTab;
           } else {
             const syncPick = (urlV && savedViews.find((v) => v.id === urlV))
@@ -627,6 +638,7 @@ export function createDatabaseView(deps) {
           work_item_type: workType,
         });
         if (res.status === 201 && res.data && res.data.page) {
+          maybeNotifyRules(res.data, false);
           await loadRows();
           if (openTaskFn) openTaskFn(res.data.page.id);
         } else {
@@ -698,7 +710,7 @@ export function createDatabaseView(deps) {
       const openTask = isProjectView() && projectHooks && typeof projectHooks.openTask === 'function'
         ? (id) => projectHooks.openTask(id)
         : null;
-      if (selected && (db.can_manage_schema || (selected.type !== 'form' && db.can_edit_values))) {
+      if (!virtualProjectTab && selected && (db.can_manage_schema || (selected.type !== 'form' && db.can_edit_values))) {
         const settings = document.createElement('button');
         settings.type = 'button';
         settings.className = 'btn btn--quiet';
@@ -726,11 +738,15 @@ export function createDatabaseView(deps) {
       } else if (activeType === 'knowledge') {
         renderProjectKnowledgeTab(content, { projectId: db.page_id, api, base, onOpenTask: openTask });
       } else if (activeType === 'rules') {
-        const ruleLink = document.createElement('a');
-        ruleLink.className = 'btn';
-        ruleLink.href = base + '/automations';
-        ruleLink.textContent = '프로젝트 자동화 규칙 관리 열기';
-        content.appendChild(ruleLink);
+        if (tools.children.length === 0) tools.hidden = true;
+        renderProjectRulesTab(content, {
+          projectId: db.page_id,
+          db,
+          api,
+          base,
+          onOpenTask: openTask,
+          onSchemaChanged: () => loadRows(),
+        });
       } else if (activeType === 'form' && selected) {
         const link = document.createElement('a');
         link.className = 'btn';
@@ -872,9 +888,10 @@ export function createDatabaseView(deps) {
       b.textContent = v.name;
       b.addEventListener('click', () => {
         projectUserSwitchedTab = true;
-        if (isProjectView() && !virtualProjectTab && viewId === v.id) { return; }
+        const wasVirtual = !!virtualProjectTab;
+        if (isProjectView() && !wasVirtual && viewId === v.id) { return; }
         virtualProjectTab = null;
-        if (viewId === v.id) { viewId = null; viewType = 'table'; }
+        if (!wasVirtual && viewId === v.id) { viewId = null; viewType = 'table'; }
         else {
           viewId = v.id;
           viewType = v.type;
@@ -895,6 +912,7 @@ export function createDatabaseView(deps) {
         ['dashboard', '대시보드'],
         ['messages', '메시지'],
         ['knowledge', '지식'],
+        ['rules', '규칙'],
       ]) {
         if (savedViews.some((sv) => sv.type === vt)) continue;
         savedEl.appendChild(makeVirtualTab(vt, label));

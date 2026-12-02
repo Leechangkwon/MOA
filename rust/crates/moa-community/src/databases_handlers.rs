@@ -2361,8 +2361,19 @@ pub async fn page_values(
         return json_err(StatusCode::FORBIDDEN, MSG_FORBIDDEN);
     }
 
+    let mut mh_prev_sec: Option<String> = None;
     if let Some(ref mh_sec) = mh_section_update {
         if let Some((mh_db_id, _)) = ctx_multihome_db {
+            mh_prev_sec = sqlx::query_scalar(
+                "SELECT section_value FROM community.task_project_placements WHERE page_id = $1 AND database_id = $2",
+            )
+            .bind(page_id)
+            .bind(mh_db_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .ok()
+            .flatten()
+            .flatten();
             if sqlx::query(
                 "UPDATE community.task_project_placements SET section_value = $3 WHERE page_id = $1 AND database_id = $2",
             )
@@ -2459,6 +2470,60 @@ pub async fn page_values(
         return db_err_response(e);
     }
 
+    let mut triggered_rules = Vec::new();
+    let mut final_props = after_props.clone();
+    if let Some(ref mh_sec) = mh_section_update {
+        if let Some((mh_db_id, _)) = ctx_multihome_db {
+            if mh_prev_sec.as_deref().unwrap_or("").trim() != mh_sec.as_deref().unwrap_or("").trim() {
+                triggered_rules = crate::project_rules_handlers::run_matching_project_rules(
+                    pool,
+                    pid,
+                    &sess.user,
+                    &perms,
+                    crate::project_rules_handlers::RuleEvent::SectionChanged {
+                        database_id: mh_db_id,
+                        old_section: mh_prev_sec.as_deref(),
+                        new_section: mh_sec.as_deref(),
+                    },
+                )
+                .await;
+            }
+        }
+    } else if props_ordered.iter().any(|(k, _)| k == SECTION_KEY) {
+        let old_sec = before_map.get(SECTION_KEY).and_then(Value::as_str).map(str::to_string);
+        let new_sec = after_props
+            .as_ref()
+            .and_then(Value::as_object)
+            .and_then(|m| m.get(SECTION_KEY))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if old_sec.as_deref().unwrap_or("").trim() != new_sec.as_deref().unwrap_or("").trim() {
+            triggered_rules = crate::project_rules_handlers::run_matching_project_rules(
+                pool,
+                pid,
+                &sess.user,
+                &perms,
+                crate::project_rules_handlers::RuleEvent::SectionChanged {
+                    database_id: db_id,
+                    old_section: old_sec.as_deref(),
+                    new_section: new_sec.as_deref(),
+                },
+            )
+            .await;
+            if !triggered_rules.is_empty() {
+                if let Ok(Some(refreshed)) = sqlx::query_scalar::<_, Option<Value>>(
+                    "SELECT properties FROM community.pages WHERE id = $1",
+                )
+                .bind(page_id)
+                .fetch_optional(pool)
+                .await
+                {
+                    final_props = refreshed;
+                }
+            }
+        }
+    }
+
     if !changed.is_empty() {
         let det = json!({
             "page_title": page_title,
@@ -2484,7 +2549,7 @@ pub async fn page_values(
     let visible_vals = match community_db_values_visible(
         pool,
         &schema,
-        after_props.as_ref(),
+        final_props.as_ref(),
         &sess.user,
         &perms,
         None,
@@ -2500,6 +2565,7 @@ pub async fn page_values(
         Json(json!({
             "values": visible_vals,
             "changed": changed,
+            "triggered_rules": triggered_rules,
         })),
     )
         .into_response()

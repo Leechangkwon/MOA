@@ -2069,3 +2069,552 @@ a.asana-stat-pill:hover { color: var(--accent-dark); text-decoration: none; }
   .task-comment-link, .task-due-clear { min-height: 44px; min-width: 32px; }
   .asana-layout-item__select { min-height: 44px; height: 44px; }
 }
+
+/* ─── 프로젝트 자동화 규칙 빌더 · 목록 · 좌하단 실행 토스트 (DESIGN 토큰 100%) ─── */
+.rule-tab-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.rule-tab-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.rule-tab-head__text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.rule-tab-head__text .panel__title,
+.rule-tab-head__text .muted {
+  margin: 0;
+}
+.rule-sec-title {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.rule-presets-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.rule-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 900px) {
+  .rule-preset-grid { grid-template-columns: minmax(0, 1fr); }
+}
+.rule-preset-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  color: var(--fg);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .15s ease, background-color .15s ease;
+}
+.rule-preset-card:hover {
+  border-color: var(--accent);
+  background: var(--surface-2);
+}
+.rule-preset-card__title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.rule-preset-card__desc {
+  font-size: 12px;
+  line-height: 1.45;
+}
+.rule-list-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rule-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rule-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+}
+.rule-card.is-disabled {
+  opacity: .72;
+}
+.rule-card__main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+.rule-card__top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rule-card__name {
+  font-size: 14px;
+  font-weight: 600;
+}
+.rule-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.rule-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--fg);
+  font-weight: 500;
+}
+.rule-chip--trigger {
+  background: var(--nt-green-bg);
+  border-color: var(--ok-line);
+  color: var(--nt-green);
+}
+.rule-chip--action {
+  background: var(--nt-blue-bg);
+  border-color: var(--accent-line);
+  color: var(--nt-blue);
+}
+.rule-card__controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.rule-btn--danger {
+  color: var(--danger);
+}
+.rule-empty {
+  padding: 24px 18px;
+  text-align: center;
+}
+.rule-empty p {
+  margin: 4px 0;
+}
+
+/* 파란 사용 중 토글 스위치 */
+.rule-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 38px;
+  height: 22px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--muted-bg);
+  cursor: pointer;
+  flex: none;
+  transition: background-color .15s ease, border-color .15s ease;
+}
+.rule-switch__thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: var(--shadow-xs);
+  transition: transform .15s ease;
+}
+.rule-switch[aria-checked="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.rule-switch[aria-checked="true"] .rule-switch__thumb {
+  transform: translateX(16px);
+}
+.rule-switch:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+/* Asana 시각적 규칙 빌더 ([구축 | 활동]) */
+.rule-builder {
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  overflow: hidden;
+  background: var(--surface);
+}
+.rule-builder__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.rule-builder__left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 280px;
+  min-width: 0;
+}
+.rule-builder__title-input {
+  flex: 1 1 200px;
+  min-width: 160px;
+  max-width: 340px;
+  height: 32px;
+  font-weight: 600;
+}
+.rule-builder__switch-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.rule-builder__switch-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg-2);
+}
+.rule-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  background: var(--muted-bg);
+  gap: 2px;
+}
+.rule-seg__btn {
+  padding: 4px 14px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.rule-seg__btn.is-active {
+  background: var(--surface);
+  color: var(--fg);
+  box-shadow: var(--shadow-xs);
+}
+.rule-builder__right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 점선 격자 캔버스 + 수직 플로우 노드 */
+.rule-canvas {
+  background-color: var(--surface-2);
+  background-image: radial-gradient(var(--line) 1px, transparent 1px);
+  background-size: 16px 16px;
+  min-height: 400px;
+  padding: 32px 18px 40px;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+}
+.rule-flow {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  max-width: 480px;
+}
+.rule-node {
+  width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+  box-sizing: border-box;
+}
+.rule-node__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 12px;
+}
+.rule-node__ctx {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.rule-project-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.rule-node__top-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.rule-node__status {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.rule-node__body {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+}
+.rule-node__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 15px;
+  font-weight: 700;
+}
+.rule-node__icon--trigger {
+  color: var(--ok-fg);
+  border-color: var(--ok-line);
+  background: var(--ok-bg);
+}
+.rule-node__fields {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.rule-node__badge {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  padding: 2px 7px;
+  border-radius: var(--r-sm);
+  font-size: 11px;
+  font-weight: 700;
+}
+.rule-node__badge--trigger {
+  background: var(--ok-bg);
+  color: var(--ok-fg);
+}
+.rule-node__badge--action {
+  background: var(--muted-bg);
+  color: var(--fg-2);
+}
+.rule-node__title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.rule-node__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.rule-sec-ctl {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.rule-inline-sec {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.rule-comment-input {
+  flex: 1 1 220px;
+}
+.rule-connector {
+  width: 2px;
+  height: 26px;
+  background: var(--line);
+}
+.rule-add-step {
+  border-radius: var(--r-pill);
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+/* 활동 탭 로그 */
+.rule-activity-wrap {
+  padding: 16px;
+}
+.rule-activity {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rule-run-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding: 12px 14px;
+}
+.rule-run-row__main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 280px;
+}
+.rule-run-row__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.rule-run-row__summary {
+  margin: 0;
+  font-size: 13px;
+  color: var(--fg-2);
+}
+.rule-run-row__meta {
+  font-size: 12px;
+  white-space: nowrap;
+}
+.rule-run-badge--ok {
+  background: var(--ok-bg);
+  color: var(--ok-fg);
+  border-color: var(--ok-line);
+}
+.rule-run-badge--partial {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  border-color: var(--warn-line);
+}
+.rule-run-badge--skipped {
+  background: var(--muted-bg);
+  color: var(--muted);
+}
+.rule-run-badge--failed {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-color: var(--danger-line);
+}
+
+/* 좌하단 실시간 자동화 실행 토스트 (Asana ⚡ 알림 재현) */
+.rule-toast {
+  position: fixed;
+  left: 20px;
+  bottom: 20px;
+  z-index: calc(var(--z-floating) + 20);
+  width: min(360px, calc(100vw - 32px));
+  background: var(--surface);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-lg);
+  padding: 12px 14px;
+  box-sizing: border-box;
+}
+.rule-toast__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rule-toast__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r-sm);
+  background: var(--ok-bg);
+  color: var(--ok-fg);
+  font-size: 13px;
+  flex: none;
+}
+.rule-toast__title {
+  flex: 1 1 auto;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.rule-toast__toggle,
+.rule-toast__close {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--r-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.rule-toast__toggle:hover,
+.rule-toast__close:hover {
+  background: var(--muted-bg);
+  color: var(--fg);
+}
+.rule-toast__body {
+  margin: 8px 0 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--line);
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.rule-toast__body[hidden] {
+  display: none;
+}
+.rule-toast__item {
+  font-size: 12px;
+  line-height: 1.4;
+}
+.rule-toast__name {
+  font-weight: 600;
+  color: var(--fg);
+}
+@media (max-width: 719.98px), (pointer: coarse) {
+  .rule-switch { min-height: 28px; height: 28px; width: 46px; }
+  .rule-switch__thumb { width: 22px; height: 22px; }
+  .rule-switch[aria-checked="true"] .rule-switch__thumb { transform: translateX(18px); }
+  .rule-toast { left: 16px; bottom: 16px; }
+}

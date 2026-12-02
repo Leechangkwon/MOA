@@ -360,7 +360,9 @@ $$;
 DO $$
 BEGIN
     IF to_regclass('community.task_collaborators') IS NULL
-       OR to_regclass('community.idempotency_keys') IS NULL THEN
+       OR to_regclass('community.idempotency_keys') IS NULL
+       OR to_regclass('community.project_rules') IS NULL
+       OR to_regclass('community.project_rule_runs') IS NULL THEN
         RAISE NOTICE 'Asana 업무 UX 표가 없다 — db/migrations/2026-12-02_asana_work_ux.sql 을 먼저 돌린다(이 절은 건너뜀)';
         RETURN;
     END IF;
@@ -373,13 +375,15 @@ BEGIN
         community.project_baselines,
         community.project_messages,
         community.user_view_prefs,
-        community.idempotency_keys
+        community.idempotency_keys,
+        community.project_rules,
+        community.project_rule_runs
         FROM PUBLIC, tbox_app, tbox_backup;
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tbox_perm') THEN
-        EXECUTE 'REVOKE ALL ON community.task_collaborators, community.user_task_sections, community.user_task_placements, community.task_project_placements, community.task_dependencies, community.project_baselines, community.project_messages, community.user_view_prefs, community.idempotency_keys FROM tbox_perm';
+        EXECUTE 'REVOKE ALL ON community.task_collaborators, community.user_task_sections, community.user_task_placements, community.task_project_placements, community.task_dependencies, community.project_baselines, community.project_messages, community.user_view_prefs, community.idempotency_keys, community.project_rules, community.project_rule_runs FROM tbox_perm';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tbox_push') THEN
-        EXECUTE 'REVOKE ALL ON community.task_collaborators, community.user_task_sections, community.user_task_placements, community.task_project_placements, community.task_dependencies, community.project_baselines, community.project_messages, community.user_view_prefs, community.idempotency_keys FROM tbox_push';
+        EXECUTE 'REVOKE ALL ON community.task_collaborators, community.user_task_sections, community.user_task_placements, community.task_project_placements, community.task_dependencies, community.project_baselines, community.project_messages, community.user_view_prefs, community.idempotency_keys, community.project_rules, community.project_rule_runs FROM tbox_push';
     END IF;
     GRANT SELECT, INSERT, DELETE ON community.task_collaborators, community.idempotency_keys TO tbox_app;
     GRANT SELECT, INSERT, UPDATE, DELETE ON
@@ -390,10 +394,14 @@ BEGIN
         community.project_baselines,
         community.user_view_prefs
         TO tbox_app;
-    GRANT SELECT, INSERT, UPDATE ON community.project_messages TO tbox_app;
+    GRANT SELECT, INSERT, UPDATE ON community.project_messages, community.project_rules TO tbox_app;
+    -- project_rule_runs 는 불변 실행 기록(C:S-14): SELECT · INSERT 만 부여(UPDATE · DELETE 미부여)
+    GRANT SELECT, INSERT ON community.project_rule_runs TO tbox_app;
     GRANT USAGE, SELECT ON SEQUENCE
         community.user_task_sections_id_seq,
-        community.project_messages_id_seq
+        community.project_messages_id_seq,
+        community.project_rules_id_seq,
+        community.project_rule_runs_id_seq
         TO tbox_app;
     GRANT SELECT ON
         community.task_collaborators,
@@ -404,11 +412,15 @@ BEGIN
         community.project_baselines,
         community.project_messages,
         community.user_view_prefs,
-        community.idempotency_keys
+        community.idempotency_keys,
+        community.project_rules,
+        community.project_rule_runs
         TO tbox_backup;
     GRANT SELECT ON SEQUENCE
         community.user_task_sections_id_seq,
-        community.project_messages_id_seq
+        community.project_messages_id_seq,
+        community.project_rules_id_seq,
+        community.project_rule_runs_id_seq
         TO tbox_backup;
 END
 $$;

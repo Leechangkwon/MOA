@@ -163,7 +163,50 @@ CREATE TABLE IF NOT EXISTS community.idempotency_keys (
 CREATE INDEX IF NOT EXISTS idempotency_keys_created_idx
     ON community.idempotency_keys (created_at);
 
--- 9. 누적 CHECK 제약 확장 (notifications.kind · page_property_events.prop)
+-- 9. 프로젝트 자동화 규칙 및 불변 실행 기록 (`C:S-14`: project_rule_runs 는 SELECT·INSERT 만 허용)
+CREATE TABLE IF NOT EXISTS community.project_rules (
+    id          BIGSERIAL   PRIMARY KEY,
+    public_id   UUID        NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+    database_id BIGINT      NOT NULL REFERENCES community.databases(id) ON DELETE CASCADE,
+    name        TEXT        NOT NULL CONSTRAINT project_rules_name_check
+                            CHECK (char_length(btrim(name)) BETWEEN 1 AND 120),
+    is_enabled  BOOLEAN     NOT NULL DEFAULT true,
+    trigger     JSONB       NOT NULL CONSTRAINT project_rules_trigger_check
+                            CHECK (jsonb_typeof(trigger) = 'object'),
+    actions     JSONB       NOT NULL CONSTRAINT project_rules_actions_check
+                            CHECK (jsonb_typeof(actions) = 'array' AND jsonb_array_length(actions) BETWEEN 1 AND 5),
+    created_by  BIGINT      NOT NULL REFERENCES public.users(id),
+    updated_by  BIGINT      NOT NULL REFERENCES public.users(id),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    deleted_at  TIMESTAMPTZ,
+    deleted_by  BIGINT      REFERENCES public.users(id)
+);
+CREATE INDEX IF NOT EXISTS project_rules_db_active_idx
+    ON community.project_rules (database_id, id ASC)
+    WHERE deleted_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS community.project_rule_runs (
+    id          BIGSERIAL   PRIMARY KEY,
+    public_id   UUID        NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+    rule_id     BIGINT      NOT NULL REFERENCES community.project_rules(id) ON DELETE CASCADE,
+    database_id BIGINT      NOT NULL REFERENCES community.databases(id) ON DELETE CASCADE,
+    task_id     BIGINT      REFERENCES community.pages(id) ON DELETE SET NULL,
+    actor_id    BIGINT      REFERENCES public.users(id),
+    status      TEXT        NOT NULL CONSTRAINT project_rule_runs_status_check
+                            CHECK (status IN ('ok', 'partial', 'skipped', 'failed')),
+    summary     TEXT        NOT NULL CONSTRAINT project_rule_runs_summary_check
+                            CHECK (char_length(summary) BETWEEN 1 AND 400),
+    steps       JSONB       NOT NULL DEFAULT '[]'::jsonb CONSTRAINT project_rule_runs_steps_check
+                            CHECK (jsonb_typeof(steps) = 'array'),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS project_rule_runs_db_created_idx
+    ON community.project_rule_runs (database_id, id DESC);
+CREATE INDEX IF NOT EXISTS project_rule_runs_rule_created_idx
+    ON community.project_rule_runs (rule_id, id DESC);
+
+-- 10. 누적 CHECK 제약 확장 (notifications.kind · page_property_events.prop)
 DO $$
 DECLARE c record;
 BEGIN
@@ -208,7 +251,7 @@ BEGIN
 END
 $$;
 
--- 10. 최소 권한 부여 (grants.sql 끝 절과 동일)
+-- 11. 최소 권한 부여 (grants.sql 끝 절과 동일)
 DO $$
 BEGIN
     REVOKE ALL ON
@@ -220,13 +263,15 @@ BEGIN
         community.project_baselines,
         community.project_messages,
         community.user_view_prefs,
-        community.idempotency_keys
+        community.idempotency_keys,
+        community.project_rules,
+        community.project_rule_runs
         FROM PUBLIC, tbox_app, tbox_backup;
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tbox_perm') THEN
-        EXECUTE 'REVOKE ALL ON community.task_collaborators, community.user_task_sections, community.user_task_placements, community.task_project_placements, community.task_dependencies, community.project_baselines, community.project_messages, community.user_view_prefs, community.idempotency_keys FROM tbox_perm';
+        EXECUTE 'REVOKE ALL ON community.task_collaborators, community.user_task_sections, community.user_task_placements, community.task_project_placements, community.task_dependencies, community.project_baselines, community.project_messages, community.user_view_prefs, community.idempotency_keys, community.project_rules, community.project_rule_runs FROM tbox_perm';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tbox_push') THEN
-        EXECUTE 'REVOKE ALL ON community.task_collaborators, community.user_task_sections, community.user_task_placements, community.task_project_placements, community.task_dependencies, community.project_baselines, community.project_messages, community.user_view_prefs, community.idempotency_keys FROM tbox_push';
+        EXECUTE 'REVOKE ALL ON community.task_collaborators, community.user_task_sections, community.user_task_placements, community.task_project_placements, community.task_dependencies, community.project_baselines, community.project_messages, community.user_view_prefs, community.idempotency_keys, community.project_rules, community.project_rule_runs FROM tbox_push';
     END IF;
 
     GRANT SELECT, INSERT, DELETE ON community.task_collaborators, community.idempotency_keys TO tbox_app;
@@ -238,12 +283,16 @@ BEGIN
         community.project_baselines,
         community.user_view_prefs
         TO tbox_app;
-    -- project_messages 는 논리 삭제만 허용(DELETE 권한 미부여)
-    GRANT SELECT, INSERT, UPDATE ON community.project_messages TO tbox_app;
+    -- project_messages · project_rules 는 논리 삭제만 허용(DELETE 권한 미부여)
+    GRANT SELECT, INSERT, UPDATE ON community.project_messages, community.project_rules TO tbox_app;
+    -- project_rule_runs 는 불변 실행 기록(C:S-14): SELECT · INSERT 만 부여(UPDATE · DELETE 미부여)
+    GRANT SELECT, INSERT ON community.project_rule_runs TO tbox_app;
 
     GRANT USAGE, SELECT ON SEQUENCE
         community.user_task_sections_id_seq,
-        community.project_messages_id_seq
+        community.project_messages_id_seq,
+        community.project_rules_id_seq,
+        community.project_rule_runs_id_seq
         TO tbox_app;
 
     GRANT SELECT ON
@@ -255,11 +304,15 @@ BEGIN
         community.project_baselines,
         community.project_messages,
         community.user_view_prefs,
-        community.idempotency_keys
+        community.idempotency_keys,
+        community.project_rules,
+        community.project_rule_runs
         TO tbox_backup;
     GRANT SELECT ON SEQUENCE
         community.user_task_sections_id_seq,
-        community.project_messages_id_seq
+        community.project_messages_id_seq,
+        community.project_rules_id_seq,
+        community.project_rule_runs_id_seq
         TO tbox_backup;
 END
 $$;
