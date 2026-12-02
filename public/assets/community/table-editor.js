@@ -1,10 +1,10 @@
 /** Lossless table atom draft. Only the selected cell owns a ProseMirror view. */
 import {
   schema, fromDoc, toDoc, uuid4, COLORS, schemeOkForEditor, colorAllowed, editorDomParser, clipboardDomParser
-} from './editor-schema.js?v=cb3868f7640d';
+} from './editor-schema.js?v=5fb09744e3dc';
 import {
   renderDoc
-} from './doc-render.js?v=cb3868f7640d';
+} from './doc-render.js?v=5fb09744e3dc';
 import {
   EditorState
 } from './vendor/pm/prosemirror-state.js?v=48553ed948f7';

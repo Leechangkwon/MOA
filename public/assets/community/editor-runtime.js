@@ -1,5 +1,5 @@
 /** Editing-only toolkit. Loaded on an explicit edit action; no shell boot side effects. */
-import { createTableEditor } from './table-editor.js?v=cb3868f7640d';
+import { createTableEditor } from './table-editor.js?v=5fb09744e3dc';
 import { EditorState, NodeSelection, Plugin, PluginKey, TextSelection } from './vendor/pm/prosemirror-state.js?v=48553ed948f7';
 import { Decoration, DecorationSet, EditorView } from './vendor/pm/prosemirror-view.js?v=48553ed948f7';
 import { keymap } from './vendor/pm/prosemirror-keymap.js?v=48553ed948f7';
@@ -8,10 +8,10 @@ import { baseKeymap, chainCommands } from './vendor/pm/prosemirror-commands.js?v
 import { InputRule, inputRules, textblockTypeInputRule } from './vendor/pm/prosemirror-inputrules.js?v=48553ed948f7';
 import { dropCursor } from './vendor/pm/prosemirror-dropcursor.js?v=48553ed948f7';
 import { gapCursor } from './vendor/pm/prosemirror-gapcursor.js?v=48553ed948f7';
-import { suggestionTypeAllowed } from './suggestions.js?v=cb3868f7640d';
-import { embedHost, imageWidthPct, renderDoc, renderFileBlock } from './doc-render.js?v=cb3868f7640d';
-import { BLOCK_TYPES, COLORS, clipboardDomParser, colorAllowed, editorDomParser, fromDoc, mentionAllowed, schema, schemeOkForEditor, toDoc, uuid4 } from './editor-schema.js?v=cb3868f7640d';
-import { loadAutomations } from './automations.js?v=cb3868f7640d';
+import { suggestionTypeAllowed } from './suggestions.js?v=5fb09744e3dc';
+import { embedHost, imageWidthPct, renderDoc, renderFileBlock } from './doc-render.js?v=5fb09744e3dc';
+import { BLOCK_TYPES, COLORS, clipboardDomParser, colorAllowed, editorDomParser, fromDoc, mentionAllowed, schema, schemeOkForEditor, toDoc, uuid4 } from './editor-schema.js?v=5fb09744e3dc';
+import { loadAutomations } from './automations.js?v=5fb09744e3dc';
 
 export function createEditorRuntime(deps) {
   const { APP_BASE, ATT_UUID_RE, COMMUNITY_BASE, GENERIC_ERROR, UPLOAD_IMAGE_MIMES, api, attachmentPreviews, body, clear, currentPageId, errorMessage, liveImageViews, makeIcon, personLabel, readJson, readPreview, sendAttachment, setText, show, toLogin, watchAttachments, shared } = deps;

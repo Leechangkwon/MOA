@@ -1,11 +1,11 @@
-import { drawCalendar, drawLegend, rangeFor, shifted } from './calendar.js?v=cb3868f7640d';
-import { renderDoc } from './doc-render.js?v=cb3868f7640d';
-import { createMentionInput } from './mention-input.js?v=cb3868f7640d';
-import { personText } from './cafe.js?v=cb3868f7640d';
-import { optionLabel } from './db-option-label.js?v=cb3868f7640d';
-import { repeatDialog } from './automations.js?v=cb3868f7640d';
-import { renderProjectDashboard } from './dashboard.js?v=cb3868f7640d';
-import { loadUnreadBadge } from './inbox.js?v=cb3868f7640d';
+import { drawCalendar, drawLegend, rangeFor, shifted } from './calendar.js?v=5fb09744e3dc';
+import { renderDoc } from './doc-render.js?v=5fb09744e3dc';
+import { createMentionInput } from './mention-input.js?v=5fb09744e3dc';
+import { personText } from './cafe.js?v=5fb09744e3dc';
+import { optionLabel } from './db-option-label.js?v=5fb09744e3dc';
+import { repeatDialog } from './automations.js?v=5fb09744e3dc';
+import { renderProjectDashboard } from './dashboard.js?v=5fb09744e3dc';
+import { loadUnreadBadge } from './inbox.js?v=5fb09744e3dc';
 /*
  * public/assets/community/work.js — 업무 화면(사이트 Q:F-12 · 조각 D): 업무 홈 · 내 작업 · 프로젝트(작업 목록 + 오른쪽 작업 상세 칸 ·
  * 프로젝트 머리 · 상태) · 포트폴리오 · 「새로 만들기」(작업 · 프로젝트) · 사이드바 포트폴리오 묶음.
@@ -140,6 +140,14 @@ export function createWork(deps) {
   const $ = (id) => document.getElementById(id);
   const msgEl = () => $('msg');
   const pageUrl = (id) => base + '/p/' + id;
+  let workSyncChannel = null;
+  try {
+    if (typeof BroadcastChannel === 'function') { workSyncChannel = new BroadcastChannel('moa:work-sync'); }
+  } catch (e) { workSyncChannel = null; }
+  function emitWorkSync(detail) {
+    if (!workSyncChannel) { return; }
+    try { workSyncChannel.postMessage(Object.assign({ ts: Date.now() }, detail || {})); } catch (e) {}
+  }
 
   function icon(name) { return makeIcon(name); }
   function iconButton(name, label, cls) {
@@ -510,6 +518,7 @@ export function createWork(deps) {
   function setDone(id, done) {
     return api('PATCH', '/api/pages/' + id + '/properties', { status: done ? 'done' : 'todo' }).then((r) => {
       if (r.status !== 200) { throw new Error(failMessage(r)); }
+      emitWorkSync({ taskId: id });
       return r.data;
     });
   }
@@ -517,6 +526,7 @@ export function createWork(deps) {
   function setStatus(id, status) {
     return api('PATCH', '/api/pages/' + id + '/properties', { status: status || null }).then((r) => {
       if (r.status !== 200) { throw new Error(failMessage(r)); }
+      emitWorkSync({ taskId: id });
       return r.data;
     });
   }
@@ -524,6 +534,7 @@ export function createWork(deps) {
   function setTitle(id, title) {
     return api('PATCH', '/api/pages/' + id, { title: title }).then((r) => {
       if (r.status !== 200) { throw new Error(failMessage(r)); }
+      emitWorkSync({ taskId: id });
       return r.data;
     });
   }
@@ -531,6 +542,7 @@ export function createWork(deps) {
   function setDue(id, due) {
     return api('PATCH', '/api/pages/' + id + '/properties', { due: due || null }).then((r) => {
       if (r.status !== 200) { throw new Error(failMessage(r)); }
+      emitWorkSync({ taskId: id });
       return r.data;
     });
   }
@@ -1056,6 +1068,7 @@ export function createWork(deps) {
 
     function changed(id) {
       if (ctx.onChanged) { ctx.onChanged(id); }
+      emitWorkSync({ taskId: id });
       if (id === currentId) { load(id, false); }
     }
 
@@ -1181,6 +1194,19 @@ export function createWork(deps) {
       delItem.type = 'button';
       delItem.hidden = !canManage;
       list.append(titleItem, editItem, subItem, tplItem, dupItem);
+      if (!(window.chrome && window.chrome.webview)) {
+        const pcOpenItem = el('button', 'menu__item', 'PC 앱에서 열기');
+        pcOpenItem.type = 'button';
+        pcOpenItem.setAttribute('data-task-open-pc', '');
+        pcOpenItem.addEventListener('click', () => {
+          more.open = false;
+          try {
+            const targetUrl = new URL(urlFor(id), window.location.origin).href;
+            window.location.assign('moawork://open?url=' + encodeURIComponent(targetUrl));
+          } catch (e) {}
+        });
+        list.appendChild(pcOpenItem);
+      }
       // U4-2 — 전체 화면의 「문서로 보기」(프로젝트 메뉴와 같은 방식 — 옛 일반 문서 모양 · 볼 수 있는 사람 누구나)
       if (full && typeof ctx.onAsDoc === 'function') {
         const asDocItem = el('button', 'menu__item');
@@ -1895,6 +1921,7 @@ export function createWork(deps) {
         if (!items.length) { actList.appendChild(el('li', 'muted', mode === 'all' ? '기록이 없어요.' : '댓글이 없어요.')); }
       }
       function drawActivity(list) { events = list; drawActivityList(); }
+      const shouldFocusComments = !!(focusHead && pendingFocus === 'comments');
       function loadComments() {
         return api('GET', '/api/pages/' + id + '/comments').then((r) => {
           if (r.status !== 200 || id !== currentId) { return; }
@@ -1922,7 +1949,11 @@ export function createWork(deps) {
         drawActivityList();
       });
       pickTab('comments');
-      loadComments();
+      loadComments().then(() => {
+        if (shouldFocusComments && id === currentId && actSec.isConnected) {
+          actSec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      });
 
       /* 바닥 — 댓글 칸(@ 부르기 = 멘션 입력 부품 한 벌 — U4-4 · DESIGN 2.27: 후보 목록 · 확인 색 · 「부를 사람」 줄) + 「보내기」(테두리 — 칸 안에 검정을 두지 않는다) */
       if (canComment) {
@@ -1960,6 +1991,7 @@ export function createWork(deps) {
       delItem.addEventListener('click', () => {
         const yes = () => api('DELETE', '/api/pages/' + id).then((r) => {
           if (r.status !== 200) { say(msg, failMessage(r)); return; }
+          emitWorkSync({ taskId: id });
           close({ push: true });
           if (ctx.onChanged) { ctx.onChanged(id); }
         }).catch(() => say(msg, genericError));
@@ -2422,7 +2454,7 @@ export function createWork(deps) {
       });
     }
     if (favs && typeof favs.onChange === 'function') { favs.onChange(draw); }
-    window.addEventListener('work:changed', () => load());
+    window.addEventListener('work:changed', () => { load(); view.pane.reload(); });
     load().then(() => {
       const want = view.pane.fromUrl();
       if (want) { view.pane.open(want, { push: false }); }
@@ -2544,6 +2576,7 @@ export function createWork(deps) {
     function movePersonalPlacement(taskId, sectionId) {
       return api('PATCH', '/api/my-tasks/placements', { task_id: taskId, section_id: sectionId, position: 0 }).then((r) => {
         if (r.status !== 200) { throw new Error(failMessage(r)); }
+        emitWorkSync({ taskId: taskId });
         return load();
       });
     }
@@ -2805,6 +2838,7 @@ export function createWork(deps) {
       if (due) { payload.due = due; }
       return api('POST', '/api/pages', payload).then((r) => {
         if (r.status !== 201) { throw new Error(failMessage(r)); }
+        if (r.data && r.data.page) { emitWorkSync({ taskId: r.data.page.id }); }
         return r.data;
       });
     }
@@ -3085,7 +3119,7 @@ export function createWork(deps) {
         load();
       });
     }
-    window.addEventListener('work:changed', () => load());
+    window.addEventListener('work:changed', () => { load(); pane.reload(); });
     load().then(() => {
       const want = pane.fromUrl();
       if (want) { pane.open(want, { push: false }); }
@@ -3135,6 +3169,7 @@ export function createWork(deps) {
           if (top) { top.scrollIntoView({ block: 'start' }); }
         }
       });
+      window.addEventListener('work:changed', () => { if (taskFull) { taskFull.reload(); } });
       taskFull.showFull(pageId, data);
       dropSkeleton();   // U5-1 — showFull 이 칸을 비우며 이미 걷었다(남은 것이 있으면 여기서)
     }
@@ -3154,6 +3189,11 @@ export function createWork(deps) {
             if (r.getAttribute('data-task') === id) { r.setAttribute('aria-current', 'true'); } else { r.removeAttribute('aria-current'); }
           }
         }
+      });
+      window.addEventListener('work:changed', () => {
+        forgetTree(pageData && pageData.space ? pageData.space.id : null);
+        if (project) { project.reload(); }
+        if (projectPane) { projectPane.reload(); }
       });
       const want = projectPane.fromUrl();
       if (want) { projectPane.open(want, { push: false }); }
@@ -3956,7 +3996,10 @@ export function createWork(deps) {
                   if (r.status !== 201) { throw new Error(failMessage(r)); }
                   const props = { status: activeGroupMode === 'status' && g.value ? g.value : 'todo' };
                   if (activeGroupMode === 'assignee' && g.value) { props.assignee = g.value; }
-                  return api('PATCH', '/api/pages/' + r.data.page.id + '/properties', props);
+                  return api('PATCH', '/api/pages/' + r.data.page.id + '/properties', props).then((pr) => {
+                    emitWorkSync({ taskId: r.data.page.id });
+                    return pr;
+                  });
                 });
               }, (saved) => {
                 if (!saved) { projectAdding = null; actions.hidden = false; return; }
@@ -4263,39 +4306,57 @@ export function createWork(deps) {
       const where = el('select');
       field(m.form, '프로젝트', where);
       m.form.appendChild(el('p', 'help', '담당자는 만든 뒤 작업 상세 칸에서 정해요 — 그 작업을 고칠 수 있는 사람 중에서 고를 수 있어요.'));
+      let attemptKey = null;
+      const resetAttempt = () => { attemptKey = null; };
+      const syncOk = () => { m.ok.disabled = title.value.trim() === ''; };
+      const nextKey = () => {
+        if (!attemptKey) {
+          attemptKey = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : 'moa-' + Date.now() + '-' + Math.random().toString(16).slice(2);
+        }
+        return attemptKey;
+      };
+      title.addEventListener('input', () => { resetAttempt(); syncOk(); });
+      due.addEventListener('change', resetAttempt);
+      where.addEventListener('change', resetAttempt);
+      syncOk();
       m.form.addEventListener('submit', (e) => {
         e.preventDefault();
         const t = title.value.trim();
-        if (t === '') { title.focus(); return; }
+        if (t === '') { syncOk(); title.focus(); return; }
         const dueValue = DATE_RE.test(due.value) ? due.value : null;
+        const idempotencyKey = nextKey();
         m.ok.disabled = true;
         setText(m.msg, '');
         const target = where.value;
         const made = target === 'my_tasks'
-          ? api('POST', '/api/pages', Object.assign({ my_tasks: true, title: t }, dueValue ? { due: dueValue } : {})).then((r) => {
+          ? api('POST', '/api/pages', Object.assign({ my_tasks: true, title: t }, dueValue ? { due: dueValue } : {}), { idempotencyKey }).then((r) => {
             if (r.status !== 201) { throw new Error(failMessage(r)); }
             return { id: r.data.page.id, project: null };
           })
-          : api('POST', '/api/pages', { parent_id: target, title: t }).then((r) => {
+          : api('POST', '/api/pages', { parent_id: target, title: t }, { idempotencyKey }).then((r) => {
             if (r.status !== 201) { throw new Error(failMessage(r)); }
             const props = { status: 'todo' };
             if (dueValue) { props.due = dueValue; }
             return api('PATCH', '/api/pages/' + r.data.page.id + '/properties', props).then(() => ({ id: r.data.page.id, project: target }));
           });
         made.then((got) => {
-          m.ok.disabled = false;
-          m.dialog.close();
+          resetAttempt();
           title.value = '';
           due.value = '';
+          syncOk();
+          m.dialog.close();
+          emitWorkSync({ taskId: got.id });
           if ($('work-my-tasks') || $('work-home')) {
             window.dispatchEvent(new Event('work:changed'));
             if ($('work-my-tasks') && !got.project) { window.history.pushState({ task: got.id }, '', base + '/my-tasks?task=' + got.id); window.dispatchEvent(new PopStateEvent('popstate')); }
             return;
           }
           window.location.assign(got.project ? pageUrl(got.project) + '?task=' + got.id : base + '/my-tasks?task=' + got.id);
-        }).catch((err) => { m.ok.disabled = false; setText(m.msg, err && err.message ? err.message : genericError); });
+        }).catch((err) => { syncOk(); setText(m.msg, err && err.message ? err.message : genericError); });
       });
-      newTask = { m: m, title: title, where: where };
+      newTask = { m: m, title: title, where: where, syncOk: syncOk, resetAttempt: resetAttempt };
     }
     // 프로젝트 고르개 — 「내 할 일」 + 사이드바에 서버가 그린 프로젝트(보는 사람의 검색 조건절 안). 넣을 수 있나는 만들기 창구가 다시 판정
     clear(newTask.where);
@@ -4309,6 +4370,8 @@ export function createWork(deps) {
       newTask.where.appendChild(new Option(pageData.page.title, here, true, true));
     }
     setText(newTask.m.msg, '');
+    newTask.resetAttempt();
+    newTask.syncOk();
     newTask.m.dialog.showModal();
     newTask.title.focus();
   }
@@ -4474,6 +4537,11 @@ export function createWork(deps) {
       }
     }
     fillPortfolioNav();
+    if (workSyncChannel) {
+      workSyncChannel.addEventListener('message', (ev) => {
+        window.dispatchEvent(new CustomEvent('work:changed', { detail: ev && ev.data ? ev.data : null }));
+      });
+    }
   }
 
   return { initHome, initMyTasks, initPortfolio, bindShell, projectHooks, pageLoaded };

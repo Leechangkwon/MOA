@@ -1,40 +1,72 @@
-# 모아 업무 Windows 앱 0.1.0 · Gemini 인계
+# 모아 업무 Windows 앱 0.2.0 · 구현 및 검수 인계
 
-Gemini의 Rust 업무 웹을 Windows 창에서 사용한다. 로그인, 프로젝트 보기, 권한 검사, 작업 작성과 저장은 기존 모아 웹이 담당한다. 데스크톱 코드는 `clients/windows/`, 회귀 검사는 `tests/windows-client/`에 있다. 개발 브랜치는 `cloud/moa-windows-app`, 출발점은 웹 작업 커밋 `098f4ddf92cd`이다. 당시 원격 main은 `64cc21c3c1d1`이었다.
+- 상태: 클라우드 구현·로컬 Windows 패키징 및 WSL 서버 웹 자산 검증 완료 (`cloud/asana-work-ux` 브랜치, `deploy/production-state.json` 미갱신)
+- 작업 브랜치: `cloud/asana-work-ux` (초기 0.1.0 기원: `cloud/moa-windows-app` `e06d3ae`, 웹 기준 커밋: `d6ee123`)
+- 기준 main 커밋: `64cc21c3c1d1`
+- 담당 환경: Windows x64 + 로컬 WSL2 Ubuntu-24.04 `/srv/moa`
 
-## 사용
+## 목적과 범위
 
-Windows x64에서 `MoaWork.exe`를 실행하고 모아 계정으로 로그인한다. 브라우저와 독립된 WebView2 프로필을 같은 앱의 모든 창이 공유한다. 상단에서 업무 홈·내 작업·수신함을 열거나 탭을 추가한다. 트레이 아이콘을 왼쪽 또는 오른쪽 클릭하고 **새 작업**을 선택하면 작은 별도 창에 웹의 기존 작성 폼이 열린다. 다른 프로그램에서도 `Ctrl+Shift+=`로 같은 창을 부른다. 이미 다른 앱이 단축키를 등록했으면 트레이 메뉴에 ‘단축키 사용 중’이 표시된다. 메인 창을 닫으면 트레이에 남고 트레이의 **종료**로 끝낸다.
+`moa-asana-handoff`(`WINDOWS_DESKTOP.md`, `WINDOWS_LIVE.md`, `windows-desktop.json`, `windows-live.json`)의 실측·인수 명세와 0.1.0 초기 프로토타입을 이어받아 Windows x64 데스크톱 앱(`MoaWork.exe` 0.2.0) 및 모아 웹 연동을 완성했다.
 
-**Windows 업무 알림**은 트레이에서 켜거나 끌 수 있다. 업무 화면이 선택된 동안 45초마다 현재 계정의 수신함을 확인한다. 최초 목록은 기준점으로 삼고 이후 새로 들어온 미열람 알림을 한 번에 최대 3개까지 표시한다. 알림을 누르면 서버에서 현재 계정과 알림을 다시 읽고 해당 작업 또는 댓글 영역을 새 앱 탭에 연다. 최근 목록에 대상이 없거나 계정이 달라졌으면 수신함을 표시한다. 앱이 완전히 종료된 동안에는 새 알림을 수집하지 않는다.
+- **포함된 기능 (`0.2.0` 신규 + 0.1.0 보완)**:
+  1. **창 · 딥링크 · 다중 모니터 복구 (`1단계`)**:
+     - `WorkLinks.cs` · `ProtocolRegistrar.cs`: `moawork://open?url=...` 및 `moawork://community/...` 딥링크 파싱/허용Origin(`https://moa.qaredi.com`) 검증 및 `HKCU\Software\Classes\moawork` 사용자 범위 프로토콜 등록/해제(`--register-protocol` / `--unregister-protocol`).
+     - `Program.cs`: 앱 종료 상태 인자 및 실행 중 단일 인스턴스 재호출(`OnStartupNextInstance`) 시 대상 작업 링크를 바로 여는 라우팅, 로그인/재인증 관문 리다이렉트 시 원래 목적지(`returnTarget`) 보존.
+     - `DesktopSettings.cs`: `%LOCALAPPDATA%\MoaWork\settings.json`에 창 위치·최대화·배율·집중 시간·알림 설정 저장(손상된 JSON 시 안전 기본값 복구) 및 다중 모니터 분리 후 화면 이탈을 자동 복구하는 `WindowBoundsHelper.EnsureVisible`.
+     - `WorkPage.cs`: 연결 실패/오프라인 시 한국어 복구 패널(`다시 연결 시도` · `업무 홈 열기`) 및 `RefreshPage` 목적지 재연결.
+  2. **트레이 내 작업 미니 창 · 빠른 작성 · 알림 · 계정/로그아웃 격리 (`2단계`)**:
+     - `TrayPopupForm.cs`: 트레이 아이콘 좌클릭으로 열리는 `396×540` 미니 창(작업 표시줄 인접 모니터 내 배치, `고정` 토글, `＋ 새 창` 독립 빠른 작성, 기한순 내 작업 목록, `[✓]` 즉시 완료, 항목 클릭으로 작업 상세 열기).
+     - 트레이 한 줄 추가 + `work.js` 빠른 작성 모달: 빈 제목 제출 비활성화, `X-Idempotency-Key` UUID 유지로 재시도/중복 방지, 저장 실패 시 입력 초안 유지.
+     - `MainWindow.cs` · `desktop.js`: `Ctrl+Shift+=` 및 숫자패드 `Ctrl+Shift+Add` 전역 단축키로 `741×791` 독립 작성 창 전면 활성화, 알림 미리 보기(`preview=1`)와 실제 업무 이벤트 분리, 알림 클릭 시 대상 작업·댓글 이동 및 읽음 처리(`PATCH /community/api/notifications/{id}`), `/tbox/login` 또는 계정 전환 감지 시 이전 계정의 트레이·방문 기록(15개)·닫은 탭·OS 토스트 기록(`ToastNotificationManagerCompat.History.Clear()`) 초기화.
+  3. **다중 탭 · 실시간 동기화 · 방문 기록 · 집중 타이머 (`3단계`)**:
+     - `MainWindow.cs`: 탭별 `×` 닫기 및 휠 클릭 닫기, `Ctrl+Tab` / `Ctrl+Shift+Tab`, `Ctrl+Shift+T` 닫은 탭 다시 열기, 계정별 최근 방문 기록 **15개** 드롭다운, `Ctrl+Shift+C` 링크 복사, `브라우저에서 열기`, `Ctrl+=`/`Ctrl+-`/`Ctrl+0` 확대·축소, `F11` 전체 화면, `DesktopSettingsDialog.cs`(버전·프로토콜·알림 미리 보기·배율 초기화).
+     - `FocusTimer.cs` + `SystemEvents.PowerModeChanged`: UTC 벽시계(`EndsAtUtc`) 기반으로 PC 절전 복귀 후에도 실제 경과 시간을 즉시 반영하는 집중 타이머(`15/25/50분`), 집중 중 알림 일시 중지(기준선 보류) 및 종료 시 미열람 알림(최대 3개) 자동 전달.
+     - `public/assets/community/work.js`: `BroadcastChannel('moa:work-sync')`로 탭 간 작업 생성·수정·완료·삭제 실시간 동기화, 브라우저 작업 상세 `더보기`의 `PC 앱에서 열기`(`moawork://open?url=...`), `?focus=comments` 비동기 댓글 로딩 후 스크롤 보정.
+- **변경 파일**:
+  - Windows 클라이언트: `clients/windows/{Moa.Work.csproj,MainWindow.cs,WorkPage.cs,WorkLinks.cs,Notifications.cs,Program.cs,desktop.js}` + 신규 `clients/windows/{ProtocolRegistrar.cs,DesktopSettings.cs,FocusTimer.cs,TrayPopupForm.cs,DesktopSettingsDialog.cs}`
+  - Windows 검수: `tests/windows-client/Program.cs`
+  - 모아 웹 JS: `public/assets/community/work.js` 및 `moa_cli asset-version` 해시(`5fb09744e3dc`) 갱신 10개(`public/assets/community/{dashboard,database,editor-runtime,editor,gantt,page,suggestions,table-editor,templates}.js`, `public/assets/messenger.js`)
+- **범위 밖 후속 작업**:
+  - 회사 코드 서명(Authenticode) 및 자동 업데이트(Squirrel/MSIX 등) 배포 서버 구축.
 
-## 웹이 제공하는 계약
+## 사용 · 배포 · 복구
 
-| 앱의 진입점 | 재사용한 웹 동작 |
-|---|---|
-| 업무 홈·내 작업·수신함 | `/community/`, `/community/my-tasks`, `/community/inbox` |
-| 빠른 작성 | 내 작업의 `#my-tasks-add[data-work-new-task]`와 `#work-new-task-dialog`. 저장은 기존 `work.js`의 작업 생성 흐름이 수행한다. |
-| 수신함 확인 | `GET /tbox/api/me`의 `username`, `GET /community/api/notifications?limit=50`의 `notifications[].{id,read,page.id,comment_id}`. 자동 요청에는 `X-Qaredi-Background: 1`을 보낸다. |
-| 알림 도착지 | 허용된 UUID로 `/community/my-tasks?task=<uuid>`를 연다. 댓글은 `&focus=comments`를 덧붙인다. 원래 웹 상세 화면이 접근 권한을 확인한다. |
+- Windows x64 배포물 위치: `C:\Users\이창권\OneDrive - 주식회사 플란랩스\바탕 화면\asana\모아 업무 PC\MoaWork.exe` 및 `모아업무-Windows-x64.zip`(내부에 `MoaWork.exe`, `사용 및 검수.md` 포함).
+- **재현 및 단일 EXE 빌드 명령** (`.NET 10 SDK` + `Microsoft Edge WebView2 Evergreen Runtime`):
+  ```powershell
+  dotnet restore clients/windows/Moa.Work.csproj --locked-mode
+  dotnet build clients/windows/Moa.Work.csproj -c Release --no-restore -warnaserror
+  dotnet run --project tests/windows-client -c Release -- .
+  dotnet publish clients/windows/Moa.Work.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o clients/windows/publish
+  ```
+- **실패 시 대응 / 복구**: 트레이에서 `종료`를 누른 뒤 이전 버전 `MoaWork.exe`로 교체 실행한다. 필요 시 `MoaWork.exe --unregister-protocol`로 `HKCU\Software\Classes\moawork`를 제거할 수 있으며, 설정·프로필 경로는 `%LOCALAPPDATA%\MoaWork\`다.
 
-Git 통합 단위에는 Windows 클라이언트·시험·이 문서만 들어간다. 서버 코드, DB, 웹 자산, 기존 로그인 설정 변경은 없다. 웹의 작성 버튼이나 알림 응답을 바꾸면 아래 검사를 함께 실행한다.
+## 검사
 
-## 재현과 배포
+- **Windows 빌드 & 릴리스 발행**:
+  - `dotnet build clients/windows/Moa.Work.csproj -c Release --no-restore -warnaserror` — 종료 0 (경고 0개, 오류 0개).
+  - `dotnet publish ... -p:PublishSingleFile=true` — 종료 0, `clients/windows/publish/MoaWork.exe` 생성.
+- **C# 도메인·보안·타이머·알림 검수 (`tests/windows-client`)**:
+  - `dotnet run --project tests/windows-client -c Release -- .` — 종료 0, **21 checks passed** (허용 출처, `moawork:` 딥링크 왕복/악성 스킴 차단, 명령줄 파싱, 프로토콜 레지스트리 포맷, 다중 모니터 창 이탈 복구, 손상 설정 JSON 폴백, 최근 방문 15개 한도, 닫은 탭 복원, 계정 전환 시 기록 초기화, 절전 복귀 벽시계 집중 타이머, 집중 중 알림 보류 및 해제 후 전달, 토스트 미리 보기 vs 작업 알림 분리, 댓글 포커스 주소, 계정 전환/알림 미존재 폴백).
+  - 비대화형 에이전트 Win32 데스크톱 세션 제약으로 out-of-process WebView2 HWND 호스트 검사(`0x80070578`)는 자동 건너뛰었으며(대화형 사용자 데스크톱 또는 `--require-webview`에서 실행 가능), `desktop.js` + `work.js` 실제 서버 계약은 아래 Playwright 격리 E2E로 교차 검증했다.
+- **Rust 테스트 · 보안 린트 · 자산 버전 · 위키**:
+  - `RUSTFLAGS="-D warnings" cargo test --workspace` (WSL `/srv/moa/rust`) — 종료 0 (**115 passed; 0 failed**).
+  - `bash /srv/moa/scripts/security_lint.sh /srv/moa` — 종료 0 (`금지 패턴 0건`).
+  - `/usr/local/bin/moa_cli asset-version --check --root /srv/moa` — 종료 0 (부품 버전 `5fb09744e3dc`).
+  - `/usr/local/bin/moa_cli wiki-check --root /srv/moa` — 종료 0 (71편).
+- **격리 DB(`tbox_re_desktop_test`, `127.0.0.1:18082`) Playwright E2E 검증 (`scratch/verify_desktop_web_contract.py`)**:
+  - 일반 브라우저 작업 상세 `더보기` → `PC 앱에서 열기`(`moawork://open?url=...`) 노출 및 빠른 작성 빈 제목 제출 버튼 비활성화 확인.
+  - WebView2 모사 컨텍스트에서 실제 `clients/windows/desktop.js` 주입 후 `PC 앱에서 열기` 미노출, `compose` 대화상자 열림·`Esc` 닫힘(`composeClosed`), `trayCreateTask` UUID 멱등성(동일 키 2회 전송 시 1건 생성), `inbox(includeTasks: true)` 조회, `trayCompleteTask` 완료, `BroadcastChannel('moa:work-sync')` 다중 탭 실시간 생성/완료 반영, `?task=<uuid>&focus=comments` 진입 확인.
+  - 검증 후 임시 서비스 중지 및 `tbox_re_desktop_test` 삭제 완료.
+- **프로토콜 등록 및 WSL 운영 서비스 상태**:
+  - 바탕화면 `MoaWork.exe --register-protocol` 실행 및 `HKCU:\Software\Classes\moawork\shell\open\command` 확인.
+  - `moa-rust.service` `active`, `http://127.0.0.1:8080/tbox/assets/community/work.js?v=5fb09744e3dc` HTTP `200`, 운영 `tbox_re` 핵심 행 수 보존(`users=11 | files=156 | passkeys=2 | api_tokens=6`).
+- **미검증 항목**:
+  - 실물 사용자 데스크톱 세션에서 `MoaWork.exe` 직접 클릭 시 WebView2 실서버 로그인·트레이 UI·Windows 알림 센터 토스트 수동 클릭·절전 실제 복귀·멀티 모니터 실제 분리·회사 Authenticode 서명·자동 업데이트.
 
-Windows x64, .NET 10 SDK, Microsoft Edge WebView2 Evergreen Runtime이 빌드·검사 환경이다. 배포용 단일 EXE에는 .NET 런타임이 들어 있다. 실행할 PC에는 WebView2 Runtime이 필요하다. [Microsoft 배포 안내](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)
+## 서버 적용
 
-저장소 루트에서 실행한다.
-
-```powershell
-dotnet restore clients/windows/Moa.Work.csproj --locked-mode
-dotnet build clients/windows/Moa.Work.csproj -c Release --no-restore
-dotnet run --project tests/windows-client -c Release -- .
-dotnet publish clients/windows/Moa.Work.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o clients/windows/publish
-```
-
-## 확인한 결과와 남은 검수
-
-- Windows 빌드 경고 0·오류 0. 격리 WebView2 검사 13개 통과. 실제 저장소의 `work.js`를 로드해 기존 작성 폼을 열고 한글 작업 한 건을 합성 저장소에 전달한 뒤 같은 UUID로 상세를 여는 동작을 확인했다. 알림 응답, 댓글 도착 주소, 계정 변경·권한 소실 대체 경로도 검사했다.
-- 배포용 단일 EXE를 이 PC에서 실행해 운영 사이트의 ‘로그인 · 모아’ 화면과 주소 `https://moa.qaredi.com/tbox/login?to=community`를 확인했다. 같은 실행 파일을 다시 실행했을 때 한 인스턴스가 유지됐다.
-- 운영 계정에 로그인한 저장, 실사용자의 새 알림 수신과 Windows 알림 센터에서의 클릭, 회사 서명·자동 업데이트는 후속 검수 범위다. 현재 산출물은 서명되지 않은 로컬 검수용 실행 파일이다.
-- 서버 배포나 마이그레이션 없이 실행할 수 있다. 버전을 되돌릴 때는 트레이에서 종료한 뒤 이전 EXE를 같은 위치에서 실행한다. 로그인 프로필 경로는 `%LOCALAPPDATA%\MoaWork\WebView2`다.
+- **DB 변경**: 없음.
+- **패키지/설정/서비스**: `public/assets/` JS 자산(`5fb09744e3dc`) WSL `/srv/moa` 동기화 및 `moa-rust.service` 재시작 (`active`).
+- **기존 데이터 보존**: `tbox_re` 핵심 테이블 행 수 변동 없음(`11|156|2|6`).

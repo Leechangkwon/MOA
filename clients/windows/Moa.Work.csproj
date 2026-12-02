@@ -10,7 +10,7 @@
     <AssemblyTitle>모아 업무</AssemblyTitle>
     <Product>모아 업무</Product>
     <Company>MOA</Company>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <ApplicationIcon>moa.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>

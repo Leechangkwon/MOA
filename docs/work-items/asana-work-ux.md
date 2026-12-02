@@ -33,6 +33,10 @@ Windows 앱은 같은 웹 화면과 계정을 사용한다. 구현은 [Windows �
     - `public/assets/community/community.css`: `--widget-h-md: 360px` / `--widget-h-sm: 220px` 고정 높이 슬롯, `scrollbar-gutter: stable` 본문 단독 스크롤, 반폭(`:not(.is-wide)`) 한 줄 3요소 열 예산(제목 우선 ≥60%), `tabular-nums`, 모바일(`<720px`) 단일 열 폴백 및 44px 터치 대상
     - `public/assets/community/work.js`: `docSpaceLabel`·`assignedByLabel` 추가로 `doc_space`/`assigned_by` `[object Object]` 직렬화 결함 수정, 행 툴팁(`line.title`) 보강, 목록 제한 상향(`25`·`15`), 바닥 요약 갱신, 계정별 `localStorage`(`moa:work-home-layout:v1:<user>`) 위젯 배치 제어·최소 1개 노출 가드·기본 복원 구현
     - JS 자산 해시 갱신 (`ad7640be7e1d`): `public/assets/community/{dashboard,database,editor-runtime,editor,gantt,page,suggestions,table-editor,templates,work}.js`, `public/assets/messenger.js`
+  - **Windows PC 앱 (`MoaWork` 0.2.0) 마무리 및 웹 연동 (후속)**:
+    - `public/assets/community/work.js`: 빠른 작성 빈 제목 제출 비활성화 + 초안별 `X-Idempotency-Key` 유지, `BroadcastChannel('moa:work-sync')` 다중 탭 실시간 생성·수정·완료·삭제 반영, 브라우저 작업 상세 `더보기`의 `PC 앱에서 열기`(`moawork://open?url=...`) 추가, `?focus=comments` 비동기 댓글 로딩 후 스크롤 보정(JS 자산 해시 `5fb09744e3dc`).
+    - `clients/windows/` + `tests/windows-client/`: `moawork:` 프로토콜 등록(`ProtocolRegistrar.cs`) 및 단일 인스턴스 딥링크 라우팅, 다중 모니터 이탈 복구·설정 저장(`DesktopSettings.cs`), 오프라인 복구 UI(`WorkPage.cs`), 트레이 내 작업 미니 창(`TrayPopupForm.cs`), UTC 벽시계 집중 타이머(`FocusTimer.cs`), 집중 중 알림 보류·미리 보기 분리·로그아웃/계정 전환 시 기록 초기화(`Notifications.cs`, `MainWindow.cs`), 설정 대화상자(`DesktopSettingsDialog.cs`).
+    - 상세 구현·빌드·검수 기록은 [Windows 앱 인계서](moa-windows-app.md)에 기록했다.
 
 ## 검사
 
