@@ -510,7 +510,7 @@ async fn files_page(
         return redirect_found("/tbox/login?to=tbox");
     };
     let forced_step = next_forced_step(
-        &sess.user.role,
+        &sess.real_role,
         sess.user.must_change_password,
         sess.user.mfa_enabled,
         sess.user.mfa_recovery_required,
@@ -567,25 +567,22 @@ async fn settings_page(
     let Some(sess) = resolve_session_with_ip(&state, &headers, ctx.client_ip.as_deref()).await else {
         return redirect_found("/tbox/login?to=/tbox/settings");
     };
-    let forced_step = next_forced_step(
-        &sess.user.role,
-        sess.user.must_change_password,
-        sess.user.mfa_enabled,
-        sess.user.mfa_recovery_required,
-    );
-    if forced_step.is_none() {
-        if let Some(blocked) = check_consent_gate(
-            &state,
-            &ctx,
-            &sess,
-            "GET /tbox/settings",
-            true,
-            Some("/tbox/settings"),
-        )
-        .await
-        {
-            return blocked;
-        }
+    if let Some(blocked) =
+        check_forced_gate(&state, &ctx, &sess, "GET /tbox/settings", true, false).await
+    {
+        return blocked;
+    }
+    if let Some(blocked) = check_consent_gate(
+        &state,
+        &ctx,
+        &sess,
+        "GET /tbox/settings",
+        true,
+        Some("/tbox/settings"),
+    )
+    .await
+    {
+        return blocked;
     }
     let prefs = parse_design_prefs(&headers, sess.user.high_contrast);
     let team_name = match sess.user.team_id {

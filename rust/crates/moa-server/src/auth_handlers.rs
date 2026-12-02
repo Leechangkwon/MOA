@@ -32,18 +32,23 @@ pub struct LoginRequest {
 
 #[derive(Deserialize)]
 pub struct PasswordChangeRequest {
+    #[serde(alias = "current")]
     pub current_password: String,
+    #[serde(alias = "new")]
     pub new_password: String,
 }
 
 #[derive(Deserialize)]
 pub struct MfaConfirmRequest {
+    #[serde(alias = "otp")]
     pub code: String,
 }
 
 #[derive(Deserialize)]
 pub struct MfaDisableRequest {
+    #[serde(alias = "current_password")]
     pub password: String,
+    #[serde(alias = "otp")]
     pub code: String,
 }
 
@@ -479,7 +484,7 @@ pub(crate) async fn me_json(state: &AppState, sess: &moa_db::auth::SessionUser) 
         .collect();
 
     let next_step = next_forced_step(
-        &sess.user.role,
+        &sess.real_role,
         sess.user.must_change_password,
         sess.user.mfa_enabled,
         sess.user.mfa_recovery_required,
@@ -592,6 +597,41 @@ pub(crate) async fn me_json(state: &AppState, sess: &moa_db::auth::SessionUser) 
     (StatusCode::OK, Json(body)).into_response()
 }
 
+async fn record_self_auth_audit(
+    state: &AppState,
+    ctx: &RequestContext,
+    sess: &moa_db::auth::SessionUser,
+    action: &str,
+    result: &str,
+    reason: Option<&str>,
+    detail: Option<&serde_json::Value>,
+    summary: &str,
+) {
+    let _ = state
+        .db
+        .insert_audit_log(
+            &AuditInput {
+                request_id: ctx.request_id,
+                actor_id: Some(sess.user.id),
+                actor_name: Some(&sess.user.username),
+                actor_role: Some(&sess.user.role),
+                action,
+                target_type: Some("user"),
+                target_id: Some(sess.user.id),
+                target_name: Some(&sess.user.username),
+                access_level: None,
+                result,
+                reason,
+                ip: ctx.client_ip.as_deref(),
+                user_agent: ctx.user_agent.as_deref(),
+                detail,
+                summary,
+            },
+            &state.config.audit_log_file,
+        )
+        .await;
+}
+
 pub async fn post_change_password(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
@@ -607,7 +647,18 @@ pub async fn post_change_password(
 
     if !verify_argon2id_password(&payload.current_password, &sess.user.password_hash) {
         let _ = state.db.record_failed_login(sess.user.id).await;
-        return json_err(StatusCode::UNAUTHORIZED, "현재 비밀번호가 올바르지 않습니다");
+        record_self_auth_audit(
+            &state,
+            &ctx,
+            &sess,
+            "auth.password_change",
+            "deny",
+            Some("bad_password"),
+            None,
+            "비밀번호 변경 실패",
+        )
+        .await;
+        return json_err(StatusCode::BAD_REQUEST, "잘못된 요청입니다");
     }
     if let Err(err) = validate_new_password(&payload.new_password) {
         return (
@@ -627,9 +678,11 @@ pub async fn post_change_password(
         Ok(h) => h,
         Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
     };
-    if state.db.update_password(sess.user.id, &new_hash).await.is_err() {
+    let Ok((tokens_revoked, passkeys_revoked)) =
+        state.db.update_password(sess.user.id, &new_hash).await
+    else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
-    }
+    };
     let sessions_revoked = state
         .db
         .delete_other_user_sessions(sess.user.id, &sess.session_id)
@@ -637,36 +690,30 @@ pub async fn post_change_password(
         .unwrap_or(0);
     let detail = serde_json::json!({
         "sessions_revoked": sessions_revoked,
+        "tokens_revoked": tokens_revoked,
+        "passkeys_revoked": passkeys_revoked,
         "forced": sess.user.must_change_password,
     });
-
-    let _ = state
-        .db
-        .insert_audit_log(
-            &AuditInput {
-                request_id: ctx.request_id,
-                actor_id: Some(sess.user.id),
-                actor_name: Some(&sess.user.username),
-                actor_role: Some(&sess.user.role),
-                action: "auth.password_change",
-                target_type: Some("user"),
-                target_id: Some(sess.user.id),
-                target_name: Some(&sess.user.username),
-                access_level: None,
-                result: "allow",
-                reason: None,
-                ip: ctx.client_ip.as_deref(),
-                user_agent: ctx.user_agent.as_deref(),
-                detail: Some(&detail),
-                summary: "비밀번호 변경",
-            },
-            &state.config.audit_log_file,
-        )
-        .await;
+    record_self_auth_audit(
+        &state,
+        &ctx,
+        &sess,
+        "auth.password_change",
+        "allow",
+        None,
+        Some(&detail),
+        "비밀번호 변경",
+    )
+    .await;
 
     (
         StatusCode::OK,
-        Json(serde_json::json!({ "ok": true, "sessions_revoked": sessions_revoked })),
+        Json(serde_json::json!({
+            "ok": true,
+            "sessions_revoked": sessions_revoked,
+            "tokens_revoked": tokens_revoked,
+            "passkeys_revoked": passkeys_revoked,
+        })),
     )
         .into_response()
 }
@@ -701,15 +748,17 @@ pub async fn post_mfa_enroll(
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
     }
     let uri = totp::otpauth_uri(&sess.user.username, &secret);
-    let Ok(qr_data_uri) = totp::qr_svg_data_uri(&uri) else {
+    let Ok(qr) = totp::qr_matrix(&uri) else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "QR 코드 생성에 실패했습니다");
     };
     (
         StatusCode::OK,
         Json(serde_json::json!({
             "secret": secret,
-            "otpauth_uri": uri,
-            "qr_data_uri": qr_data_uri,
+            "otpauth": uri,
+            "digits": totp::TOTP_DIGITS,
+            "period": totp::TOTP_PERIOD,
+            "qr": qr,
         })),
     )
         .into_response()
@@ -737,37 +786,40 @@ pub async fn post_mfa_confirm(
     };
     let code = payload.code.trim();
     let Some(step) = totp::verify_step(secret, code, 0, Utc::now().timestamp()) else {
-        return json_err(StatusCode::BAD_REQUEST, "6자리 인증 코드가 올바르지 않습니다");
+        let _ = state.db.record_failed_login(sess.user.id).await;
+        record_self_auth_audit(
+            &state,
+            &ctx,
+            &sess,
+            "user.mfa_enable",
+            "deny",
+            Some("bad_otp"),
+            None,
+            "2단계 인증(TOTP) 활성화 실패",
+        )
+        .await;
+        return json_err(StatusCode::BAD_REQUEST, "잘못된 요청입니다");
     };
     if state.db.enable_mfa(sess.user.id, step).await.is_err() {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
     }
+    record_self_auth_audit(
+        &state,
+        &ctx,
+        &sess,
+        "user.mfa_enable",
+        "allow",
+        None,
+        None,
+        "2단계 인증(TOTP) 활성화",
+    )
+    .await;
 
-    let _ = state
-        .db
-        .insert_audit_log(
-            &AuditInput {
-                request_id: ctx.request_id,
-                actor_id: Some(sess.user.id),
-                actor_name: Some(&sess.user.username),
-                actor_role: Some(&sess.user.role),
-                action: "user.mfa_enable",
-                target_type: Some("user"),
-                target_id: Some(sess.user.id),
-                target_name: Some(&sess.user.username),
-                access_level: None,
-                result: "allow",
-                reason: None,
-                ip: ctx.client_ip.as_deref(),
-                user_agent: ctx.user_agent.as_deref(),
-                detail: None,
-                summary: "2단계 인증(TOTP) 활성화",
-            },
-            &state.config.audit_log_file,
-        )
-        .await;
-
-    (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "ok": true, "mfa_enabled": true })),
+    )
+        .into_response()
 }
 
 pub async fn post_mfa_disable(
@@ -787,51 +839,77 @@ pub async fn post_mfa_disable(
     {
         return blocked;
     }
-    if sess.user.role == "Admin" {
-        return json_err(StatusCode::FORBIDDEN, "관리자 계정은 2단계 인증을 해제할 수 없습니다");
-    }
-    if !verify_argon2id_password(&payload.password, &sess.user.password_hash) {
-        let _ = state.db.record_failed_login(sess.user.id).await;
-        return json_err(StatusCode::UNAUTHORIZED, "비밀번호가 올바르지 않습니다");
+    if !sess.user.mfa_enabled {
+        return json_err(StatusCode::BAD_REQUEST, "잘못된 요청입니다");
     }
     let Some(secret) = sess.user.mfa_secret.as_deref() else {
-        return json_err(StatusCode::BAD_REQUEST, "2단계 인증이 꺼져 있습니다");
+        return json_err(StatusCode::BAD_REQUEST, "잘못된 요청입니다");
     };
+    if !verify_argon2id_password(&payload.password, &sess.user.password_hash) {
+        let _ = state.db.record_failed_login(sess.user.id).await;
+        record_self_auth_audit(
+            &state,
+            &ctx,
+            &sess,
+            "user.mfa_disable",
+            "deny",
+            Some("bad_password"),
+            None,
+            "2단계 인증(TOTP) 해제 실패",
+        )
+        .await;
+        return json_err(StatusCode::BAD_REQUEST, "잘못된 요청입니다");
+    }
     let Some(step) = totp::verify_step(secret, payload.code.trim(), 0, Utc::now().timestamp()) else {
-        return json_err(StatusCode::BAD_REQUEST, "인증 코드가 올바르지 않습니다");
+        let _ = state.db.record_failed_login(sess.user.id).await;
+        record_self_auth_audit(
+            &state,
+            &ctx,
+            &sess,
+            "user.mfa_disable",
+            "deny",
+            Some("bad_otp"),
+            None,
+            "2단계 인증(TOTP) 해제 실패",
+        )
+        .await;
+        return json_err(StatusCode::BAD_REQUEST, "잘못된 요청입니다");
     };
     if sess.user.mfa_last_step.is_some_and(|last| step <= last) {
-        return json_err(StatusCode::BAD_REQUEST, "이미 사용된 인증 코드입니다");
+        let _ = state.db.record_failed_login(sess.user.id).await;
+        record_self_auth_audit(
+            &state,
+            &ctx,
+            &sess,
+            "user.mfa_disable",
+            "deny",
+            Some("otp_replay"),
+            None,
+            "2단계 인증(TOTP) 해제 실패",
+        )
+        .await;
+        return json_err(StatusCode::BAD_REQUEST, "잘못된 요청입니다");
     }
     if state.db.disable_mfa(sess.user.id).await.is_err() {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
     }
+    record_self_auth_audit(
+        &state,
+        &ctx,
+        &sess,
+        "user.mfa_disable",
+        "allow",
+        None,
+        None,
+        "2단계 인증(TOTP) 해제",
+    )
+    .await;
 
-    let _ = state
-        .db
-        .insert_audit_log(
-            &AuditInput {
-                request_id: ctx.request_id,
-                actor_id: Some(sess.user.id),
-                actor_name: Some(&sess.user.username),
-                actor_role: Some(&sess.user.role),
-                action: "user.mfa_disable",
-                target_type: Some("user"),
-                target_id: Some(sess.user.id),
-                target_name: Some(&sess.user.username),
-                access_level: None,
-                result: "allow",
-                reason: None,
-                ip: ctx.client_ip.as_deref(),
-                user_agent: ctx.user_agent.as_deref(),
-                detail: None,
-                summary: "2단계 인증(TOTP) 해제",
-            },
-            &state.config.audit_log_file,
-        )
-        .await;
-
-    (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "ok": true, "mfa_enabled": false })),
+    )
+        .into_response()
 }
 
 pub async fn patch_me_settings(
@@ -1067,4 +1145,30 @@ pub async fn delete_act_stop(
         return json_err(StatusCode::UNAUTHORIZED, "로그인이 필요합니다");
     };
     me_json(&state, &reloaded).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_js_mfa_and_password_payloads_deserialize() {
+        let disable: MfaDisableRequest = serde_json::from_str(
+            r#"{"current_password":"pw1","otp":"123456"}"#,
+        )
+        .expect("app.js mfa disable payload");
+        assert_eq!(disable.password, "pw1");
+        assert_eq!(disable.code, "123456");
+
+        let confirm: MfaConfirmRequest =
+            serde_json::from_str(r#"{"otp":"654321"}"#).expect("app.js mfa confirm payload");
+        assert_eq!(confirm.code, "654321");
+
+        let pw: PasswordChangeRequest = serde_json::from_str(
+            r#"{"current":"oldpw12345","new":"newpw123456"}"#,
+        )
+        .expect("app.js password change payload");
+        assert_eq!(pw.current_password, "oldpw12345");
+        assert_eq!(pw.new_password, "newpw123456");
+    }
 }

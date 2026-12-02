@@ -303,7 +303,7 @@ pub fn append_clear_session_cookies(headers: &mut HeaderMap, is_https: bool) {
 }
 
 /// Checks Gate `[3-1]` (forced password change -> forced MFA setup).
-/// Returns `Some(Response)` when blocked (`302 /tbox/settings` for HTML, `403` JSON for API).
+/// Returns `Some(Response)` when blocked (`302 /tbox/` for HTML, `403` JSON for API).
 pub async fn check_forced_gate(
     state: &AppState,
     ctx: &RequestContext,
@@ -313,7 +313,7 @@ pub async fn check_forced_gate(
     allow_on_mfa_step: bool,
 ) -> Option<Response> {
     let step = next_forced_step(
-        &sess.user.role,
+        &sess.real_role,
         sess.user.must_change_password,
         sess.user.mfa_enabled,
         sess.user.mfa_recovery_required,
@@ -353,7 +353,7 @@ pub async fn check_forced_gate(
         .await;
 
     if is_html {
-        Some(redirect_found("/tbox/settings"))
+        Some(redirect_found("/tbox/"))
     } else {
         Some(
             (

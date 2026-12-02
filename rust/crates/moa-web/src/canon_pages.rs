@@ -12,12 +12,12 @@ use crate::shell::{
 use crate::wiki::{BookMeta, WikiArticle, WikiIndex, BOOKS};
 
 fn render_mfa_enroll_fragment() -> &'static str {
-    r##"<div id="mfa-setup" class="mfa__setup" hidden>
+    r##"<div id="mfa-off" hidden>
   <button id="mfa-enroll" class="btn" type="button">2단계 인증 켜기</button>
-  <div id="mfa-off" hidden>
+  <div id="mfa-setup" class="mfa-setup" hidden>
     <p class="help">인증 앱(Google Authenticator · Microsoft Authenticator · 1Password 등)으로 아래 QR 코드를 스캔한 뒤 6자리 확인 코드를 입력하세요.</p>
     <div class="mfa__qr-box">
-      <img id="mfa-qr" class="mfa__qr" width="200" height="200" alt="2단계 인증 QR 코드">
+      <canvas id="mfa-qr" class="mfa-qr" width="0" height="0" hidden role="img" aria-label="2단계 인증 QR 코드"></canvas>
       <p><a id="mfa-uri-link" class="btn btn--quiet btn--small" href="#" hidden>이 기기의 인증 앱에서 열기</a></p>
       <p class="help">수동 비밀키: <code id="mfa-secret"></code></p>
       <p class="help">URI: <code id="mfa-uri"></code></p>
@@ -423,7 +423,7 @@ pub fn render_settings_page(
   <div class="modal__foot"><p id="token-issue-msg" class="msg" role="alert"></p><button id="token-issue-dialog-close" class="btn btn--quiet" type="button">닫기</button><button id="token-issue" class="btn" type="submit" form="token-issue-form">토큰 발급</button></div>
 </dialog>
 <dialog id="mfa-disable-dialog" class="modal modal--form" aria-labelledby="mfa-disable-title">
-  <div class="modal__head"><span class="preview__mark"><span class="icon" data-icon="shield"></span></span><div class="preview__headtext"><h2 class="modal__title" id="mfa-disable-title">2단계 인증 끄기</h2><div class="modal__meta"><span>끄려면 현재 비밀번호와 지금의 코드가 필요합니다.</span></div></div><button id="mfa-disable-dialog-x" class="btn btn--icon" type="button" aria-label="닫기"><span class="icon" data-icon="x"></span></button></div>
+  <div class="modal__head"><span class="preview__mark"><span class="icon" data-icon="shield"></span></span><div class="preview__headtext"><h2 class="modal__title" id="mfa-disable-title">2단계 인증 끄기</h2><div class="modal__meta"><span>끄려면 현재 비밀번호와 지금의 코드가 필요합니다. 관리자 계정은 인증 앱 기기 변경 시 끈 뒤 새 앱을 다시 등록해야 다른 기능을 쓸 수 있습니다.</span></div></div><button id="mfa-disable-dialog-x" class="btn btn--icon" type="button" aria-label="닫기"><span class="icon" data-icon="x"></span></button></div>
   <div class="modal__body">
     <form id="mfa-disable-form" class="form form--grid" autocomplete="off" hidden>
       <label class="field"><span class="field__label">현재 비밀번호</span><input id="mfa-off-password" type="password" maxlength="1024" required></label>
@@ -1238,4 +1238,64 @@ pub fn render_admin_fetch_hosts_page(
   </div>
 </dialog>"##;
     render_canonical_shell(assets_dir, repo_root, prefs, user, opts, body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn sample_user() -> PageUser {
+        PageUser {
+            id: 1,
+            username: "admin01".to_string(),
+            display_name: Some("관리자".to_string()),
+            role: "Admin".to_string(),
+            mfa_enabled: false,
+            high_contrast: false,
+            can_admin: true,
+        }
+    }
+
+    fn sample_opts() -> ShellOptions<'static> {
+        ShellOptions {
+            title: "내 계정",
+            active_nav: "settings",
+            page_key: "settings",
+            msg_top: false,
+            help_key: Some("settings"),
+            alerts_pwa: false,
+            acting: false,
+            real_role: "Admin",
+            acting_team_name: None,
+            sidebar_collapsed: false,
+        }
+    }
+
+    #[test]
+    fn settings_and_forced_gate_include_canvas_mfa_fragment() {
+        let missing = PathBuf::from("__nonexistent_assets__");
+        let prefs = DesignPrefs::default();
+        let user = sample_user();
+        let opts = sample_opts();
+
+        let settings_html = render_settings_page(&missing, &missing, &prefs, &user, &opts);
+        assert!(settings_html.contains(r##"id="mfa-off" hidden"##));
+        assert!(settings_html.contains(r##"id="mfa-setup" class="mfa-setup" hidden"##));
+        assert!(settings_html.contains(r##"<canvas id="mfa-qr" class="mfa-qr""##));
+        assert!(settings_html.contains(r##"id="mfa-disable-dialog""##));
+
+        let gate_html = render_files_page(
+            &missing,
+            &missing,
+            &prefs,
+            &user,
+            &opts,
+            true,
+            Some("mfa_setup"),
+        );
+        assert!(gate_html.contains(r##"id="forced-gate""##));
+        assert!(gate_html.contains(r##"id="forced-mfa-slot""##));
+        assert!(gate_html.contains(r##"<canvas id="mfa-qr" class="mfa-qr""##));
+    }
 }

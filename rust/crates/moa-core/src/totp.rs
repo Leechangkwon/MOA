@@ -2,7 +2,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use hmac::{Hmac, Mac};
 use qrcode::render::svg;
-use qrcode::{EcLevel, QrCode};
+use qrcode::{Color, EcLevel, QrCode};
 use rand::rngs::OsRng;
 use rand::RngCore;
 use sha1::Sha1;
@@ -136,6 +136,30 @@ pub fn otpauth_uri(username: &str, secret: &str) -> String {
     )
 }
 
+/// Boolean matrix representation of a QR code for client `<canvas>` rendering (`drawMfaQr`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct QrMatrix {
+    pub size: usize,
+    pub rows: Vec<String>,
+}
+
+/// Encodes `uri` into a compact `QrMatrix` (`'1'` dark / `'0'` light rows).
+pub fn qr_matrix(uri: &str) -> Result<QrMatrix, AppError> {
+    let code = QrCode::with_error_correction_level(uri.as_bytes(), EcLevel::M)
+        .map_err(|e| AppError::Internal(format!("qr encode failed: {e}")))?;
+    let size = code.width();
+    let colors = code.to_colors();
+    let rows = colors
+        .chunks(size)
+        .map(|row| {
+            row.iter()
+                .map(|c| if *c == Color::Dark { '1' } else { '0' })
+                .collect()
+        })
+        .collect();
+    Ok(QrMatrix { size, rows })
+}
+
 /// Renders an `otpauth://` provisioning URI into an inline-safe SVG data URI for QR scanning.
 pub fn qr_svg_data_uri(uri: &str) -> Result<String, AppError> {
     let code = QrCode::with_error_correction_level(uri.as_bytes(), EcLevel::M)
@@ -211,5 +235,19 @@ mod tests {
         assert!(svg_str.contains("</svg>"));
         assert!(svg_str.contains("#111111"));
         assert!(svg_str.contains("#ffffff"));
+    }
+
+    #[test]
+    fn qr_matrix_matches_canvas_contract() {
+        let sec = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+        let uri = otpauth_uri("admin01", sec);
+        let qr = qr_matrix(&uri).expect("qr_matrix should succeed");
+        assert!(qr.size >= 21);
+        assert_eq!(qr.rows.len(), qr.size);
+        for row in &qr.rows {
+            assert_eq!(row.len(), qr.size);
+            assert!(row.bytes().all(|b| b == b'0' || b == b'1'));
+        }
+        assert!(qr.rows.iter().any(|r| r.contains('1')));
     }
 }

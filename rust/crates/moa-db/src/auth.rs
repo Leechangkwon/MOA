@@ -368,7 +368,12 @@ impl Database {
         Ok(())
     }
 
-    pub async fn update_password(&self, user_id: i64, new_hash: &str) -> Result<(), sqlx::Error> {
+    /// Updates password hash, clears forced password rotation, and revokes active tokens/passkeys.
+    pub async fn update_password(
+        &self,
+        user_id: i64,
+        new_hash: &str,
+    ) -> Result<(u64, u64), sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         sqlx::query(
             "UPDATE users \
@@ -383,7 +388,15 @@ impl Database {
         .bind(new_hash)
         .execute(&mut *tx)
         .await?;
-        sqlx::query(
+        let tok_res = sqlx::query(
+            "UPDATE api_tokens \
+             SET revoked_at = now() \
+             WHERE user_id = $1 AND revoked_at IS NULL",
+        )
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+        let pk_res = sqlx::query(
             "UPDATE passkeys \
              SET revoked_at = now(), revoked_by = $1, revoke_reason = 'password_change' \
              WHERE user_id = $1 AND revoked_at IS NULL",
@@ -392,7 +405,7 @@ impl Database {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(())
+        Ok((tok_res.rows_affected(), pk_res.rows_affected()))
     }
 
     pub async fn set_mfa_secret_pending(&self, user_id: i64, secret: &str) -> Result<(), sqlx::Error> {
@@ -414,9 +427,9 @@ impl Database {
              SET mfa_enabled = true, \
                  mfa_setup_required = false, \
                  mfa_recovery_required = false, \
-                 mfa_last_step = $2, \
+                 mfa_last_step = GREATEST(COALESCE(mfa_last_step, 0), $2), \
                  updated_at = now() \
-             WHERE id = $1",
+             WHERE id = $1 AND mfa_secret IS NOT NULL",
         )
         .bind(user_id)
         .bind(step)
@@ -425,28 +438,20 @@ impl Database {
         Ok(())
     }
 
+    /// Disables TOTP MFA so the user can rotate authenticator devices without revoking passkeys.
     pub async fn disable_mfa(&self, user_id: i64) -> Result<(), sqlx::Error> {
-        let mut tx = self.pool.begin().await?;
         sqlx::query(
             "UPDATE users \
              SET mfa_enabled = false, \
                  mfa_secret = NULL, \
+                 mfa_setup_required = true, \
                  mfa_last_step = NULL, \
                  updated_at = now() \
              WHERE id = $1",
         )
         .bind(user_id)
-        .execute(&mut *tx)
+        .execute(&self.pool)
         .await?;
-        sqlx::query(
-            "UPDATE passkeys \
-             SET revoked_at = now(), revoked_by = $1, revoke_reason = 'mfa_reset' \
-             WHERE user_id = $1 AND revoked_at IS NULL",
-        )
-        .bind(user_id)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
         Ok(())
     }
 
