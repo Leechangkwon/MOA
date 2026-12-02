@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Write as _};
 
+use axum::body::Bytes;
 use axum::extract::{Extension, Path as AxumPath, Query, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
@@ -28,16 +29,17 @@ use crate::context::{
 };
 use crate::save_doc::{community_save_doc_in_tx, SaveDocInput, SaveDocOptions};
 use crate::shared_sql::{
-    community_attachment_wide, community_authz, community_backlinks, community_breadcrumb,
-    community_children, community_descendants_differ, community_descendants_wider,
-    community_file_refs_ok, community_mask_anon_page, community_move_shape,
-    community_next_position, community_page_depth, community_page_is_anon, community_page_row,
-    community_page_row_nodoc, community_page_shares, community_page_tags, community_record_read,
-    community_record_recent, community_record_view, community_rewrite_derived,
-    community_run_without_jit, community_search_pages_where, community_space_gate,
-    community_space_row, community_visible_pages_where, doc, effective_share_viewer_id,
-    ensure_personal_space, ensure_team_space, load_user_permissions, push_board_read_sql,
-    push_share_rank_join, AssigneeCandidateRow, PageRow, SpaceRow,
+    community_attachment_titles, community_attachment_wide, community_authz, community_backlinks,
+    community_breadcrumb, community_children, community_descendants_differ,
+    community_descendants_wider, community_file_refs_ok, community_file_titles,
+    community_link_titles, community_mask_anon_page, community_mention_labels,
+    community_move_shape, community_next_position, community_page_depth, community_page_is_anon,
+    community_page_row, community_page_row_nodoc, community_page_shares, community_page_tags,
+    community_project_color, community_record_read, community_record_recent, community_record_view,
+    community_rewrite_derived, community_run_without_jit, community_search_pages_where,
+    community_space_gate, community_space_row, community_visible_pages_where, doc,
+    effective_share_viewer_id, ensure_personal_space, ensure_team_space, load_user_permissions,
+    push_board_read_sql, push_share_rank_join, AssigneeCandidateRow, PageRow, SpaceRow,
 };
 use crate::shell_views::{
     build_doc_render_ctx, render_doc_html, render_doc_markdown, MAX_EXPORT_BYTES,
@@ -232,6 +234,7 @@ pub async fn spaces_list(
 #[derive(Debug, Deserialize)]
 pub struct PagesListQuery {
     pub space_id: Option<i64>,
+    pub space: Option<i64>,
     pub parent_id: Option<String>,
     pub q: Option<String>,
     pub status: Option<String>,
@@ -239,6 +242,12 @@ pub struct PagesListQuery {
     pub sort: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
+    pub tree: Option<String>,
+    pub shared: Option<String>,
+    pub view: Option<String>,
+    pub due: Option<String>,
+    pub verify: Option<String>,
+    pub kind: Option<String>,
 }
 
 /// Lists or searches visible pages (`GET /api/pages`) using `SET LOCAL jit = off`.
@@ -270,7 +279,8 @@ pub async fn pages_list(
         Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
     };
 
-    if let Some(sid) = query.space_id {
+    let space_filter = query.space_id.or(query.space);
+    if let Some(sid) = space_filter {
         match community_space_gate(pool, sid, &session.user, &perms).await {
             Ok((Some(_), true, _)) => {}
             Ok((Some(_), false, reason)) => return json_err(StatusCode::FORBIDDEN, reason),
@@ -278,6 +288,10 @@ pub async fn pages_list(
             Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
         }
     }
+
+    let is_tree = query.tree.as_deref() == Some("1");
+    let is_shared_me = query.shared.as_deref() == Some("me");
+    let is_projects_view = query.view.as_deref() == Some("projects");
 
     let parent_filter: Option<Option<i64>> = match query.parent_id.as_deref().map(str::trim) {
         None | Some("") => None,
@@ -294,7 +308,8 @@ pub async fn pages_list(
         }
     };
 
-    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let default_lim = if is_tree { 500 } else { 50 };
+    let limit = query.limit.unwrap_or(default_lim).clamp(1, if is_tree { 1000 } else { 200 });
     let offset = query.offset.unwrap_or(0).max(0);
     let is_search = query
         .q
@@ -302,6 +317,7 @@ pub async fn pages_list(
         .map(str::trim)
         .is_some_and(|s| !s.is_empty());
     let viewer = session.user.clone();
+    let status_out = query.status.clone();
 
     let rows_res = community_run_without_jit(pool, |mut tx| async move {
         let mut qb: QueryBuilder<'_, Postgres> = QueryBuilder::new(
@@ -318,6 +334,7 @@ pub async fn pages_list(
                     p.form_view_id, p.form_anonymous, p.public_form_response, \
                     p.external_key, p.external_missing, p.external_connector_id, \
                     aip.version AS ai_allowed_version, \
+                    p.work_item_type, p.approval_state, p.completed_at, \
                     s.kind AS space_kind, s.owner_user_id AS space_owner_user_id, s.team_id AS space_team_id, \
                     s.name AS space_name, s.access_level AS space_access_level, s.notice AS space_notice, \
                     s.board_kind AS space_board_kind, s.area AS space_area, s.is_active AS space_is_active, \
@@ -353,20 +370,31 @@ pub async fn pages_list(
         );
         qb.push_bind(effective_share_viewer_id(&viewer));
         push_share_rank_join(&mut qb, effective_share_viewer_id(&viewer));
-        qb.push(" WHERE p.deleted_at IS NULL AND p.database_id IS NULL AND ");
+        if is_tree {
+            qb.push(" WHERE p.deleted_at IS NULL AND ");
+        } else {
+            qb.push(" WHERE p.deleted_at IS NULL AND p.database_id IS NULL AND ");
+        }
 
-        if is_search {
+        if is_search || is_projects_view || is_shared_me {
             community_search_pages_where(&mut qb, &viewer, &perms);
         } else {
             community_visible_pages_where(&mut qb, &viewer, &perms);
         }
 
-        if let Some(sid) = query.space_id {
+        if let Some(sid) = space_filter {
             qb.push(" AND (p.space_id = ");
             qb.push_bind(sid);
             qb.push(" OR (p.visibility = 'published' AND p.published_board_id = ");
             qb.push_bind(sid);
             qb.push(" AND p.hidden_at IS NULL))");
+        }
+        if is_shared_me {
+            qb.push(" AND sr.share_rank > 0 AND COALESCE(s.owner_user_id, 0) <> ");
+            qb.push_bind(viewer.id);
+        }
+        if is_projects_view {
+            qb.push(" AND dbself.purpose = 'project'");
         }
         if let Some(pf) = parent_filter {
             match pf {
@@ -385,6 +413,44 @@ pub async fn pages_list(
             } else if doc::is_valid_status(st) {
                 qb.push(" AND p.status = ");
                 qb.push_bind(st.to_string());
+            }
+        }
+        if let Some(due_f) = query.due.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let seoul_today = (Utc::now() + Duration::hours(9)).date_naive();
+            match due_f {
+                "overdue" => {
+                    qb.push(" AND p.due_date IS NOT NULL AND p.due_date < ");
+                    qb.push_bind(seoul_today);
+                    qb.push(" AND COALESCE(p.status, 'todo') <> 'done'");
+                }
+                "today" => {
+                    qb.push(" AND p.due_date = ");
+                    qb.push_bind(seoul_today);
+                }
+                "none" => {
+                    qb.push(" AND p.due_date IS NULL");
+                }
+                _ => {}
+            }
+        }
+        if let Some(vf) = query.verify.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            match vf {
+                "verified" => {
+                    qb.push(" AND p.verified_at IS NOT NULL AND (p.verify_expires_at IS NULL OR p.verify_expires_at > now())");
+                }
+                "expired" => {
+                    qb.push(" AND p.verified_at IS NOT NULL AND p.verify_expires_at IS NOT NULL AND p.verify_expires_at <= now()");
+                }
+                "none" => {
+                    qb.push(" AND p.verified_at IS NULL");
+                }
+                _ => {}
+            }
+        }
+        if let Some(kf) = query.kind.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if matches!(kf, "page" | "procedure" | "dashboard") {
+                qb.push(" AND p.page_kind = ");
+                qb.push_bind(kf.to_string());
             }
         }
         if let Some(tg) = query.tag.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -442,17 +508,39 @@ pub async fn pages_list(
         Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
     };
 
+    let parent_map: HashMap<i64, Uuid> = rows
+        .iter()
+        .map(|r| (r.id, r.public_id))
+        .collect();
+
     let items: Vec<Value> = rows
         .into_iter()
         .map(|mut r| {
             if community_page_is_anon(&r) {
                 community_mask_anon_page(&mut r, &session.user);
             }
-            page_summary_json(&r, &session.user)
+            let mut obj = page_summary_json(&r, &session.user);
+            if let Some(m) = obj.as_object_mut() {
+                if let Some(pid) = r.parent_page_id.and_then(|id| parent_map.get(&id)) {
+                    m.insert("parent_id".to_string(), json!(pid));
+                }
+            }
+            obj
         })
         .collect();
+    let total = items.len();
 
-    (StatusCode::OK, Json(json!({ "pages": items }))).into_response()
+    (
+        StatusCode::OK,
+        Json(json!({
+            "tree": is_tree,
+            "pages": items,
+            "total": total,
+            "space": space_filter,
+            "status": status_out,
+        })),
+    )
+        .into_response()
 }
 
 fn page_summary_json(r: &PageRow, viewer: &UserRow) -> Value {
@@ -461,6 +549,7 @@ fn page_summary_json(r: &PageRow, viewer: &UserRow) -> Value {
     let excerpt: String = r.plain_text.chars().take(doc::MAX_EXCERPT_CHARS).collect();
     json!({
         "id": r.public_id,
+        "public_id": r.public_id,
         "space_id": r.space_id,
         "space_name": r.space_name,
         "space_kind": r.space_kind,
@@ -468,8 +557,13 @@ fn page_summary_json(r: &PageRow, viewer: &UserRow) -> Value {
         "icon": r.icon,
         "visibility": r.visibility,
         "status": r.status,
+        "due": r.due_date,
         "due_date": r.due_date,
+        "start": r.start_date,
         "start_date": r.start_date,
+        "work_item_type": r.work_item_type,
+        "approval_state": r.approval_state,
+        "completed_at": r.completed_at,
         "page_kind": r.page_kind,
         "position": r.position,
         "doc_version": r.doc_version,
@@ -477,9 +571,14 @@ fn page_summary_json(r: &PageRow, viewer: &UserRow) -> Value {
         "view_count": r.view_count,
         "resolved": r.resolved,
         "is_favorite": r.is_favorite,
+        "database_id": r.db_self_public_id,
+        "db_self_id": r.db_self_public_id,
+        "db_self_purpose": r.db_self_purpose,
         "excerpt": excerpt,
         "author_username": r.author_username,
         "author_display_name": r.author_display_name,
+        "assignee_username": r.assignee_username,
+        "assignee_display_name": r.assignee_display_name,
         "can_edit": can_edit,
         "can_manage": can_manage,
         "created_at": r.created_at,
@@ -502,6 +601,9 @@ pub struct PageCreateBody {
     pub doc: Option<Value>,
     pub status: Option<String>,
     pub due_date: Option<NaiveDate>,
+    pub start_date: Option<NaiveDate>,
+    pub start: Option<NaiveDate>,
+    pub work_item_type: Option<String>,
     pub page_kind: Option<String>,
     pub database: Option<bool>,
     pub preset: Option<String>,
@@ -511,12 +613,110 @@ pub struct PageCreateBody {
     pub template_id: Option<String>,
 }
 
+/// Ensures caller's personal `my_tasks` ("내 할 일") project exists and returns `(proj_page_id, db_id)`.
+async fn ensure_my_tasks_project(
+    pool: &sqlx::PgPool,
+    user: &UserRow,
+    personal_space: &SpaceRow,
+) -> Result<(i64, i64), sqlx::Error> {
+    #[derive(sqlx::FromRow)]
+    struct ExistingMt {
+        page_id: i64,
+        db_id: Option<i64>,
+        space_id: i64,
+        deleted_at: Option<DateTime<Utc>>,
+    }
+    if let Some(ex) = sqlx::query_as::<_, ExistingMt>(
+        "SELECT mt.page_id, d.id AS db_id, p.space_id, p.deleted_at \
+           FROM community.my_tasks_projects mt \
+           JOIN community.pages p ON p.id = mt.page_id \
+           LEFT JOIN community.databases d ON d.page_id = p.id \
+          WHERE mt.user_id = $1",
+    )
+    .bind(user.id)
+    .fetch_optional(pool)
+    .await?
+    {
+        if ex.deleted_at.is_none() && ex.space_id == personal_space.id {
+            if let Some(did) = ex.db_id {
+                return Ok((ex.page_id, did));
+            }
+        }
+        let _ = sqlx::query("DELETE FROM community.my_tasks_projects WHERE user_id = $1")
+            .bind(user.id)
+            .execute(pool)
+            .await;
+    }
+
+    let mut tx = pool.begin().await?;
+    let pos = community_next_position(&mut *tx, personal_space.id, None).await?;
+    let empty_doc = doc::empty_doc();
+    let mt_title = "내 할 일";
+    let (tsv_input, _) = index_text(&[mt_title, ""]);
+    let proj_page_id: i64 = sqlx::query_scalar(
+        "INSERT INTO community.pages \
+         (space_id, parent_page_id, position, title, visibility, doc, doc_version, \
+          plain_text, search_tsv, block_count, page_kind, author_id, last_edited_by) \
+         VALUES ($1, NULL, $2, $3, 'private', $4, 1, '', to_tsvector('simple', $5), 0, 'page', $6, $6) \
+         RETURNING id",
+    )
+    .bind(personal_space.id)
+    .bind(pos)
+    .bind(mt_title)
+    .bind(&empty_doc)
+    .bind(&tsv_input)
+    .bind(user.id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let views_val = Value::Array(crate::db_props::project_views_raw());
+    let db_id: i64 = sqlx::query_scalar(
+        "INSERT INTO community.databases (page_id, schema, views, created_by, purpose) \
+         VALUES ($1, '[]'::jsonb, $2, $3, 'my_tasks') \
+         RETURNING id",
+    )
+    .bind(proj_page_id)
+    .bind(&views_val)
+    .bind(user.id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    match sqlx::query(
+        "INSERT INTO community.my_tasks_projects (user_id, page_id) VALUES ($1, $2)",
+    )
+    .bind(user.id)
+    .bind(proj_page_id)
+    .execute(&mut *tx)
+    .await
+    {
+        Ok(_) => {
+            tx.commit().await?;
+            Ok((proj_page_id, db_id))
+        }
+        Err(e) if e.as_database_error().is_some_and(|d| d.code().as_deref() == Some("23505")) => {
+            let _ = tx.rollback().await;
+            let row = sqlx::query_as::<_, ExistingMt>(
+                "SELECT mt.page_id, d.id AS db_id, p.space_id, p.deleted_at \
+                   FROM community.my_tasks_projects mt \
+                   JOIN community.pages p ON p.id = mt.page_id \
+                   LEFT JOIN community.databases d ON d.page_id = p.id \
+                  WHERE mt.user_id = $1",
+            )
+            .bind(user.id)
+            .fetch_one(pool)
+            .await?;
+            Ok((row.page_id, row.db_id.unwrap_or(0)))
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Creates a new page in a personal, team, or board space (`POST /api/pages`).
 pub async fn pages_create(
     State(state): State<CommunityState>,
     Extension(ctx): Extension<RequestContext>,
     headers: HeaderMap,
-    Json(body): Json<PageCreateBody>,
+    raw_bytes: Bytes,
 ) -> Response {
     let session = match require_community(
         &state,
@@ -534,13 +734,105 @@ pub async fn pages_create(
         Err(resp) => return resp,
     };
 
+    let idem_key = match crate::work_asana_handlers::extract_idempotency_key(&headers) {
+        Ok(k) => k,
+        Err(resp) => return resp,
+    };
+    let raw_val: Value = match serde_json::from_slice(&raw_bytes) {
+        Ok(v) => v,
+        Err(_) => return bad_req("JSON 요청 본문이 올바르지 않습니다"),
+    };
+    let body: PageCreateBody = match serde_json::from_value(raw_val.clone()) {
+        Ok(b) => b,
+        Err(_) => return bad_req("요청 필드 형식이 올바르지 않습니다"),
+    };
+
     let pool = state.db.pool();
-    let space = if let Some(sid) = body.space_id {
+    let req_hash = crate::work_asana_handlers::request_body_hash(&raw_val);
+    if let Some(k) = idem_key {
+        match crate::work_asana_handlers::idempotency_check(
+            pool,
+            session.user.id,
+            "POST /api/pages",
+            k,
+            &req_hash,
+        )
+        .await
+        {
+            Ok(Some(cached)) => return cached,
+            Ok(None) => {}
+            Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
+        }
+    }
+
+    if let Some(ref raw_t) = body.title {
+        if raw_t.trim().is_empty() {
+            return bad_req("제목은 비워 둘 수 없습니다");
+        }
+    }
+
+    let is_my_tasks = body.my_tasks == Some(true);
+    if is_my_tasks
+        && (body.space_id.is_some()
+            || body.parent_id.is_some()
+            || body.database == Some(true)
+            || body.preset.is_some())
+    {
+        return bad_req("내 할 일 빠른 추가에는 title·due 외에 다른 위치 옵션을 같이 보낼 수 없습니다");
+    }
+
+    let eff_due = body.due_date.or(body.due);
+    let eff_start = body.start_date.or(body.start);
+    if let (Some(s), Some(d)) = (eff_start, eff_due) {
+        if s > d {
+            return bad_req("시작 예정일이 기한보다 늦어요");
+        }
+    }
+
+    let work_item_type = match body.work_item_type.as_deref().map(str::trim) {
+        None | Some("") => "task",
+        Some(wt) if matches!(wt, "task" | "milestone" | "approval") => wt,
+        Some(_) => return bad_req("work_item_type 값이 올바르지 않습니다"),
+    };
+    let initial_approval_state: Option<&str> = if work_item_type == "approval" {
+        Some("pending")
+    } else {
+        None
+    };
+
+    let mut inferred_parent: Option<crate::shared_sql::PageRow> = None;
+    let space = if is_my_tasks {
+        match ensure_personal_space(pool, &session.user).await {
+            Ok((s, _)) => s,
+            Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
+        }
+    } else if let Some(sid) = body.space_id {
         match community_space_row(pool, sid).await {
             Ok(Some(s)) => s,
             Ok(None) => return json_err(StatusCode::NOT_FOUND, "공간을 찾을 수 없습니다"),
             Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
         }
+    } else if let Some(pid_raw) = body
+        .parent_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let Some(pid_uuid) = parse_uuid_str(pid_raw) else {
+            return bad_req("parent_id 형식이 올바르지 않습니다");
+        };
+        let p = match community_page_row_nodoc(pool, pid_uuid, &session.user).await {
+            Ok(Some(r)) => r,
+            Ok(None) => return json_err(StatusCode::NOT_FOUND, "상위 페이지를 찾을 수 없습니다"),
+            Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
+        };
+        let s = match community_space_row(pool, p.space_id).await {
+            Ok(Some(s)) => s,
+            Ok(None) => return json_err(StatusCode::NOT_FOUND, "공간을 찾을 수 없습니다"),
+            Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
+        };
+        inferred_parent = Some(p);
+        s
     } else {
         match ensure_personal_space(pool, &session.user).await {
             Ok((s, _)) => s,
@@ -553,17 +845,33 @@ pub async fn pages_create(
         return json_err(StatusCode::FORBIDDEN, reason);
     }
 
+    let mut parent_id_override: Option<i64> = None;
+    let mut parent_db_id_override: Option<i64> = None;
+    if is_my_tasks {
+        match ensure_my_tasks_project(pool, &session.user, &space).await {
+            Ok((pid, did)) => {
+                parent_id_override = Some(pid);
+                parent_db_id_override = Some(did);
+            }
+            Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
+        }
+    }
+
     let parent_row = if let Some(pid_raw) = body.parent_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         if space.kind == "board" {
             return bad_req("게시판에는 하위 페이지를 만들 수 없습니다");
         }
-        let Some(pid_uuid) = parse_uuid_str(pid_raw) else {
-            return bad_req("parent_id 형식이 올바르지 않습니다");
-        };
-        let p = match community_page_row_nodoc(pool, pid_uuid, &session.user).await {
-            Ok(Some(r)) => r,
-            Ok(None) => return json_err(StatusCode::NOT_FOUND, "상위 페이지를 찾을 수 없습니다"),
-            Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
+        let p = if let Some(pre) = inferred_parent.take() {
+            pre
+        } else {
+            let Some(pid_uuid) = parse_uuid_str(pid_raw) else {
+                return bad_req("parent_id 형식이 올바르지 않습니다");
+            };
+            match community_page_row_nodoc(pool, pid_uuid, &session.user).await {
+                Ok(Some(r)) => r,
+                Ok(None) => return json_err(StatusCode::NOT_FOUND, "상위 페이지를 찾을 수 없습니다"),
+                Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
+            }
         };
         if p.space_id != space.id || p.database_id.is_some() {
             return bad_req("같은 공간의 일반 페이지 아래에만 만들 수 있습니다");
@@ -586,7 +894,12 @@ pub async fn pages_create(
         "team" => "team".to_string(),
         "board" => "internal".to_string(),
         _ => {
-            let req_vis = body.visibility.as_deref().unwrap_or("private");
+            let req_vis = body.visibility.as_deref().unwrap_or_else(|| {
+                parent_row
+                    .as_ref()
+                    .and_then(|par| community_authz::base_visibility(par))
+                    .unwrap_or("private")
+            });
             if !community_authz::is_valid_visibility(req_vis) {
                 return bad_req("공개 범위가 올바르지 않습니다");
             }
@@ -623,6 +936,11 @@ pub async fn pages_create(
             return bad_req("상태 값이 올바르지 않습니다");
         }
     }
+    let eff_status: Option<String> = if is_my_tasks {
+        Some(body.status.clone().unwrap_or_else(|| "todo".to_string()))
+    } else {
+        body.status.clone()
+    };
 
     let page_kind = body.page_kind.as_deref().unwrap_or("page");
     if !matches!(page_kind, "page" | "procedure" | "dashboard") {
@@ -651,8 +969,8 @@ pub async fn pages_create(
         return bad_req("preset 값이 올바르지 않습니다");
     }
 
-    let mut parent_db_id: Option<i64> = None;
-    let mut row_props_json: Option<Value> = None;
+    let mut parent_db_id: Option<i64> = parent_db_id_override;
+    let mut row_props_json: Option<Value> = if is_my_tasks { Some(json!({})) } else { None };
     if let Some(par) = parent_row.as_ref() {
         if let Some(ref db_uuid) = par.db_self_public_id {
             if is_db_create {
@@ -702,7 +1020,7 @@ pub async fn pages_create(
         Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
     };
 
-    let parent_id = parent_row.as_ref().map(|p| p.id);
+    let parent_id = parent_id_override.or_else(|| parent_row.as_ref().map(|p| p.id));
     let position = match community_next_position(&mut *tx, space.id, parent_id).await {
         Ok(pos) => pos,
         Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
@@ -716,9 +1034,9 @@ pub async fn pages_create(
     let created = match sqlx::query_as::<_, Created>(
         "INSERT INTO community.pages \
          (space_id, parent_page_id, position, title, icon, font, visibility, doc, doc_version, \
-          plain_text, search_tsv, block_count, status, due_date, page_kind, database_id, properties, \
-          author_id, last_edited_by) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, to_tsvector('simple', $10), $11, $12, $13, $14, $15, $16, $17, $17) \
+          plain_text, search_tsv, block_count, status, due_date, start_date, work_item_type, approval_state, \
+          page_kind, database_id, properties, author_id, last_edited_by) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, to_tsvector('simple', $10), $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $20) \
          RETURNING id, public_id",
     )
     .bind(space.id)
@@ -732,8 +1050,11 @@ pub async fn pages_create(
     .bind(&extracted.plain_text)
     .bind(&tsv_input)
     .bind(extracted.block_count as i32)
-    .bind(&body.status)
-    .bind(body.due_date.or(body.due))
+    .bind(&eff_status)
+    .bind(eff_due)
+    .bind(eff_start)
+    .bind(work_item_type)
+    .bind(initial_approval_state)
     .bind(page_kind)
     .bind(parent_db_id)
     .bind(&row_props_json)
@@ -794,11 +1115,28 @@ pub async fn pages_create(
         Ok(Some(r)) => r,
         _ => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
     };
-    (
-        StatusCode::CREATED,
-        Json(json!({ "page": page_detail_json(&row, &session.user, Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()) })),
-    )
-        .into_response()
+    let resp_json = json!({
+        "page": page_detail_json(&row, &session.user, Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+        "my_tasks": is_my_tasks,
+        "status": row.status,
+        "due": row.due_date,
+        "start": row.start_date,
+        "work_item_type": row.work_item_type,
+        "approval_state": row.approval_state,
+    });
+    if let Some(k) = idem_key {
+        crate::work_asana_handlers::idempotency_store(
+            pool,
+            session.user.id,
+            "POST /api/pages",
+            k,
+            &req_hash,
+            StatusCode::CREATED,
+            &resp_json,
+        )
+        .await;
+    }
+    (StatusCode::CREATED, Json(resp_json)).into_response()
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -806,6 +1144,7 @@ pub async fn pages_create(
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// Reads a full community page with breadcrumbs, children, tags, shares, and backlinks (`GET /api/pages/{id}`).
+/// Reads a full community page with breadcrumbs, children, tags, shares, backlinks, and Asana work context (`GET /api/pages/{id}`).
 pub async fn pages_get(
     State(state): State<CommunityState>,
     Extension(ctx): Extension<RequestContext>,
@@ -845,7 +1184,7 @@ pub async fn pages_get(
             &state,
             &ctx,
             Some(&session.user),
-            "page.view",
+            "page.read",
             Some("page"),
             Some(row.id),
             Some(&row.title),
@@ -855,6 +1194,9 @@ pub async fn pages_get(
             "페이지 조회 거부",
         )
         .await;
+        if reason == "not_owner" {
+            return json_err(StatusCode::FORBIDDEN, crate::authz::authz_error_message(reason));
+        }
         return json_err(StatusCode::NOT_FOUND, "페이지를 찾을 수 없습니다");
     }
 
@@ -908,18 +1250,360 @@ pub async fn pages_get(
         .await
         .unwrap_or_default();
 
+    let is_anon = community_page_is_anon(&row);
+    let auth_user = crate::db_props::to_auth_user_from_row(&session.user);
+    let auth_page = crate::db_props::to_auth_page_row(&row);
+    let may_write = can_community_write(&session.user.role);
+    let can_edit = may_write && community_authz::decide_page_change(&session.user, &row).0;
+    let can_manage = may_write && community_authz::decide_page_manage(&session.user, &row).0;
+    let can_export = community_authz::decide_page_export(&session.user, &row).0;
+    let can_assign = may_write && crate::authz::decide_page_assign(&auth_user, &auth_page, &perms).0;
+    let can_comment = may_write && crate::authz::decide_comment_create(&auth_user, &auth_page).0;
+    let can_set_visibility = may_write && community_authz::decide_visibility_change(&session.user, &row, "internal").0;
+    let can_set_properties = can_edit && row.space_kind != "board";
+    let can_share = may_write && crate::authz::decide_page_share(&auth_user, &auth_page).0;
+    let can_handover = may_write && crate::authz::decide_page_handover(&auth_user, &auth_page).0;
+    let can_publish = may_write && crate::authz::decide_publish(&auth_user, &auth_page, None).0;
+    let can_unpublish = may_write && crate::authz::decide_unpublish(&auth_user, &auth_page).0;
+    let can_hide = may_write && crate::authz::decide_hide(&auth_user, &auth_page).0;
+    let can_resolve = can_edit;
+    let can_tag = can_edit;
+    let can_view_reads = crate::authz::decide_reads_view(&auth_user, &auth_page).0;
+    let can_web_publish = may_write && crate::authz::decide_web_publish(&auth_user, &auth_page).0;
+    let can_suggest = may_write && crate::authz::decide_suggestion_create(&auth_user, &auth_page, &perms).0;
+
+    let assignee_can_edit: Option<bool> = if let Some(aid) = row.assignee_id {
+        if let Ok(Some(target_u)) = crate::db_props::community_user_by_id(pool, aid).await {
+            if let Ok(Some(target_r)) = community_page_row_nodoc(pool, row.public_id, &target_u).await {
+                let ta = crate::db_props::to_auth_user_from_row(&target_u);
+                let tp = crate::db_props::to_auth_page_row(&target_r);
+                Some(crate::authz::decide_assign_target(Some(&ta), &tp, &perms).0)
+            } else {
+                Some(false)
+            }
+        } else {
+            Some(false)
+        }
+    } else {
+        None
+    };
+
+    let task_dates = crate::db_props::community_task_dates(pool, &[row.public_id])
+        .await
+        .unwrap_or_default()
+        .remove(&row.public_id);
+    let started = task_dates.as_ref().and_then(|td| td.started.clone());
+    let finished = task_dates.as_ref().and_then(|td| td.finished.clone());
+
+    let doc_ref = row.doc.clone().unwrap_or_else(doc::empty_doc);
+    let extracted = doc::extract_doc(&doc_ref);
+    let file_titles_raw = community_file_titles(pool, &extracted.tbox_file_refs, &session.user, &perms)
+        .await
+        .unwrap_or_default();
+    let att_titles_raw = community_attachment_titles(pool, &extracted.attachment_refs, row.id)
+        .await
+        .unwrap_or_default();
+    let mut link_ids = extracted.mention_page_ids.clone();
+    for (_, to_id) in &extracted.link_refs {
+        if !link_ids.contains(to_id) {
+            link_ids.push(*to_id);
+        }
+    }
+    let link_titles_raw = community_link_titles(pool, &link_ids, &session.user)
+        .await
+        .unwrap_or_default();
+    let mention_labels_raw = community_mention_labels(pool, &extracted.mention_user_ids, &session.user)
+        .await
+        .unwrap_or_default();
+    let embed_hosts = crate::shared_sql::community_embed_hosts_allowed(pool)
+        .await
+        .unwrap_or_default();
+
+    let mut child_titles_map = serde_json::Map::new();
+    for ch in &children {
+        child_titles_map.insert(
+            ch.public_id.to_string(),
+            json!({ "id": ch.public_id, "title": ch.title, "icon": ch.icon }),
+        );
+    }
+    let mut file_titles_map = serde_json::Map::new();
+    for (u, info) in &file_titles_raw {
+        file_titles_map.insert(
+            u.to_string(),
+            json!({
+                "id": info.public_id,
+                "original_name": info.original_name,
+                "size_bytes": info.size_bytes,
+                "mime": info.mime,
+                "scan_status": info.scan_status,
+            }),
+        );
+    }
+    let mut att_titles_map = serde_json::Map::new();
+    for (u, info) in &att_titles_raw {
+        att_titles_map.insert(
+            u.to_string(),
+            json!({
+                "id": info.public_id,
+                "original_name": info.original_name,
+                "ext": info.ext,
+                "mime": info.mime,
+                "size_bytes": info.size_bytes,
+                "scan_status": info.scan_status,
+                "has_sensitive": info.has_sensitive,
+            }),
+        );
+    }
+    let mut link_titles_map = serde_json::Map::new();
+    for (u, info) in &link_titles_raw {
+        link_titles_map.insert(
+            u.to_string(),
+            json!({ "id": info.public_id, "title": info.title, "icon": info.icon }),
+        );
+    }
+    let mut mention_labels_map = serde_json::Map::new();
+    for (uid, lbl) in &mention_labels_raw {
+        mention_labels_map.insert(uid.to_string(), Value::String(lbl.clone()));
+    }
+
+    let row_meta = if let Some(db_uuid) = row.db_row_public_id {
+        if let Ok(Some(db_row)) = crate::db_props::community_db_row(pool, db_uuid).await {
+            let schema = crate::db_props::community_db_schema_of(Some(&db_row.schema));
+            let values = crate::db_props::community_db_values_out(&schema, row.properties.as_ref());
+            let (rel_titles, db_file_titles) =
+                crate::db_props::community_db_ref_titles(pool, &schema, &[&values], &session.user, &perms)
+                    .await
+                    .unwrap_or_default();
+            Some(json!({
+                "database_id": db_row.public_id,
+                "project_id": row.db_row_page_public_id,
+                "project_title": row.db_row_title,
+                "purpose": db_row.purpose,
+                "schema": schema,
+                "values": values,
+                "can_edit": can_edit,
+                "relation_titles": rel_titles,
+                "file_titles": db_file_titles,
+            }))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    #[derive(sqlx::FromRow)]
+    struct LatestWb {
+        public_id: Uuid,
+        kind: String,
+        version_no: i32,
+        state: String,
+    }
+    let wb_row = sqlx::query_as::<_, LatestWb>(
+        "SELECT public_id, kind, version_no, state \
+           FROM community.whiteboards \
+          WHERE page_id = $1 \
+          ORDER BY version_no DESC LIMIT 1",
+    )
+    .bind(row.id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+
+    let collaborators = crate::work_asana_handlers::load_collaborators_json(pool, row.id).await;
+    let projects = crate::work_asana_handlers::load_visible_task_projects_json(pool, &row, &session.user).await;
+    let dependencies = crate::work_asana_handlers::load_visible_dependencies_json(pool, &row, &session.user).await;
+
+    let mut page_val = page_detail_json(
+        &row,
+        &session.user,
+        breadcrumbs.clone(),
+        children.clone(),
+        tags.clone(),
+        shares.clone(),
+        backlinks.clone(),
+    );
+    if let Some(m) = page_val.as_object_mut() {
+        let parent_obj = breadcrumbs.last().map(|b| {
+            json!({ "id": b.public_id, "public_id": b.public_id, "title": b.title, "icon": b.icon })
+        });
+        m.insert("parent".to_string(), parent_obj.map(Value::from).unwrap_or(Value::Null));
+        m.insert(
+            "owner".to_string(),
+            row.owner_username
+                .as_ref()
+                .map(|u| {
+                    json!({
+                        "username": u,
+                        "display_name": row.owner_display_name.clone().unwrap_or_else(|| u.clone()),
+                    })
+                })
+                .unwrap_or(Value::Null),
+        );
+        m.insert(
+            "assignee".to_string(),
+            row.assignee_username
+                .as_ref()
+                .map(|u| {
+                    json!({
+                        "username": u,
+                        "display_name": row.assignee_display_name.clone().unwrap_or_else(|| u.clone()),
+                    })
+                })
+                .unwrap_or(Value::Null),
+        );
+    }
+
+    let bc_items: Vec<Value> = breadcrumbs
+        .iter()
+        .map(|b| json!({ "id": b.public_id, "public_id": b.public_id, "title": b.title, "icon": b.icon }))
+        .collect();
+    let ch_items: Vec<Value> = children
+        .iter()
+        .map(|c| {
+            json!({
+                "id": c.public_id,
+                "public_id": c.public_id,
+                "title": c.title,
+                "icon": c.icon,
+                "visibility": c.visibility,
+                "status": c.status,
+                "page_kind": c.page_kind,
+                "has_children": c.has_children,
+            })
+        })
+        .collect();
+    let writer_obj = if is_anon {
+        None
+    } else {
+        row.author_username.as_ref().map(|u| {
+            json!({
+                "username": u,
+                "display_name": row.author_display_name.clone().unwrap_or_else(|| u.clone()),
+            })
+        })
+    };
+    let board_obj = if row.space_kind == "board" {
+        Some(json!({
+            "id": row.space_id,
+            "kind": "post",
+            "name": row.space_name,
+            "access_level": row.space_access_level,
+            "board_kind": row.space_board_kind,
+            "area": row.space_area,
+        }))
+    } else {
+        row.published_board_id.map(|bid| {
+            json!({
+                "id": bid,
+                "kind": "published",
+                "name": row.pub_name,
+                "access_level": row.pub_access_level,
+                "board_kind": row.pub_board_kind,
+                "area": row.pub_area,
+            })
+        })
+    };
+
+    let db_obj = row.db_self_public_id.map(|db_uuid| {
+        let parsed_schema = crate::db_props::community_db_schema_of(row.db_self_schema.as_ref());
+        let parsed_views = crate::db_props::community_db_views_of(row.db_self_views.as_ref(), &parsed_schema);
+        json!({
+            "id": db_uuid.to_string(),
+            "schema": parsed_schema,
+            "views": parsed_views,
+            "purpose": row.db_self_purpose,
+            "color": row.db_self_color.as_deref().map(|c| community_project_color(row.id, Some(c))),
+            "can_add_rows": can_edit,
+            "can_manage_schema": can_manage,
+        })
+    });
+
+    let mut template_scopes = Vec::new();
+    if can_manage && row.space_kind == "personal" {
+        template_scopes.push("personal");
+    } else if can_manage && row.space_kind == "team" {
+        template_scopes.push("team");
+    }
+    if can_manage && moa_core::authz::can_admin(&session.user.role) {
+        template_scopes.push("internal");
+    }
+
     (
         StatusCode::OK,
         Json(json!({
-            "page": page_detail_json(
-                &row,
-                &session.user,
-                breadcrumbs,
-                children,
-                tags,
-                shares,
-                backlinks,
-            )
+            "page": page_val,
+            "granted_by": reason,
+            "can_edit": can_edit,
+            "can_assign": can_assign,
+            "can_manage": can_manage,
+            "can_comment": can_comment,
+            "can_export": can_export,
+            "can_set_visibility": can_set_visibility,
+            "can_set_properties": can_set_properties,
+            "can_share": can_share,
+            "can_handover": can_handover,
+            "can_publish": can_publish,
+            "can_unpublish": can_unpublish,
+            "can_hide": can_hide,
+            "can_resolve": can_resolve,
+            "can_tag": can_tag,
+            "can_view_reads": can_view_reads,
+            "can_web_publish": can_web_publish,
+            "can_suggest": can_suggest,
+            "assignee_can_edit": assignee_can_edit,
+            "due": row.due_date,
+            "start": row.start_date,
+            "started": started,
+            "finished": finished,
+            "completed_at": row.completed_at,
+            "work_item_type": row.work_item_type,
+            "approval_state": row.approval_state,
+            "space": {
+                "id": row.space_id,
+                "kind": row.space_kind,
+                "name": row.space_name,
+                "access_level": row.space_access_level,
+                "notice": row.space_notice,
+                "board_kind": row.space_board_kind,
+                "area": row.space_area,
+            },
+            "writer": writer_obj,
+            "board": board_obj,
+            "breadcrumb": bc_items,
+            "breadcrumbs": bc_items,
+            "children": ch_items,
+            "database": db_obj,
+            "row": row_meta,
+            "file_titles": Value::Object(file_titles_map),
+            "attachment_titles": Value::Object(att_titles_map),
+            "link_titles": Value::Object(link_titles_map),
+            "child_titles": Value::Object(child_titles_map),
+            "mention_labels": Value::Object(mention_labels_map),
+            "template_scopes": template_scopes,
+            "whiteboard": wb_row.map(|w| json!({
+                "id": w.public_id,
+                "public_id": w.public_id,
+                "kind": w.kind,
+                "version_no": w.version_no,
+                "state": w.state,
+                "can_edit": can_edit,
+            })),
+            "embeds": {
+                "hosts": embed_hosts,
+                "frames": false,
+            },
+            "collaborators": collaborators,
+            "projects": projects,
+            "dependencies": dependencies,
+            "tags": tags,
+            "shares": shares,
+            "backlinks": backlinks,
+            "view_count": row.view_count,
+            "resolved": row.resolved,
+            "is_favorite": row.is_favorite,
+            "editors": Vec::<Value>::new(),
         })),
     )
         .into_response()
@@ -949,6 +1633,7 @@ fn page_detail_json(
     });
     json!({
         "id": r.public_id,
+        "public_id": r.public_id,
         "space_id": r.space_id,
         "space_name": r.space_name,
         "space_kind": r.space_kind,
@@ -971,8 +1656,13 @@ fn page_detail_json(
         "doc_version": r.doc_version,
         "block_count": r.block_count,
         "status": r.status,
+        "due": r.due_date,
         "due_date": r.due_date,
+        "start": r.start_date,
         "start_date": r.start_date,
+        "work_item_type": r.work_item_type,
+        "approval_state": r.approval_state,
+        "completed_at": r.completed_at,
         "page_kind": r.page_kind,
         "verify_state": r.verify_state,
         "verified_at": r.verified_at,
@@ -1084,8 +1774,10 @@ pub async fn pages_update(
     };
 
     if body.title.is_some() || body.doc.is_some() {
-        let Some(dv) = body.doc_version else {
-            return bad_req("문서 저장 시 doc_version이 필요합니다");
+        let dv = match body.doc_version {
+            Some(v) => v,
+            None if body.doc.is_none() => current.doc_version,
+            None => return bad_req("문서 저장 시 doc_version이 필요합니다"),
         };
         if let Err(e) = community_save_doc_in_tx(
             pool,
@@ -1938,14 +2630,15 @@ pub struct PagePropertiesBody {
     pub resolved: Option<bool>,
 }
 
-/// Updates fixed page properties (`status`, `due_date`, `start_date`, `assignee_id`, `page_kind`, `resolved`)
-/// and records immutable `community.page_property_events` rows (`PATCH /api/pages/{id}/properties`).
+/// Updates fixed page properties (`status`, `due`/`due_date`, `start`/`start_date`, `assignee`/`assignee_id`,
+/// `work_item_type`, `approval_state`, `auto_shift`, `resolved`, `kind`/`page_kind`, `verify`)
+/// without bumping `pages.updated_at` and records immutable `community.page_property_events` rows (`PATCH /api/pages/{id}/properties`).
 pub async fn pages_properties(
     State(state): State<CommunityState>,
     Extension(ctx): Extension<RequestContext>,
     headers: HeaderMap,
     AxumPath(id_str): AxumPath<String>,
-    Json(body): Json<PagePropertiesBody>,
+    raw_bytes: Bytes,
 ) -> Response {
     let session = match require_community(
         &state,
@@ -1963,6 +2656,34 @@ pub async fn pages_properties(
         Err(resp) => return resp,
     };
 
+    let Ok(val) = serde_json::from_slice::<Value>(&raw_bytes) else {
+        return bad_req("JSON 본문이 올바르지 않습니다");
+    };
+    let Some(obj) = val.as_object() else {
+        return bad_req("JSON 객체가 필요합니다");
+    };
+    const ALLOWED_PROP_KEYS: &[&str] = &[
+        "status",
+        "due",
+        "due_date",
+        "start",
+        "start_date",
+        "assignee",
+        "assignee_id",
+        "work_item_type",
+        "approval_state",
+        "auto_shift",
+        "page_kind",
+        "kind",
+        "resolved",
+        "verify",
+    ];
+    for key in obj.keys() {
+        if !ALLOWED_PROP_KEYS.contains(&key.as_str()) {
+            return bad_req("바꿀 수 없는 속성 키가 들어 있습니다");
+        }
+    }
+
     let Some(public_id) = parse_uuid_str(&id_str) else {
         return json_err(StatusCode::NOT_FOUND, "페이지를 찾을 수 없습니다");
     };
@@ -1977,78 +2698,151 @@ pub async fn pages_properties(
     if !can_change {
         return json_err(StatusCode::FORBIDDEN, reason);
     }
+    let perms = load_user_permissions(pool, &session.user.role)
+        .await
+        .unwrap_or_default();
 
-    let next_status: Option<Option<String>> = match body.status {
+    let next_status: Option<Option<String>> = match obj.get("status") {
         None => None,
         Some(Value::Null) => Some(None),
-        Some(Value::String(ref s)) if s.trim().is_empty() => Some(None),
-        Some(Value::String(ref s)) if doc::is_valid_status(s.trim()) => {
+        Some(Value::String(s)) if s.trim().is_empty() => Some(None),
+        Some(Value::String(s)) if doc::is_valid_status(s.trim()) => {
             Some(Some(s.trim().to_string()))
         }
         _ => return bad_req("status 값이 올바르지 않습니다"),
     };
 
-    let next_due: Option<Option<NaiveDate>> = match body.due_date {
+    let raw_due = obj.get("due").or_else(|| obj.get("due_date"));
+    let next_due: Option<Option<NaiveDate>> = match raw_due {
         None => None,
         Some(Value::Null) => Some(None),
-        Some(Value::String(ref s)) if s.trim().is_empty() => Some(None),
-        Some(Value::String(ref s)) => match NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d") {
+        Some(Value::String(s)) if s.trim().is_empty() => Some(None),
+        Some(Value::String(s)) => match NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d") {
             Ok(d) => Some(Some(d)),
-            Err(_) => return bad_req("due_date 형식이 올바르지 않습니다(YYYY-MM-DD)"),
+            Err(_) => return bad_req("마감일 형식이 올바르지 않습니다(YYYY-MM-DD)"),
         },
-        _ => return bad_req("due_date 형식이 올바르지 않습니다"),
+        _ => return bad_req("마감일 형식이 올바르지 않습니다"),
     };
 
-    let next_start: Option<Option<NaiveDate>> = match body.start_date {
+    let raw_start = obj.get("start").or_else(|| obj.get("start_date"));
+    let next_start: Option<Option<NaiveDate>> = match raw_start {
         None => None,
         Some(Value::Null) => Some(None),
-        Some(Value::String(ref s)) if s.trim().is_empty() => Some(None),
-        Some(Value::String(ref s)) => match NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d") {
+        Some(Value::String(s)) if s.trim().is_empty() => Some(None),
+        Some(Value::String(s)) => match NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d") {
             Ok(d) => Some(Some(d)),
-            Err(_) => return bad_req("start_date 형식이 올바르지 않습니다(YYYY-MM-DD)"),
+            Err(_) => return bad_req("시작일 형식이 올바르지 않습니다(YYYY-MM-DD)"),
         },
-        _ => return bad_req("start_date 형식이 올바르지 않습니다"),
+        _ => return bad_req("시작일 형식이 올바르지 않습니다"),
     };
 
-    let next_assignee: Option<Option<(i64, String)>> = match body.assignee_id {
-        None => None,
-        Some(Value::Null) => Some(None),
-        Some(Value::Number(ref n)) => {
-            let Some(uid) = n.as_i64().filter(|v| *v > 0) else {
-                return bad_req("assignee_id 값이 올바르지 않습니다");
-            };
-            let target = match sqlx::query_as::<_, UserRow>(
-                "SELECT id, username, password_hash, role, team_id, is_active, failed_count, \
-                        locked_until, created_at, expires_at, mfa_secret, mfa_enabled, mfa_last_step, \
-                        updated_at, must_change_password, mfa_setup_required, mfa_recovery_required, \
-                        password_changed_at, temp_password_issued_at, display_name, high_contrast, invited_account \
-                 FROM public.users WHERE id = $1 AND is_active = true",
-            )
-            .bind(uid)
-            .fetch_optional(pool)
-            .await
-            {
-                Ok(Some(u)) => u,
-                Ok(None) => return bad_req("지정할 수 없는 담당자입니다"),
-                Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
-            };
-            let target_row = match community_page_row_nodoc(pool, public_id, &target).await {
-                Ok(Some(tr)) => tr,
-                _ => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
-            };
-            if !community_authz::decide_page_change(&target, &target_row).0 {
-                return bad_req("이 페이지를 편집할 수 있는 사용자만 담당자로 지정할 수 있습니다");
-            }
-            Some(Some((target.id, target.username)))
-        }
-        _ => return bad_req("assignee_id 형식이 올바르지 않습니다"),
-    };
-
-    if let Some(ref pk) = body.page_kind {
-        if !matches!(pk.as_str(), "page" | "procedure" | "dashboard") {
-            return bad_req("page_kind 값이 올바르지 않습니다");
+    let eff_start = next_start.unwrap_or(row.start_date);
+    let eff_due = next_due.unwrap_or(row.due_date);
+    if let (Some(s), Some(d)) = (eff_start, eff_due) {
+        if s > d {
+            return bad_req("시작 예정일이 기한보다 늦어요");
         }
     }
+
+    let mut next_assignee: Option<Option<(i64, String)>> = None;
+    if obj.contains_key("assignee") || obj.contains_key("assignee_id") {
+        let auth_actor = crate::db_props::to_auth_user_from_row(&session.user);
+        let auth_page = crate::db_props::to_auth_page_row(&row);
+        let (may_assign, assign_reason) =
+            crate::authz::decide_page_assign(&auth_actor, &auth_page, &perms);
+        if !may_assign {
+            return json_err(
+                StatusCode::FORBIDDEN,
+                crate::authz::authz_error_message(assign_reason),
+            );
+        }
+        let target_opt: Option<UserRow> = if let Some(val) = obj.get("assignee") {
+            match val {
+                Value::Null => None,
+                Value::String(s) if s.trim().is_empty() => None,
+                Value::String(s) => match crate::db_props::community_user_by_name(pool, &s.trim().to_lowercase()).await {
+                    Ok(Some(u)) => Some(u),
+                    Ok(None) => return bad_req("이 사람에게는 맡길 수 없어요"),
+                    Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
+                },
+                _ => return bad_req("assignee 형식이 올바르지 않습니다"),
+            }
+        } else if let Some(val) = obj.get("assignee_id") {
+            match val {
+                Value::Null => None,
+                Value::Number(n) => {
+                    let Some(uid) = n.as_i64().filter(|v| *v > 0) else {
+                        return bad_req("assignee_id 값이 올바르지 않습니다");
+                    };
+                    match crate::db_props::community_user_by_id(pool, uid).await {
+                        Ok(Some(u)) => Some(u),
+                        Ok(None) => return bad_req("이 사람에게는 맡길 수 없어요"),
+                        Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
+                    }
+                }
+                _ => return bad_req("assignee_id 형식이 올바르지 않습니다"),
+            }
+        } else {
+            None
+        };
+
+        if let Some(target) = target_opt {
+            let Ok(Some(target_row)) = community_page_row_nodoc(pool, public_id, &target).await else {
+                return bad_req("이 사람에게는 맡길 수 없어요");
+            };
+            let ta = crate::db_props::to_auth_user_from_row(&target);
+            let tp = crate::db_props::to_auth_page_row(&target_row);
+            if !crate::authz::decide_assign_target(Some(&ta), &tp, &perms).0 {
+                return bad_req("이 사람에게는 맡길 수 없어요");
+            }
+            next_assignee = Some(Some((target.id, target.username)));
+        } else {
+            next_assignee = Some(None);
+        }
+    }
+
+    let next_work_type: Option<String> = match obj.get("work_item_type") {
+        None => None,
+        Some(Value::String(s)) if matches!(s.trim(), "task" | "milestone" | "approval") => {
+            Some(s.trim().to_string())
+        }
+        _ => return bad_req("work_item_type 값이 올바르지 않습니다"),
+    };
+
+    let mut next_approval_state: Option<Option<String>> = match obj.get("approval_state") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(s)) if s.trim().is_empty() => Some(None),
+        Some(Value::String(s))
+            if matches!(
+                s.trim(),
+                "pending" | "approved" | "changes_requested" | "rejected"
+            ) =>
+        {
+            Some(Some(s.trim().to_string()))
+        }
+        _ => return bad_req("approval_state 값이 올바르지 않습니다"),
+    };
+    if next_work_type.as_deref() == Some("approval") && next_approval_state.is_none() && row.approval_state.is_none() {
+        next_approval_state = Some(Some("pending".to_string()));
+    }
+
+    let raw_kind = obj.get("kind").or_else(|| obj.get("page_kind"));
+    let next_kind: Option<String> = match raw_kind {
+        None => None,
+        Some(Value::String(s)) if matches!(s.trim(), "page" | "procedure" | "dashboard") => {
+            Some(s.trim().to_string())
+        }
+        _ => return bad_req("page_kind 값이 올바르지 않습니다"),
+    };
+
+    let next_resolved: Option<bool> = match obj.get("resolved") {
+        None => None,
+        Some(Value::Bool(b)) => Some(*b),
+        _ => return bad_req("resolved 값이 올바르지 않습니다"),
+    };
+
+    let auto_shift = obj.get("auto_shift").and_then(Value::as_bool).unwrap_or(false);
 
     let mut tx = match pool.begin().await {
         Ok(t) => t,
@@ -2057,12 +2851,20 @@ pub async fn pages_properties(
 
     if let Some(ref st_opt) = next_status {
         if *st_opt != row.status {
-            if sqlx::query("UPDATE community.pages SET status = $1, updated_at = now() WHERE id = $2")
-                .bind(st_opt)
-                .bind(row.id)
-                .execute(&mut *tx)
-                .await
-                .is_err()
+            let next_completed = if st_opt.as_deref() == Some("done") {
+                Some(Utc::now())
+            } else {
+                None
+            };
+            if sqlx::query(
+                "UPDATE community.pages SET status = $1, completed_at = $2 WHERE id = $3",
+            )
+            .bind(st_opt)
+            .bind(next_completed)
+            .bind(row.id)
+            .execute(&mut *tx)
+            .await
+            .is_err()
             {
                 return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
             }
@@ -2078,9 +2880,11 @@ pub async fn pages_properties(
         }
     }
 
+    let mut dates_changed = false;
     if let Some(ref d_opt) = next_due {
         if *d_opt != row.due_date {
-            if sqlx::query("UPDATE community.pages SET due_date = $1, updated_at = now() WHERE id = $2")
+            dates_changed = true;
+            if sqlx::query("UPDATE community.pages SET due_date = $1 WHERE id = $2")
                 .bind(*d_opt)
                 .bind(row.id)
                 .execute(&mut *tx)
@@ -2105,7 +2909,8 @@ pub async fn pages_properties(
 
     if let Some(ref s_opt) = next_start {
         if *s_opt != row.start_date {
-            if sqlx::query("UPDATE community.pages SET start_date = $1, updated_at = now() WHERE id = $2")
+            dates_changed = true;
+            if sqlx::query("UPDATE community.pages SET start_date = $1 WHERE id = $2")
                 .bind(*s_opt)
                 .bind(row.id)
                 .execute(&mut *tx)
@@ -2128,10 +2933,11 @@ pub async fn pages_properties(
         }
     }
 
+    let mut assigned_target_id: Option<i64> = None;
     if let Some(ref a_opt) = next_assignee {
         let new_aid = a_opt.as_ref().map(|(id, _)| *id);
         if new_aid != row.assignee_id {
-            if sqlx::query("UPDATE community.pages SET assignee_id = $1, updated_at = now() WHERE id = $2")
+            if sqlx::query("UPDATE community.pages SET assignee_id = $1 WHERE id = $2")
                 .bind(new_aid)
                 .bind(row.id)
                 .execute(&mut *tx)
@@ -2149,12 +2955,65 @@ pub async fn pages_properties(
                 session.user.id,
             )
             .await;
+            if let Some(aid) = new_aid {
+                if aid != session.user.id {
+                    assigned_target_id = Some(aid);
+                }
+            }
         }
     }
 
-    if let Some(ref pk) = body.page_kind {
+    if let Some(ref wt) = next_work_type {
+        if wt != &row.work_item_type {
+            if sqlx::query("UPDATE community.pages SET work_item_type = $1 WHERE id = $2")
+                .bind(wt)
+                .bind(row.id)
+                .execute(&mut *tx)
+                .await
+                .is_err()
+            {
+                return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
+            }
+            let _ = crate::shared_sql::community_insert_property_event(
+                &mut *tx,
+                row.id,
+                "work_type",
+                Some(row.work_item_type.as_str()),
+                Some(wt.as_str()),
+                session.user.id,
+            )
+            .await;
+        }
+    }
+
+    let mut approval_changed = false;
+    if let Some(ref ap_opt) = next_approval_state {
+        if *ap_opt != row.approval_state {
+            approval_changed = true;
+            if sqlx::query("UPDATE community.pages SET approval_state = $1 WHERE id = $2")
+                .bind(ap_opt)
+                .bind(row.id)
+                .execute(&mut *tx)
+                .await
+                .is_err()
+            {
+                return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
+            }
+            let _ = crate::shared_sql::community_insert_property_event(
+                &mut *tx,
+                row.id,
+                "approval",
+                row.approval_state.as_deref(),
+                ap_opt.as_deref(),
+                session.user.id,
+            )
+            .await;
+        }
+    }
+
+    if let Some(ref pk) = next_kind {
         if pk != &row.page_kind {
-            if sqlx::query("UPDATE community.pages SET page_kind = $1, updated_at = now() WHERE id = $2")
+            if sqlx::query("UPDATE community.pages SET page_kind = $1 WHERE id = $2")
                 .bind(pk)
                 .bind(row.id)
                 .execute(&mut *tx)
@@ -2175,9 +3034,9 @@ pub async fn pages_properties(
         }
     }
 
-    if let Some(res_flag) = body.resolved {
+    if let Some(res_flag) = next_resolved {
         if res_flag != row.resolved {
-            if sqlx::query("UPDATE community.pages SET resolved = $1, updated_at = now() WHERE id = $2")
+            if sqlx::query("UPDATE community.pages SET resolved = $1 WHERE id = $2")
                 .bind(res_flag)
                 .bind(row.id)
                 .execute(&mut *tx)
@@ -2198,8 +3057,68 @@ pub async fn pages_properties(
         }
     }
 
+    let shifted = if auto_shift && dates_changed {
+        crate::work_asana_handlers::auto_shift_successors_in_tx(
+            &mut tx,
+            row.id,
+            eff_start,
+            eff_due,
+            session.user.id,
+        )
+        .await
+        .unwrap_or(0)
+    } else {
+        0
+    };
+
     if tx.commit().await.is_err() {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
+    }
+
+    let mut notified = HashSet::new();
+    notified.insert(session.user.id);
+    if let Some(target_uid) = assigned_target_id {
+        let _ = crate::comments_notify::community_notify(
+            pool,
+            target_uid,
+            "assigned",
+            Some(session.user.id),
+            Some(row.id),
+            None,
+            None,
+            None,
+        )
+        .await;
+        notified.insert(target_uid);
+    }
+    if approval_changed {
+        if let Some(author_uid) = row.author_id {
+            if !notified.contains(&author_uid) {
+                let _ = crate::comments_notify::community_notify(
+                    pool,
+                    author_uid,
+                    "approval",
+                    Some(session.user.id),
+                    Some(row.id),
+                    None,
+                    None,
+                    None,
+                )
+                .await;
+                notified.insert(author_uid);
+            }
+        }
+    }
+    if next_status.is_some() || approval_changed {
+        crate::work_asana_handlers::notify_collaborators(
+            pool,
+            &row,
+            session.user.id,
+            if approval_changed { "approval" } else { "collaborator" },
+            None,
+            &notified,
+        )
+        .await;
     }
 
     audit_community(
@@ -2212,7 +3131,7 @@ pub async fn pages_properties(
         Some(&row.title),
         "allow",
         None,
-        Some(&json!({ "public_id": public_id.to_string() })),
+        Some(&json!({ "public_id": public_id.to_string(), "auto_shifted": shifted })),
         "페이지 속성 변경",
     )
     .await;
@@ -2221,7 +3140,48 @@ pub async fn pages_properties(
         Ok(Some(r)) => r,
         _ => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
     };
-    (StatusCode::OK, Json(json!({ "page": page_summary_json(&updated, &session.user) }))).into_response()
+    let task_dates = crate::db_props::community_task_dates(pool, &[updated.public_id])
+        .await
+        .unwrap_or_default()
+        .remove(&updated.public_id);
+
+    let assignee_can_edit: Option<bool> = if let Some(aid) = updated.assignee_id {
+        if let Ok(Some(target_u)) = crate::db_props::community_user_by_id(pool, aid).await {
+            if let Ok(Some(target_r)) = community_page_row_nodoc(pool, updated.public_id, &target_u).await {
+                let ta = crate::db_props::to_auth_user_from_row(&target_u);
+                let tp = crate::db_props::to_auth_page_row(&target_r);
+                Some(crate::authz::decide_assign_target(Some(&ta), &tp, &perms).0)
+            } else {
+                Some(false)
+            }
+        } else {
+            Some(false)
+        }
+    } else {
+        None
+    };
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "page": page_summary_json(&updated, &session.user),
+            "status": updated.status,
+            "due": updated.due_date,
+            "start": updated.start_date,
+            "started": task_dates.as_ref().and_then(|t| t.started.clone()),
+            "finished": task_dates.as_ref().and_then(|t| t.finished.clone()),
+            "work_item_type": updated.work_item_type,
+            "approval_state": updated.approval_state,
+            "completed_at": updated.completed_at,
+            "assignee": updated.assignee_username.as_ref().map(|u| json!({
+                "username": u,
+                "display_name": updated.assignee_display_name.clone().unwrap_or_else(|| u.clone()),
+            })),
+            "assignee_can_edit": assignee_can_edit,
+            "auto_shifted": shifted,
+        })),
+    )
+        .into_response()
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2342,9 +3302,12 @@ pub async fn assignee_candidates(
 #[derive(Debug, Deserialize)]
 pub struct MyTasksQuery {
     pub show_done: Option<String>,
+    pub done: Option<String>,
+    pub bucket: Option<String>,
+    pub cursor: Option<usize>,
 }
 
-/// Lists the caller's tasks bucketed by Seoul due date (`overdue`, `today`, `week`, `later`, `no_date`).
+/// Lists the caller's tasks bucketed by Seoul due date (`overdue`, `today`, `this_week`, `later`, `no_due`).
 pub async fn my_tasks(
     State(state): State<CommunityState>,
     Extension(ctx): Extension<RequestContext>,
@@ -2367,7 +3330,29 @@ pub async fn my_tasks(
         Err(resp) => return resp,
     };
 
-    let show_done = query.show_done.as_deref() == Some("1");
+    let show_done = if let Some(ref d) = query.done {
+        match d.trim() {
+            "0" => false,
+            "1" => true,
+            _ => return bad_req("done 파라미터는 0 또는 1이어야 합니다"),
+        }
+    } else {
+        query.show_done.as_deref() == Some("1")
+    };
+    if let Some(ref b) = query.bucket {
+        if !matches!(
+            b.as_str(),
+            "overdue" | "today" | "this_week" | "later" | "no_due"
+        ) {
+            return bad_req("bucket 파라미터가 올바르지 않습니다");
+        }
+    }
+    if let Some(c) = query.cursor {
+        if query.bucket.is_none() || c > 10000 {
+            return bad_req("cursor 파라미터가 올바르지 않습니다");
+        }
+    }
+
     let pool = state.db.pool();
     let perms = match load_user_permissions(pool, &session.user.role).await {
         Ok(p) => p,
@@ -2388,6 +3373,7 @@ pub async fn my_tasks(
                 p.form_view_id, p.form_anonymous, p.public_form_response, \
                 p.external_key, p.external_missing, p.external_connector_id, \
                 aip.version AS ai_allowed_version, \
+                p.work_item_type, p.approval_state, p.completed_at, \
                 s.kind AS space_kind, s.owner_user_id AS space_owner_user_id, s.team_id AS space_team_id, \
                 s.name AS space_name, s.access_level AS space_access_level, s.notice AS space_notice, \
                 s.board_kind AS space_board_kind, s.area AS space_area, s.is_active AS space_is_active, \
@@ -2437,12 +3423,95 @@ pub async fn my_tasks(
         qb.push(" AND COALESCE(p.status, 'todo') <> 'done'");
     }
     qb.push(" AND ");
-    community_visible_pages_where(&mut qb, &session.user, &perms);
-    qb.push(" ORDER BY p.due_date ASC NULLS LAST, p.updated_at DESC LIMIT 200");
+    community_search_pages_where(&mut qb, &session.user, &perms);
+    qb.push(" ORDER BY p.due_date ASC NULLS LAST, p.updated_at DESC LIMIT 500");
 
     let rows = match qb.build_query_as::<PageRow>().fetch_all(pool).await {
         Ok(r) => r,
         Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
+    };
+
+    let row_ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
+    let row_uuids: Vec<Uuid> = rows.iter().map(|r| r.public_id).collect();
+    let task_dates = crate::db_props::community_task_dates(pool, &row_uuids)
+        .await
+        .unwrap_or_default();
+
+    // 댓글 수 · 하위 작업 수 · 마지막 배정자 · 개인 섹션 배치 일괄 조회
+    #[derive(sqlx::FromRow)]
+    struct MetaCounts {
+        page_id: i64,
+        comments_n: i64,
+        sub_done: i64,
+        sub_total: i64,
+        section_public_id: Option<Uuid>,
+        assigned_by_username: Option<String>,
+        assigned_by_display: Option<String>,
+        proj_page_id: Option<i64>,
+        proj_color: Option<String>,
+    }
+    let meta_rows = if row_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as::<_, MetaCounts>(
+            "SELECT p.id AS page_id, \
+                    (SELECT count(*) FROM community.comments c \
+                      WHERE c.page_id = p.id AND c.deleted_at IS NULL AND c.hidden_at IS NULL) AS comments_n, \
+                    (SELECT count(*) FROM community.pages ch \
+                      WHERE ch.parent_page_id = p.id AND ch.deleted_at IS NULL \
+                        AND COALESCE(ch.status, '') = 'done') AS sub_done, \
+                    (SELECT count(*) FROM community.pages ch \
+                      WHERE ch.parent_page_id = p.id AND ch.deleted_at IS NULL \
+                        AND (ch.status IS NOT NULL OR ch.due_date IS NOT NULL OR ch.start_date IS NOT NULL)) AS sub_total, \
+                    uts.public_id AS section_public_id, \
+                    ab.username AS assigned_by_username, \
+                    ab.display_name AS assigned_by_display, \
+                    d.page_id AS proj_page_id, \
+                    d.color AS proj_color \
+               FROM community.pages p \
+               LEFT JOIN community.user_task_placements utp \
+                      ON utp.page_id = p.id AND utp.user_id = $2 \
+               LEFT JOIN community.user_task_sections uts \
+                      ON uts.id = utp.section_id \
+               LEFT JOIN community.databases d ON d.id = p.database_id \
+               LEFT JOIN LATERAL ( \
+                   SELECT u.username, u.display_name \
+                     FROM community.page_property_events e \
+                     JOIN public.users u ON u.id = e.by_user_id \
+                    WHERE e.page_id = p.id AND e.prop = 'assignee' \
+                    ORDER BY e.at DESC LIMIT 1 \
+               ) ab ON true \
+              WHERE p.id = ANY($1)",
+        )
+        .bind(&row_ids)
+        .bind(session.user.id)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
+    };
+
+    let meta_map: HashMap<i64, MetaCounts> =
+        meta_rows.into_iter().map(|m| (m.page_id, m)).collect();
+
+    let proj_page_ids: Vec<i64> = meta_map
+        .values()
+        .filter_map(|m| m.proj_page_id)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let readable_proj_ids: HashSet<i64> = if proj_page_ids.is_empty() {
+        HashSet::new()
+    } else {
+        crate::shared_sql::community_page_rows_nodoc(pool, &proj_page_ids, &session.user)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|pr| {
+                let (ok, code) = community_authz::decide_page_read(&session.user, pr);
+                ok && code != "admin_all" && code != "board_moderator"
+            })
+            .map(|pr| pr.id)
+            .collect()
     };
 
     // Seoul (+09:00) today date
@@ -2450,50 +3519,137 @@ pub async fn my_tasks(
     let days_until_sunday = (7 - seoul_today.weekday().number_from_monday() as i64).max(0);
     let week_end = seoul_today + Duration::days(days_until_sunday);
 
-    let mut buckets: HashMap<&'static str, Vec<Value>> = HashMap::from([
+    let bucket_defs: &[(&str, &str)] = &[
+        ("overdue", "기한 지남"),
+        ("today", "오늘"),
+        ("this_week", "이번 주"),
+        ("later", "나중"),
+        ("no_due", "날짜 없음"),
+    ];
+    let mut bucket_items: HashMap<&'static str, Vec<Value>> = HashMap::from([
         ("overdue", Vec::new()),
         ("today", Vec::new()),
-        ("week", Vec::new()),
+        ("this_week", Vec::new()),
         ("later", Vec::new()),
-        ("no_date", Vec::new()),
+        ("no_due", Vec::new()),
     ]);
 
     for r in rows {
-        let bucket = match r.due_date {
-            None => "no_date",
+        let bucket_key = match r.due_date {
+            None => "no_due",
             Some(d) if d < seoul_today => "overdue",
             Some(d) if d == seoul_today => "today",
-            Some(d) if d <= week_end => "week",
+            Some(d) if d <= week_end => "this_week",
             Some(_) => "later",
         };
+        let meta = meta_map.get(&r.id);
+        let td = task_dates.get(&r.public_id);
+        let proj_obj = if let (Some(ppid), Some(pub_pid), Some(ptitle)) = (
+            meta.and_then(|m| m.proj_page_id),
+            r.db_row_page_public_id,
+            r.db_row_title.as_ref(),
+        ) {
+            if readable_proj_ids.contains(&ppid) {
+                Some(json!({
+                    "public_id": pub_pid,
+                    "title": ptitle,
+                    "color": community_project_color(ppid, meta.and_then(|m| m.proj_color.as_deref())),
+                }))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let assigned_by = meta
+            .and_then(|m| m.assigned_by_username.as_ref().map(|u| (u, m.assigned_by_display.as_ref())))
+            .or_else(|| {
+                if r.author_id != Some(session.user.id) {
+                    r.author_username
+                        .as_ref()
+                        .map(|u| (u, r.author_display_name.as_ref()))
+                } else {
+                    None
+                }
+            })
+            .map(|(u, d)| {
+                json!({
+                    "username": u,
+                    "display_name": d.cloned().unwrap_or_else(|| u.clone()),
+                })
+            });
+
+        let doc_space = match r.space_kind.as_str() {
+            "team" => json!({ "kind": "team", "name": r.space_name }),
+            "personal" => json!({ "kind": "personal", "name": r.space_name }),
+            _ => json!({ "kind": r.space_kind, "name": r.space_name }),
+        };
+
         let item = json!({
             "id": r.public_id,
+            "public_id": r.public_id,
             "title": r.title,
+            "icon": r.icon,
             "status": r.status,
+            "due": r.due_date,
             "due_date": r.due_date,
+            "start": r.start_date,
             "start_date": r.start_date,
+            "started": td.and_then(|t| t.started.clone()),
+            "finished": td.and_then(|t| t.finished.clone()),
+            "work_item_type": r.work_item_type,
+            "approval_state": r.approval_state,
+            "completed_at": r.completed_at,
+            "section_id": meta.and_then(|m| m.section_public_id),
             "space_id": r.space_id,
             "space_name": r.space_name,
+            "doc_space": doc_space,
+            "project": proj_obj,
             "project_id": r.db_row_page_public_id,
             "project_title": r.db_row_title,
             "project_purpose": r.db_row_purpose,
+            "assigned_by": assigned_by,
+            "comments_n": meta.map(|m| m.comments_n).unwrap_or(0),
+            "sub_done": meta.map(|m| m.sub_done).unwrap_or(0),
+            "sub_total": meta.map(|m| m.sub_total).unwrap_or(0),
             "can_edit": community_authz::decide_page_change(&session.user, &r).0,
             "updated_at": r.updated_at,
         });
-        buckets.get_mut(bucket).unwrap().push(item);
+        bucket_items.get_mut(bucket_key).unwrap().push(item);
+    }
+
+    let page_size = 50usize;
+    let cursor = query.cursor.unwrap_or(0);
+    let mut out_buckets: Vec<Value> = Vec::new();
+    for (bkey, bname) in bucket_defs {
+        if let Some(ref filter_b) = query.bucket {
+            if filter_b != bkey {
+                continue;
+            }
+        }
+        let all = bucket_items.remove(bkey).unwrap_or_default();
+        let total_len = all.len();
+        let start_idx = if query.bucket.is_some() {
+            cursor.min(total_len)
+        } else {
+            0
+        };
+        let end_idx = (start_idx + page_size).min(total_len);
+        let slice = all[start_idx..end_idx].to_vec();
+        let next_cursor = if end_idx < total_len { Some(end_idx) } else { None };
+        out_buckets.push(json!({
+            "key": bkey,
+            "name": bname,
+            "items": slice,
+            "next_cursor": next_cursor,
+        }));
     }
 
     (
         StatusCode::OK,
         Json(json!({
             "today": seoul_today,
-            "buckets": {
-                "overdue": buckets["overdue"],
-                "today": buckets["today"],
-                "week": buckets["week"],
-                "later": buckets["later"],
-                "no_date": buckets["no_date"],
-            }
+            "buckets": out_buckets,
         })),
     )
         .into_response()

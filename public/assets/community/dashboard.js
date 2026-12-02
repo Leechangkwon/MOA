@@ -1,5 +1,77 @@
-import {drawCalendar,rangeFor} from './calendar.js?v=a9fddd18fefd';
-import {drawChart} from './charts.js?v=a9fddd18fefd';
+import {drawCalendar,rangeFor} from './calendar.js?v=76ad95d8e210';
+import {drawChart} from './charts.js?v=76ad95d8e210';
+
+export async function renderProjectDashboard(host, opts) {
+  const { dbId, api, rows = [] } = opts || {};
+  host.replaceChildren();
+  const section = document.createElement('section');
+  section.className = 'panel work-stack';
+  const heading = document.createElement('h2');
+  heading.className = 'panel__title';
+  heading.textContent = '대시보드';
+  section.append(heading);
+
+  let summary = null;
+  if (dbId && api) {
+    const res = await api('GET', '/api/databases/' + encodeURIComponent(dbId) + '/summary');
+    if (res.status === 200 && res.data) summary = res.data;
+  }
+
+  const todayKst = (() => {
+    try { return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date()); }
+    catch { return new Date().toISOString().slice(0, 10); }
+  })();
+
+  const totalCount = summary ? (summary.total || 0) : rows.length;
+  const completedCount = summary
+    ? (summary.completed ?? summary.done ?? 0)
+    : rows.filter((r) => r.status === 'done').length;
+  const incompleteCount = summary
+    ? (summary.incomplete ?? Math.max(0, totalCount - completedCount))
+    : rows.filter((r) => r.status !== 'done').length;
+  const overdueCount = summary
+    ? (summary.overdue || 0)
+    : rows.filter((r) => r.status !== 'done' && (r.due || r.due_date) && (r.due || r.due_date) < todayKst).length;
+  const unassignedCount = summary
+    ? (summary.unassigned || 0)
+    : rows.filter((r) => r.status !== 'done' && !r.assignee).length;
+
+  const kpiGrid = document.createElement('div');
+  kpiGrid.className = 'kpi-grid';
+  for (const [label, val, cls] of [
+    ['완료된 작업', completedCount, 'kpi-card'],
+    ['미완료 작업', incompleteCount, 'kpi-card'],
+    ['기한 지남', overdueCount, 'kpi-card kpi-card--late'],
+    ['담당자 미정', unassignedCount, 'kpi-card'],
+  ]) {
+    const card = document.createElement('div');
+    card.className = cls;
+    const lbl = document.createElement('span');
+    lbl.className = 'kpi-card__label';
+    lbl.textContent = label;
+    const num = document.createElement('strong');
+    num.className = 'kpi-card__val';
+    num.textContent = String(val);
+    card.append(lbl, num);
+    kpiGrid.append(card);
+  }
+  section.append(kpiGrid);
+
+  if (rows.length > 0) {
+    const byStatus = new Map([['할 일', 0], ['진행 중', 0], ['검토', 0], ['보류', 0], ['완료', 0]]);
+    const statusMap = { todo: '할 일', doing: '진행 중', review: '검토', hold: '보류', done: '완료' };
+    for (const r of rows) {
+      const k = statusMap[r.status || 'todo'] || '할 일';
+      byStatus.set(k, (byStatus.get(k) || 0) + 1);
+    }
+    const groups = [...byStatus.entries()].map(([label, value]) => ({ label, value }));
+    const chartBox = document.createElement('div');
+    drawChart(chartBox, { kind: 'bar', groups });
+    section.append(chartBox);
+  }
+  host.append(section);
+}
+
 export function hydrateDashboard(container,doc,context,api) {
   const blocks=[];(function walk(items){for(const b of items||[]){if(b.type==='db_view')blocks.push(b);if(b.children)walk(b.children);}})(doc.blocks);
   if(!blocks.length)return;

@@ -162,6 +162,7 @@ pub async fn work_documents_list(
                 p.form_view_id, p.form_anonymous, p.public_form_response, \
                 p.external_key, p.external_missing, p.external_connector_id, \
                 aip.version AS ai_allowed_version, \
+                p.work_item_type, p.approval_state, p.completed_at, \
                 s.kind AS space_kind, s.owner_user_id AS space_owner_user_id, s.team_id AS space_team_id, \
                 s.name AS space_name, s.access_level AS space_access_level, s.notice AS space_notice, \
                 s.board_kind AS space_board_kind, s.area AS space_area, s.is_active AS space_is_active, \

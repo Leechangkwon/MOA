@@ -1,17 +1,17 @@
-import { createDeferredEditor } from './editor-loader.js?v=a9fddd18fefd';
-import { renderDoc } from './doc-render.js?v=a9fddd18fefd';
+import { createDeferredEditor } from './editor-loader.js?v=76ad95d8e210';
+import { renderDoc } from './doc-render.js?v=76ad95d8e210';
 /** Page reading, properties, comments and history. Editing dependencies arrive only on demand. */
-import { hydrateDashboard } from './dashboard.js?v=a9fddd18fefd';
-import { buildSuggestionOps, createSuggestions, suggestionEqual } from './suggestions.js?v=a9fddd18fefd';
-import { createMentionInput } from './mention-input.js?v=a9fddd18fefd';
-import { createDatabaseView } from './database.js?v=a9fddd18fefd';
-import { createTemplateSave } from './templates.js?v=a9fddd18fefd';
-import { drawAutomationPage } from './automations.js?v=a9fddd18fefd';
-import { drawTrust } from './procedures.js?v=a9fddd18fefd';
-import { createPageExport } from './export.js?v=a9fddd18fefd';
-import { drawPageAi } from './ai.js?v=a9fddd18fefd';
-import { drawIntegrations } from './integrations.js?v=a9fddd18fefd';
-import { isAnon, personInto } from './cafe.js?v=a9fddd18fefd';
+import { hydrateDashboard } from './dashboard.js?v=76ad95d8e210';
+import { buildSuggestionOps, createSuggestions, suggestionEqual } from './suggestions.js?v=76ad95d8e210';
+import { createMentionInput } from './mention-input.js?v=76ad95d8e210';
+import { createDatabaseView } from './database.js?v=76ad95d8e210';
+import { createTemplateSave } from './templates.js?v=76ad95d8e210';
+import { drawAutomationPage } from './automations.js?v=76ad95d8e210';
+import { drawTrust } from './procedures.js?v=76ad95d8e210';
+import { createPageExport } from './export.js?v=76ad95d8e210';
+import { drawPageAi } from './ai.js?v=76ad95d8e210';
+import { drawIntegrations } from './integrations.js?v=76ad95d8e210';
+import { isAnon, personInto } from './cafe.js?v=76ad95d8e210';
 
 export function initPage(deps) {
   const { APP_BASE, BOARD_LEVEL_LABELS, BOARD_REASONS, COMMUNITY_BASE, GENERIC_ERROR, IS_CAFE, SHARE_LABELS, STATUS_LABELS, VISIBILITY_REASONS, allBoards, api, boardLevelBadge, body, cafe, clear, drafts, errorMessage, favoriteListeners, fillTagOptions, leaveHooks, loadFavoritesNav, loadRecentNav, localWhen, makeIcon, meCanWrite, meUsername, mentionInto, paintStatus, paintVisibility, personLabel, propValueText, redrawAttachmentViews, roleText, setText, setWhenParts, shareBadge, shortWhen, show, spaceHref, splitTags, titleForInput, toLogin, watchAttachments, whileVisible, work, shared, loadEditorRuntime } = deps;
@@ -55,6 +55,7 @@ export function initPage(deps) {
     tboxBase: APP_BASE, spaceId: () => (state.space ? state.space.id : 0),
     // 디버깅 묶음 U2 · 독립 검토 L-2 — 데이터베이스의 쓰기 단추도 `/api/me` 의 쓰기 자격과 **둘 다** 참일 때만(페이지 머리와 같은 규칙)
     canWrite: () => meCanWrite,
+    meName: () => meUsername || '',
     // Q:F-12 D — 쓰임이 프로젝트면 work.js 가 프로젝트 화면(머리 · 작업 목록 · 상세 칸)을 그린다(행 목록 창구의 `database.purpose`)
     project: work ? work.projectHooks() : null
   });

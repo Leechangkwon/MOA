@@ -89,10 +89,21 @@ pub const MAX_VIEWS: usize = 20;
 pub const MAX_VIEW_JSON_BYTES: usize = 16384;
 
 pub const VIEW_TYPES: &[&str] = &[
-    "table", "board", "list", "form", "calendar", "timeline", "chart",
+    "table", "overview", "list", "board", "timeline", "gantt", "calendar", "dashboard", "chart",
+    "messages", "knowledge", "form", "rules",
 ];
 
-pub const BASE_VIEW_FIELDS: &[&str] = &["name", "type", "filter", "sort", "hidden"];
+pub const BASE_VIEW_FIELDS: &[&str] = &[
+    "name",
+    "type",
+    "filter",
+    "sort",
+    "hidden",
+    "is_default",
+    "visible_cols",
+    "sub_group_by",
+    "collapsed_subtasks",
+];
 
 pub const SECTION_KEY: &str = "section";
 pub const PROJECT_COLORS: &[&str] = &["peach", "lilac", "mint", "sand"];
@@ -1148,6 +1159,10 @@ pub fn view_fields(vtype: &str) -> &'static [&'static str] {
             "filter",
             "sort",
             "hidden",
+            "is_default",
+            "visible_cols",
+            "sub_group_by",
+            "collapsed_subtasks",
             "questions",
             "intro",
             "audience",
@@ -1156,13 +1171,29 @@ pub fn view_fields(vtype: &str) -> &'static [&'static str] {
             "notify",
             "public",
         ],
-        "calendar" => &["name", "type", "filter", "sort", "hidden", "date_prop", "mode"],
-        "timeline" => &[
+        "calendar" => &[
             "name",
             "type",
             "filter",
             "sort",
             "hidden",
+            "is_default",
+            "visible_cols",
+            "sub_group_by",
+            "collapsed_subtasks",
+            "date_prop",
+            "mode",
+        ],
+        "timeline" | "gantt" => &[
+            "name",
+            "type",
+            "filter",
+            "sort",
+            "hidden",
+            "is_default",
+            "visible_cols",
+            "sub_group_by",
+            "collapsed_subtasks",
             "date_prop",
             "depends_prop",
             "scale",
@@ -1173,13 +1204,28 @@ pub fn view_fields(vtype: &str) -> &'static [&'static str] {
             "filter",
             "sort",
             "hidden",
+            "is_default",
+            "visible_cols",
+            "sub_group_by",
+            "collapsed_subtasks",
             "kind",
             "group_by",
             "bucket",
             "aggregate",
             "on_prop",
         ],
-        "board" | "list" => &["name", "type", "filter", "sort", "hidden", "group_by"],
+        "board" | "list" => &[
+            "name",
+            "type",
+            "filter",
+            "sort",
+            "hidden",
+            "is_default",
+            "visible_cols",
+            "sub_group_by",
+            "collapsed_subtasks",
+            "group_by",
+        ],
         _ => BASE_VIEW_FIELDS,
     }
 }
@@ -1360,8 +1406,8 @@ fn clean_view_options(
             out.insert("notify".to_string(), Value::Bool(flags["notify"]));
             out.insert("public".to_string(), Value::Bool(flags["public"]));
         }
-        "calendar" | "timeline" => {
-            let key = raw.get("date_prop").and_then(Value::as_str)?;
+        "calendar" | "timeline" | "gantt" => {
+            let key = raw.get("date_prop").and_then(Value::as_str).unwrap_or("due");
             if !date_prop_ok(key, schema) {
                 return None;
             }
@@ -1383,7 +1429,7 @@ fn clean_view_options(
                     None | Some(Value::Null) => "month",
                     Some(v) => {
                         let s = v.as_str()?;
-                        if !matches!(s, "month" | "week") {
+                        if !matches!(s, "month" | "week" | "quarter") {
                             return None;
                         }
                         s
@@ -1457,7 +1503,7 @@ fn clean_view_options(
             if let Some(gb_val) = raw.get("group_by") {
                 if !gb_val.is_null() {
                     let gb = gb_val.as_str()?;
-                    let ok = gb == "status"
+                    let ok = matches!(gb, "status" | "assignee")
                         || find_prop(schema, gb).is_some_and(|p| p.prop_type == "select");
                     if !ok {
                         return None;
@@ -1550,6 +1596,53 @@ pub fn clean_view(raw: &Value, schema: &[PropDef]) -> Option<Value> {
             out.insert(
                 "hidden".to_string(),
                 Value::Array(dedup.into_iter().map(Value::String).collect()),
+            );
+        }
+    }
+
+    if let Some(is_def) = obj.get("is_default") {
+        if !is_def.is_null() {
+            out.insert("is_default".to_string(), Value::Bool(is_def.as_bool()?));
+        }
+    }
+    if let Some(cs) = obj.get("collapsed_subtasks") {
+        if !cs.is_null() {
+            out.insert("collapsed_subtasks".to_string(), Value::Bool(cs.as_bool()?));
+        }
+    }
+    if let Some(sg) = obj.get("sub_group_by") {
+        if !sg.is_null() {
+            let sg_str = sg.as_str()?.trim();
+            let ok = sg_str.is_empty()
+                || matches!(sg_str, "status" | "assignee" | "section")
+                || find_prop(schema, sg_str).is_some_and(|p| p.prop_type == "select");
+            if !ok {
+                return None;
+            }
+            if !sg_str.is_empty() {
+                out.insert("sub_group_by".to_string(), Value::String(sg_str.to_string()));
+            }
+        }
+    }
+    if let Some(vc) = obj.get("visible_cols") {
+        if !vc.is_null() {
+            let arr = vc.as_array()?;
+            if arr.len() > MAX_PROPS + BUILTINS.len() {
+                return None;
+            }
+            let mut cols = Vec::with_capacity(arr.len());
+            for item in arr {
+                let k = item.as_str()?;
+                if !BUILTINS.contains(&k) && find_prop(schema, k).is_none() && k != "start" {
+                    return None;
+                }
+                if !cols.iter().any(|x| x == k) {
+                    cols.push(k.to_string());
+                }
+            }
+            out.insert(
+                "visible_cols".to_string(),
+                Value::Array(cols.into_iter().map(Value::String).collect()),
             );
         }
     }
@@ -2623,9 +2716,11 @@ pub async fn community_chart_data(
         qb.push(" AS text), '[]'::jsonb)) AS choice(label) ON TRUE ");
     }
 
-    qb.push(" WHERE p.database_id = ");
+    qb.push(" WHERE (p.database_id = ");
     qb.push_bind(db_row.id);
-    qb.push(" AND p.deleted_at IS NULL AND ");
+    qb.push(" OR EXISTS (SELECT 1 FROM community.task_project_placements tp WHERE tp.database_id = ");
+    qb.push_bind(db_row.id);
+    qb.push(" AND tp.page_id = p.id)) AND p.deleted_at IS NULL AND ");
     community_visible_pages_where(&mut qb, viewer, perms);
     qb.push(" AND (");
     push_filter_sql(&mut qb, &filter_parts);
@@ -3765,5 +3860,53 @@ mod tests {
         assert!(!sum.select_sql.is_empty());
         assert!(date_range("due", &schema, "2026-01-01", "2026-01-31").is_ok());
         assert!(date_range("due", &schema, "2026-01-01", "2028-01-01").is_err());
+    }
+
+    #[test]
+    fn duplicate_view_types_keep_independent_configs() {
+        let schema = sample_schema();
+        let view_a = clean_view(
+            &json!({
+                "name": "전체 업무",
+                "type": "list",
+                "group_by": "status",
+                "is_default": true,
+                "visible_cols": ["due", "assignee", "p11111111"],
+                "collapsed_subtasks": false,
+                "filter": { "and": [{ "prop": "status", "op": "ne", "value": "done" }] },
+                "sort": [{ "prop": "due", "dir": "asc" }]
+            }),
+            &schema,
+        )
+        .expect("list view A should clean");
+        let view_b = clean_view(
+            &json!({
+                "name": "마감일 순",
+                "type": "list",
+                "group_by": "assignee",
+                "is_default": false,
+                "visible_cols": ["status", "p44444444"],
+                "collapsed_subtasks": true,
+                "filter": { "and": [{ "prop": "p33333333", "op": "is", "value": true }] },
+                "sort": [{ "prop": "updated", "dir": "desc" }]
+            }),
+            &schema,
+        )
+        .expect("list view B should clean");
+
+        assert_eq!(view_a["group_by"], json!("status"));
+        assert_eq!(view_b["group_by"], json!("assignee"));
+        assert_eq!(view_a["is_default"], json!(true));
+        assert_eq!(view_b["is_default"], json!(false));
+        assert_ne!(view_a["visible_cols"], view_b["visible_cols"]);
+        assert_ne!(view_a["filter"], view_b["filter"]);
+        assert_ne!(view_a["sort"], view_b["sort"]);
+        assert_eq!(view_a["collapsed_subtasks"], json!(false));
+        assert_eq!(view_b["collapsed_subtasks"], json!(true));
+
+        let ov = clean_view(&json!({ "name": "개요", "type": "overview" }), &schema).unwrap();
+        let gantt = clean_view(&json!({ "name": "간트", "type": "gantt", "scale": "quarter" }), &schema).unwrap();
+        assert_eq!(ov["type"], json!("overview"));
+        assert_eq!(gantt["scale"], json!("quarter"));
     }
 }

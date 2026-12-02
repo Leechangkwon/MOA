@@ -1144,6 +1144,7 @@ pub fn render_module_shell(
             };
             let cls_overview = nav_cls("community-overview");
             let cls_today = nav_cls("community-today");
+            let cls_inbox = nav_cls("community-inbox");
             let cls_home = nav_cls("community-home");
             let projects_shown = !extra.sidebar_projects.is_empty() || can_community_write;
             let projects_hidden = if projects_shown { "" } else { " hidden" };
@@ -1184,8 +1185,12 @@ pub fn render_module_shell(
                 r##"{new_menu}    <nav class="nav" aria-label="업무">
       <a id="nav-work-home" class="{cls_overview}" href="/community/" data-tip="업무 홈"><span class="icon" data-icon="home"></span><span>업무 홈</span></a>
       <a id="nav-work-my-tasks" class="{cls_today}" href="/community/my-tasks" data-tip="내 작업"><span class="icon" data-icon="check"></span><span>내 작업</span></a>
-      <button id="nav-community-bell" class="nav__item" type="button" aria-haspopup="dialog" data-tip="받은 알림">
-        <span class="icon" data-icon="bell"></span><span>받은 알림</span>
+      <a id="nav-work-inbox" class="{cls_inbox}" href="/community/inbox" data-tip="수신함">
+        <span class="icon" data-icon="inbox"></span><span>수신함</span>
+        <span id="nav-work-inbox-count" class="badge badge--internal" hidden></span>
+      </a>
+      <button id="nav-community-bell" class="nav__item" type="button" aria-haspopup="dialog" data-tip="빠른 알림">
+        <span class="icon" data-icon="bell"></span><span>빠른 알림</span>
         <span id="nav-community-bell-count" class="badge badge--internal" hidden></span>
       </button>
     </nav>

@@ -1,7 +1,17 @@
-import { drawCalendar, drawLegend, rangeFor, shifted } from './calendar.js?v=a9fddd18fefd';
-import { optionLabel } from './db-option-label.js?v=a9fddd18fefd';
-import { drawChart } from './charts.js?v=a9fddd18fefd';
-import { openViewSettings } from './db-view-config.js?v=a9fddd18fefd';
+import { dayText, drawCalendar, drawLegend, rangeFor, shifted } from './calendar.js?v=76ad95d8e210';
+import { optionLabel } from './db-option-label.js?v=76ad95d8e210';
+import { drawChart } from './charts.js?v=76ad95d8e210';
+import { openViewSettings } from './db-view-config.js?v=76ad95d8e210';
+import { drawGantt } from './gantt.js?v=76ad95d8e210';
+import { renderProjectDashboard } from './dashboard.js?v=76ad95d8e210';
+import {
+  buildProjectToolbar,
+  renderProjectKnowledgeTab,
+  renderProjectMessagesTab,
+  renderProjectOverviewTab,
+  resolveInitialProjectView,
+  saveLastVisitedTab,
+} from './project-tabs.js?v=76ad95d8e210';
 /*
  * public/assets/community/database.js — 데이터베이스(6-A) 화면: DB 페이지의 **표**와 행 페이지의 **속성 줄**.
  *
@@ -18,7 +28,7 @@ import { openViewSettings } from './db-view-config.js?v=a9fddd18fefd';
  * editor.js 가 `createDatabaseView(deps)` 로 한 번 만들고, 페이지를 읽을 때마다 `draw(data)` 를 부른다.
  * 7-B — 새 행 고르개(「빈 행」 + 이 DB 의 행 템플릿 · 고른 템플릿 지우기)는 `templates.js` 의 `createRowTemplatePicker` 가 맡는다.
  */
-import { createRowTemplatePicker } from './templates.js?v=a9fddd18fefd';
+import { createRowTemplatePicker } from './templates.js?v=76ad95d8e210';
 
 const TYPE_LABELS = {
   text: '글', number: '숫자', checkbox: '체크', url: '주소', email: '메일', phone: '전화',
@@ -90,7 +100,12 @@ export function createDatabaseView(deps) {
   let savedViews = [];
   let viewId = null;
   let summary = null;
-  let calendarAnchor=new Date().toISOString().slice(0,10);
+  let calendarAnchor = dayText(new Date());
+  let projectSearchTerm = '';
+  let virtualProjectTab = null;
+  const projectToolbarHost = document.createElement('div');
+  projectToolbarHost.hidden = true;
+  if (wrap) wrap.insertBefore(projectToolbarHost, wrap.firstChild);
   const advanced=document.createElement('div');advanced.className='panel db-widget';wrap.appendChild(advanced);
   const addView=document.createElement('button');addView.type='button';addView.id='db-add-view';addView.className='btn btn--quiet';addView.textContent='폼 · 일정 · 차트 추가';wrap.appendChild(addView);
   /* Q:F-12 D — 쓰임이 프로젝트(「내 할 일」 포함)면 목록 보기를 work.js 의 작업 목록(DESIGN 2.20)이 그린다. 고리가 없으면(옛 호출) 전과 같다 */
@@ -337,7 +352,8 @@ export function createDatabaseView(deps) {
   function saveValue(rowId, prop, value) {
     const values = {};
     values[prop.key] = value;
-    return api('PATCH', '/api/pages/' + rowId + '/values', { values: values }).then((r) => {
+    const body = db && db.id ? { values: values, database_id: db.id } : { values: values };
+    return api('PATCH', '/api/pages/' + rowId + '/values', body).then((r) => {
       if (r.status === 401) { toLogin(); return null; }
       if (r.status !== 200) { throw new Error(errorMessage(r.data)); }
       return r.data.values || {};
@@ -368,7 +384,7 @@ export function createDatabaseView(deps) {
     return th;
   }
 
-  function drawTable() {
+  function drawTable(srcRows = rows) {
     clear(tableEl);
     const thead = document.createElement('thead');
     const hr = document.createElement('tr');
@@ -380,7 +396,7 @@ export function createDatabaseView(deps) {
     tableEl.appendChild(thead);
 
     const tbody = document.createElement('tbody');
-    for (const r of rows) {
+    for (const r of srcRows) {
       const tr = document.createElement('tr');
       tr.setAttribute('data-row', r.id);
       const tdTitle = document.createElement('td');
@@ -505,12 +521,23 @@ export function createDatabaseView(deps) {
       db.purpose = typeof r.data.database.purpose === 'string' ? r.data.database.purpose : null;
       db.color = typeof r.data.database.color === 'string' ? r.data.database.color : null;
       if (projectHooks) {
-        // 프로젝트를 처음 열면 첫 「목록」 보기(섹션 묶음)로 시작한다 — 보기 모양은 서버가 저장한 것 그대로(요청에서 모양을 만들지 않는다)
-        if (!projectPicked && (db.purpose === 'project' || db.purpose === 'my_tasks') && viewId === null) {
-          const first = savedViews.find((v) => v.type === 'list') || null;
-          if (first) { viewId = first.id; viewType = 'list'; }
+        if (!projectPicked && (db.purpose === 'project' || db.purpose === 'my_tasks') && viewId === null && !virtualProjectTab) {
+          projectPicked = true;
+          const urlV = new URLSearchParams(location.search).get('view');
+          resolveInitialProjectView(api, db.id, savedViews, urlV).then((pickedId) => {
+            if (pickedId) {
+              const found = savedViews.find((v) => v.id === pickedId);
+              if (found) {
+                viewId = found.id;
+                viewType = found.type;
+                drawViewBar();
+                drawCurrent();
+              }
+            }
+          });
+        } else {
+          projectPicked = true;
         }
-        projectPicked = true;
         projectHooks.onRows({ db: db, rows: rows, views: savedViews, viewId: viewId, reload: loadRows });
       }
       setText(countEl, (r.data.truncated?'500개까지 표시 · ':'') + '행 ' + String(r.data.total) + '개' + (filter || viewId ? ' (거른 결과)' : ''));
@@ -534,58 +561,303 @@ export function createDatabaseView(deps) {
   const viewForm = $('db-view-form');
   const viewName = $('db-view-name');
 
+  function filteredRows() {
+    if (!projectSearchTerm) return rows;
+    const needle = projectSearchTerm.trim().toLowerCase();
+    if (!needle) return rows;
+    return rows.filter((r) => (r.title || '').toLowerCase().includes(needle));
+  }
+
+  function refreshToolbar() {
+    if (!isProjectView()) {
+      show(projectToolbarHost, false);
+      return;
+    }
+    show(projectToolbarHost, viewType === 'list' || viewType === 'board');
+    clear(projectToolbarHost);
+    const openTaskFn = projectHooks && typeof projectHooks.openTask === 'function'
+      ? (id, trg) => projectHooks.openTask(id, trg)
+      : null;
+    const tb = buildProjectToolbar({
+      schema: db ? db.schema : [],
+      meUsername: typeof deps.meName === 'function' ? deps.meName() : '',
+      canAdd: db && db.can_add_rows,
+      rowsProvider: filteredRows,
+      onCreateTask: async (workType) => {
+        const title = workType === 'milestone' ? '새 마일스톤' : (workType === 'approval' ? '새 승인 요청' : '새 작업');
+        const res = await api('POST', '/api/pages', {
+          space_id: db.space_id || undefined,
+          parent_id: db.page_id,
+          title: title,
+          status: 'todo',
+          work_item_type: workType,
+        });
+        if (res.status === 201 && res.data && res.data.page) {
+          await loadRows();
+          if (openTaskFn) openTaskFn(res.data.page.id);
+        } else {
+          setText(msgEl, errorMessage(res.data));
+        }
+      },
+      onAddSection: async () => {
+        const secName = window.prompt('새 섹션 이름을 입력하세요');
+        if (!secName || !secName.trim()) return;
+        const secProp = (db.schema || []).find((p) => p.key === 'section');
+        if (!secProp) return;
+        const nextOpts = [...(secProp.options || [])];
+        if (!nextOpts.includes(secName.trim())) nextOpts.push(secName.trim());
+        const res = await api('PATCH', '/api/databases/' + db.id + '/schema', {
+          update: { key: 'section', options: nextOpts },
+          version: version,
+        });
+        if (res.status === 200) loadRows();
+        else setText(msgEl, errorMessage(res.data));
+      },
+      onApplyFilter: (nextF) => {
+        filter = nextF;
+        loadRows();
+      },
+      onApplySort: (nextS) => {
+        sort = nextS;
+        loadRows();
+      },
+      onSearchChange: (term) => {
+        projectSearchTerm = term || '';
+        drawCurrent();
+      },
+      onSaveView: db && db.can_edit_values ? async () => {
+        const curView = savedViews.find((v) => v.id === viewId);
+        if (!curView) return;
+        const res = await api('PATCH', '/api/databases/' + db.id + '/views', {
+          update: { id: curView.id, filter: filter, sort: sort, is_default: true },
+        });
+        if (res.status === 200) {
+          setText(msgEl, '현재 보기를 기본값으로 저장했습니다.');
+          savedViews = res.data.views || savedViews;
+          drawViewBar();
+        } else {
+          setText(msgEl, errorMessage(res.data));
+        }
+      } : null,
+    });
+    projectToolbarHost.appendChild(tb);
+  }
+
   function drawCurrent() {
-    const selected=savedViews.find(v=>v.id===viewId);show(advanced,!!selected&&!['table','board','list'].includes(selected.type));
+    refreshToolbar();
+    const curRows = filteredRows();
+    const selected = savedViews.find((v) => v.id === viewId);
+    const activeType = virtualProjectTab || (selected ? selected.type : viewType);
+    const showAdv = !['table', 'board', 'list'].includes(activeType);
+    show(advanced, showAdv);
     advanced.replaceChildren();
-    if(selected&&!['table','board','list'].includes(selected.type)){
-      const tools=document.createElement('div');tools.className='toolbar';advanced.appendChild(tools);
-      if(db.can_manage_schema||selected.type!=='form'&&db.can_edit_values){const settings=document.createElement('button');settings.type='button';settings.className='btn btn--quiet';settings.textContent='뷰 설정';settings.addEventListener('click',()=>openViewSettings(db,api,views=>{savedViews=views;loadRows();},selected));tools.appendChild(settings);}
-      const content=document.createElement('div');advanced.appendChild(content);
-      if(selected.type==='form'){const link=document.createElement('a');link.className='btn';link.href=base+'/f/'+db.id+'/'+selected.id;link.textContent=selected.open?'폼 열기':'응답 받기가 꺼져 있습니다';content.appendChild(link);const address=document.createElement('input');address.className='input';address.readOnly=true;address.value=new URL(link.href,location.origin).href;address.setAttribute('aria-label','폼 주소');const copy=document.createElement('button');copy.type='button';copy.className='btn btn--quiet';copy.textContent='폼 주소 복사';copy.addEventListener('click',()=>{navigator.clipboard.writeText(address.value).then(()=>setText(msgEl,'폼 주소를 복사했습니다')).catch(()=>{address.select();setText(msgEl,'주소를 선택했습니다. 복사 단축키를 누르세요.');});});content.append(address,copy);}
-      else if(selected.type==='chart'){api('GET','/api/databases/'+db.id+'/chart?view='+selected.id).then(r=>{if(r.status===200)drawChart(content,r.data.chart);else setText(msgEl,errorMessage(r.data));});}
-      else {for(const [label,delta] of [['이전',-1],['다음',1]]){const b=document.createElement('button');b.type='button';b.className='btn btn--quiet';b.textContent=label;b.addEventListener('click',()=>{if((selected.mode||selected.scale)==='week'){calendarAnchor=shifted(calendarAnchor,delta*7);}else{const next=new Date(calendarAnchor+'T12:00:00Z');next.setUTCDate(1);next.setUTCMonth(next.getUTCMonth()+delta);calendarAnchor=next.toISOString().slice(0,10);}loadRows();});tools.appendChild(b);}
-        const range=rangeFor(selected,calendarAnchor);const caption=document.createElement('span');caption.textContent=range.join(' ~ ');tools.appendChild(caption);
-        // Q:F-12 W1 — 기한 달력이면 범례 셋 · 프로젝트 화면이면 막대 누름 = 오른쪽 작업 칸(같은 calendar.js 한 벌)
-        if(selected.type==='calendar'&&selected.date_prop==='due')tools.appendChild(drawLegend());
-        const openTask=isProjectView()&&projectHooks&&typeof projectHooks.openTask==='function'?(id=>projectHooks.openTask(id)):null;
-        drawCalendar(content,selected,rows,range,{base,open:openTask,edit:db.can_edit_values,error:e=>setText(msgEl,e.message),save:async(id,key,value)=>{const r=await api('PATCH','/api/pages/'+id+'/values',{values:{[key]:value}});if(r.status!==200)throw new Error(errorMessage(r.data));await loadRows();}});
+    if (showAdv) {
+      const tools = document.createElement('div');
+      tools.className = 'toolbar';
+      advanced.appendChild(tools);
+      const openTask = isProjectView() && projectHooks && typeof projectHooks.openTask === 'function'
+        ? (id) => projectHooks.openTask(id)
+        : null;
+      if (selected && (db.can_manage_schema || (selected.type !== 'form' && db.can_edit_values))) {
+        const settings = document.createElement('button');
+        settings.type = 'button';
+        settings.className = 'btn btn--quiet';
+        settings.textContent = '뷰 설정';
+        settings.addEventListener('click', () => openViewSettings(db, api, (views) => { savedViews = views; loadRows(); }, selected));
+        tools.appendChild(settings);
+      }
+      const content = document.createElement('div');
+      advanced.appendChild(content);
+      if (activeType === 'overview') {
+        renderProjectOverviewTab(content, { projectPage: { id: db.page_id }, rows: curRows, onOpenTask: openTask, base });
+      } else if (activeType === 'gantt') {
+        drawGantt(content, {
+          rows: curRows,
+          projectId: db.page_id,
+          api,
+          canEdit: db.can_edit_values,
+          initialScale: (selected && selected.scale) || 'month',
+          onOpenTask: openTask,
+        });
+      } else if (activeType === 'dashboard') {
+        renderProjectDashboard(content, { dbId: db.id, api, rows: curRows });
+      } else if (activeType === 'messages') {
+        renderProjectMessagesTab(content, { projectId: db.page_id, api });
+      } else if (activeType === 'knowledge') {
+        renderProjectKnowledgeTab(content, { projectId: db.page_id, api, base, onOpenTask: openTask });
+      } else if (activeType === 'rules') {
+        const ruleLink = document.createElement('a');
+        ruleLink.className = 'btn';
+        ruleLink.href = base + '/automations';
+        ruleLink.textContent = '프로젝트 자동화 규칙 관리 열기';
+        content.appendChild(ruleLink);
+      } else if (activeType === 'form' && selected) {
+        const link = document.createElement('a');
+        link.className = 'btn';
+        link.href = base + '/f/' + db.id + '/' + selected.id;
+        link.textContent = selected.open ? '폼 열기' : '응답 받기가 꺼져 있습니다';
+        content.appendChild(link);
+        const address = document.createElement('input');
+        address.className = 'input';
+        address.readOnly = true;
+        address.value = new URL(link.href, location.origin).href;
+        address.setAttribute('aria-label', '폼 주소');
+        const copy = document.createElement('button');
+        copy.type = 'button';
+        copy.className = 'btn btn--quiet';
+        copy.textContent = '폼 주소 복사';
+        copy.addEventListener('click', () => {
+          navigator.clipboard.writeText(address.value)
+            .then(() => setText(msgEl, '폼 주소를 복사했습니다'))
+            .catch(() => { address.select(); setText(msgEl, '주소를 선택했습니다. 복사 단축키를 누르세요.'); });
+        });
+        content.append(address, copy);
+      } else if (activeType === 'chart' && selected) {
+        api('GET', '/api/databases/' + db.id + '/chart?view=' + selected.id).then((r) => {
+          if (r.status === 200) drawChart(content, r.data.chart);
+          else setText(msgEl, errorMessage(r.data));
+        });
+      } else if (selected || activeType === 'calendar' || activeType === 'timeline') {
+        const calView = selected || { type: activeType, date_prop: 'due', mode: 'month' };
+        for (const [label, delta] of [['이전', -1], ['다음', 1]]) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'btn btn--quiet';
+          b.textContent = label;
+          b.addEventListener('click', () => {
+            if ((calView.mode || calView.scale) === 'week') {
+              calendarAnchor = shifted(calendarAnchor, delta * 7);
+            } else {
+              const next = new Date(calendarAnchor + 'T12:00:00Z');
+              next.setUTCDate(1);
+              next.setUTCMonth(next.getUTCMonth() + delta);
+              calendarAnchor = next.toISOString().slice(0, 10);
+            }
+            loadRows();
+          });
+          tools.appendChild(b);
+        }
+        const todayBtn = document.createElement('button');
+        todayBtn.type = 'button';
+        todayBtn.className = 'btn btn--quiet';
+        todayBtn.textContent = '오늘';
+        todayBtn.addEventListener('click', () => {
+          calendarAnchor = dayText(new Date());
+          loadRows();
+        });
+        tools.appendChild(todayBtn);
+        if (activeType === 'calendar') {
+          const modeBtn = document.createElement('button');
+          modeBtn.type = 'button';
+          modeBtn.className = 'btn btn--quiet';
+          const isWeek = calView.mode === 'week';
+          modeBtn.textContent = isWeek ? '월 보기' : '주 보기';
+          modeBtn.addEventListener('click', () => {
+            calView.mode = isWeek ? 'month' : 'week';
+            drawCurrent();
+          });
+          tools.appendChild(modeBtn);
+        }
+        const range = rangeFor(calView, calendarAnchor);
+        const caption = document.createElement('span');
+        caption.textContent = range.join(' ~ ');
+        tools.appendChild(caption);
+        if (calView.type === 'calendar' && calView.date_prop === 'due') tools.appendChild(drawLegend());
+        drawCalendar(content, calView, curRows, range, {
+          base,
+          open: openTask,
+          edit: db.can_edit_values,
+          onQuickAdd: db.can_add_rows ? async (dayStr) => {
+            const r = await api('POST', '/api/pages', { parent_id: db.page_id, title: '새 작업', status: 'todo', due: dayStr });
+            if (r.status === 201) loadRows();
+          } : null,
+          error: (e) => setText(msgEl, e.message),
+          save: async (id, key, value) => {
+            const r = await api('PATCH', '/api/pages/' + id + '/values', { values: { [key]: value }, database_id: db.id });
+            if (r.status !== 200) throw new Error(errorMessage(r.data));
+            await loadRows();
+          },
+        });
       }
     }
-    show(tableWrap, viewType === 'table');
-    show(boardEl, viewType === 'board');
-    const projectList = viewType === 'list' && isProjectView() && !!projectListEl;
-    show(listEl, viewType === 'list' && !projectList);
+    show(tableWrap, !virtualProjectTab && viewType === 'table');
+    show(boardEl, !virtualProjectTab && viewType === 'board');
+    const projectList = !virtualProjectTab && viewType === 'list' && isProjectView() && !!projectListEl;
+    show(listEl, !virtualProjectTab && viewType === 'list' && !projectList);
     show(projectListEl, projectList);
-    if (viewType === 'board') { drawBoard(); }
-    else if (projectList) { projectHooks.drawList(projectListEl, { db: db, rows: rows, views: savedViews, viewId: viewId, reload: loadRows }); }
-    else if (viewType === 'list') { drawList(); } else { drawTable(); }
+    if (!virtualProjectTab) {
+      if (viewType === 'board') { drawBoard(curRows); }
+      else if (projectList) { projectHooks.drawList(projectListEl, { db: db, rows: curRows, views: savedViews, viewId: viewId, reload: loadRows }); }
+      else if (viewType === 'list') { drawList(curRows); }
+      else if (viewType === 'table') { drawTable(curRows); }
+    }
     paintBoardMore();
   }
 
   function drawViewBar() {
     for (const b of document.querySelectorAll('[data-db-type]')) {
-      const on = b.getAttribute('data-db-type') === viewType;
+      const on = !virtualProjectTab && b.getAttribute('data-db-type') === viewType;
       b.classList.toggle('is-active', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     }
     clear(savedEl);
+    savedEl.classList.add('project-tab-bar');
     for (const v of savedViews) {
       const b = document.createElement('button');
       b.type = 'button';
-      b.className = 'btn btn--quiet btn--small db-type' + (v.id === viewId ? ' is-active' : '');
-      b.setAttribute('aria-pressed', v.id === viewId ? 'true' : 'false');
+      const isOn = !virtualProjectTab && v.id === viewId;
+      b.className = 'project-tab' + (isOn ? ' is-active' : '');
+      b.setAttribute('aria-pressed', isOn ? 'true' : 'false');
+      b.setAttribute('aria-selected', isOn ? 'true' : 'false');
       b.setAttribute('data-db-view', v.id);
       b.textContent = v.name;
       b.addEventListener('click', () => {
-        // 저장한 뷰를 누르면 그 뷰(모양·거르기·정렬)로 — 다시 누르면 뷰를 푼다
-        if (viewId === v.id) { viewId = null; viewType='table'; } else { viewId = v.id; viewType = v.type; filter = null; sort = null; show(fClear, false); }
+        virtualProjectTab = null;
+        if (viewId === v.id) { viewId = null; viewType = 'table'; }
+        else {
+          viewId = v.id;
+          viewType = v.type;
+          filter = null;
+          sort = null;
+          show(fClear, false);
+          saveLastVisitedTab(api, db && db.id, v.id);
+        }
         loadRows();
       });
       savedEl.appendChild(b);
     }
+    if (isProjectView()) {
+      for (const [vt, label] of [
+        ['overview', '개요'],
+        ['gantt', '간트'],
+        ['dashboard', '대시보드'],
+        ['messages', '메시지'],
+        ['knowledge', '지식'],
+      ]) {
+        if (savedViews.some((sv) => sv.type === vt)) continue;
+        const vb = document.createElement('button');
+        vb.type = 'button';
+        const isOn = virtualProjectTab === vt;
+        vb.className = 'project-tab' + (isOn ? ' is-active' : '');
+        vb.setAttribute('aria-selected', isOn ? 'true' : 'false');
+        vb.setAttribute('data-virtual-tab', vt);
+        vb.textContent = label;
+        vb.addEventListener('click', () => {
+          virtualProjectTab = virtualProjectTab === vt ? null : vt;
+          drawViewBar();
+          drawCurrent();
+        });
+        savedEl.appendChild(vb);
+      }
+    }
   }
   for (const b of document.querySelectorAll('[data-db-type]')) {
-    b.addEventListener('click', () => { viewType = b.getAttribute('data-db-type'); drawViewBar(); drawCurrent(); });
+    b.addEventListener('click', () => {
+      virtualProjectTab = null;
+      viewType = b.getAttribute('data-db-type');
+      drawViewBar();
+      drawCurrent();
+    });
   }
   viewForm.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -621,7 +893,7 @@ export function createDatabaseView(deps) {
   }
 
   /** 보드 — 상태 열 여섯(없음 + 다섯) 또는 묶는 select 칸의 열. 고칠 수 있으면 카드를 끌거나 골라서 ← → 로 옮긴다(= 그 값 바꾸기) */
-  function drawBoard() {
+  function drawBoard(srcRows = rows) {
     clear(boardEl);
     const gp = boardGroup();
     const cols = boardColumns(gp);
@@ -632,7 +904,7 @@ export function createDatabaseView(deps) {
       const h = document.createElement('p');
       h.className = 'db-board__head';
       const lab = !gp && st ? statusLabels[st] : null;
-      const inCol = rows.filter((r) => boardValue(gp, r) === st);
+      const inCol = srcRows.filter((r) => boardValue(gp, r) === st);
       const empty = gp ? (gp.key === 'section' ? '섹션 없음' : gp.name + ' 없음') : '없음';
       h.textContent = (gp ? (st === null ? empty : optionLabel(gp, st)) : (lab ? lab.text : empty)) + ' ' + String(inCol.length);
       col.appendChild(h);
@@ -715,9 +987,9 @@ export function createDatabaseView(deps) {
   }
 
   /** 리스트 — 한 줄 = 제목 + 속성 칩(값이 있는 것만) */
-  function drawList() {
+  function drawList(srcRows = rows) {
     clear(listEl);
-    for (const r of rows) {
+    for (const r of srcRows) {
       const li = document.createElement('li');
       li.className = 'list__item db-list__item';
       const a = document.createElement('a');

@@ -1,25 +1,25 @@
 /** Lossless table atom draft. Only the selected cell owns a ProseMirror view. */
 import {
   schema, fromDoc, toDoc, uuid4, COLORS, schemeOkForEditor, colorAllowed, editorDomParser, clipboardDomParser
-} from './editor-schema.js?v=a9fddd18fefd';
+} from './editor-schema.js?v=76ad95d8e210';
 import {
   renderDoc
-} from './doc-render.js?v=a9fddd18fefd';
+} from './doc-render.js?v=76ad95d8e210';
 import {
   EditorState
-} from './vendor/pm/prosemirror-state.js?v=5823578fa61a';
+} from './vendor/pm/prosemirror-state.js?v=48553ed948f7';
 import {
   EditorView
-} from './vendor/pm/prosemirror-view.js?v=5823578fa61a';
+} from './vendor/pm/prosemirror-view.js?v=48553ed948f7';
 import {
   history, undo, redo
-} from './vendor/pm/prosemirror-history.js?v=5823578fa61a';
+} from './vendor/pm/prosemirror-history.js?v=48553ed948f7';
 import {
   keymap
-} from './vendor/pm/prosemirror-keymap.js?v=5823578fa61a';
+} from './vendor/pm/prosemirror-keymap.js?v=48553ed948f7';
 import {
   Slice, Fragment
-} from './vendor/pm/prosemirror-model.js?v=5823578fa61a';
+} from './vendor/pm/prosemirror-model.js?v=48553ed948f7';
 const clone = value => JSON.parse(JSON.stringify(value));
 const plain = cell => (cell.text || []).map(s => s.t || '').join('');
 

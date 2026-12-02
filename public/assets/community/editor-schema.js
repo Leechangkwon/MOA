@@ -25,7 +25,7 @@
  *   사용자가 쓴 구조가 말없이 사라진다.
  */
 
-import { Schema, DOMParser } from './vendor/pm/prosemirror-model.js?v=5823578fa61a';
+import { Schema, DOMParser } from './vendor/pm/prosemirror-model.js?v=48553ed948f7';
 
 /** Q:F-12 U4-3(WK-28) — 그림 `width_pct` 모양: 정수 10~100 · 5의 배수(doc-schema.json `pct5` · Doc.php 와 같은 조건) */
 export function widthPctOk(v) { return Number.isInteger(v) && v >= 10 && v <= 100 && v % 5 === 0; }

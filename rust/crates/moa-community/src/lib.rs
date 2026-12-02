@@ -45,6 +45,7 @@ pub mod suggestions;
 pub mod travel_cafe_handlers;
 pub mod versions_trash;
 pub mod whiteboards_handlers;
+pub mod work_asana_handlers;
 pub mod work_docs;
 
 use crate::context::{redirect_permanent, require_community, CommunityState};
@@ -96,6 +97,7 @@ pub fn p4_router(db: Database, config: Arc<AppConfig>) -> Router {
         .route("/community/workspace", get(workspace_page))
         .route("/community/today", get(today_redirect))
         .route("/community/my-tasks", get(shell_views::my_tasks_page))
+        .route("/community/inbox", get(shell_views::inbox_page))
         .route("/community/suggestions", get(suggestions_page))
         .route("/community/p/{id}", get(shell_views::page_view))
         .route("/community/p/{id}/print", get(shell_views::page_print))
@@ -114,6 +116,15 @@ pub fn p4_router(db: Database, config: Arc<AppConfig>) -> Router {
         .route("/community/api/me/trash", get(versions_trash::trash_list))
         .route("/community/api/spaces", get(pages_handlers::spaces_list))
         .route("/community/api/my-tasks", get(pages_handlers::my_tasks))
+        .route("/community/api/my-tasks/sections", get(work_asana_handlers::my_tasks_sections_list).post(work_asana_handlers::my_tasks_sections_create))
+        .route("/community/api/my-tasks/sections/{id}", patch(work_asana_handlers::my_tasks_section_patch).delete(work_asana_handlers::my_tasks_section_delete))
+        .route("/community/api/my-tasks/placements", patch(work_asana_handlers::my_tasks_placement_patch))
+        .route("/community/api/inbox", get(work_asana_handlers::inbox_list))
+        .route("/community/api/inbox/archive-read", post(work_asana_handlers::inbox_archive_read))
+        .route("/community/api/notifications/{id}", patch(work_asana_handlers::notification_patch))
+        .route("/community/api/me/view-prefs", get(work_asana_handlers::view_prefs_get).put(work_asana_handlers::view_prefs_put))
+        .route("/community/api/work/home-widgets", get(work_asana_handlers::home_widgets))
+        .route("/community/api/work/tasks/bulk", post(work_asana_handlers::work_tasks_bulk))
         .route("/community/api/work/projects", get(work_docs::work_projects_list))
         .route("/community/api/work/documents", get(work_docs::work_documents_list).post(work_docs::work_document_create))
         .route("/community/api/work/documents/{id}", any(work_docs::work_document))
@@ -125,6 +136,16 @@ pub fn p4_router(db: Database, config: Arc<AppConfig>) -> Router {
         .route("/community/api/pages/{id}/heartbeat", post(pages_handlers::pages_heartbeat))
         .route("/community/api/pages/{id}/export", get(pages_handlers::pages_export))
         .route("/community/api/pages/{id}/properties", patch(pages_handlers::pages_properties))
+        .route("/community/api/pages/{id}/collaborators/{username}", put(work_asana_handlers::put_collaborator).delete(work_asana_handlers::delete_collaborator))
+        .route("/community/api/pages/{id}/projects", post(work_asana_handlers::page_projects_add))
+        .route("/community/api/pages/{id}/projects/{db_id}", patch(work_asana_handlers::page_projects_patch).delete(work_asana_handlers::page_projects_delete))
+        .route("/community/api/pages/{id}/dependencies", post(work_asana_handlers::page_dependencies_add))
+        .route("/community/api/pages/{id}/dependencies/{pred_id}", delete(work_asana_handlers::page_dependencies_delete))
+        .route("/community/api/pages/{id}/duplicate", post(work_asana_handlers::page_duplicate))
+        .route("/community/api/projects/{id}/messages", get(work_asana_handlers::project_messages_list).post(work_asana_handlers::project_messages_create))
+        .route("/community/api/project-messages/{mid}", delete(work_asana_handlers::project_message_delete))
+        .route("/community/api/projects/{id}/knowledge", get(work_asana_handlers::project_knowledge))
+        .route("/community/api/projects/{id}/baseline", get(work_asana_handlers::project_baseline_get).put(work_asana_handlers::project_baseline_put))
         .route("/community/api/pages/{id}/assignee-candidates", get(pages_handlers::assignee_candidates))
         .route("/community/api/pages/{id}/restore", post(versions_trash::page_restore))
         .route("/community/api/pages/{id}/favorite", put(favorites_collections::favorite_put).delete(favorites_collections::favorite_delete))

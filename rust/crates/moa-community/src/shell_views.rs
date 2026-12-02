@@ -948,23 +948,45 @@ pub async fn work_home_page(
 
       <p id="msg" class="msg" role="alert" aria-live="polite"></p>
 
-      <section id="work-home-tasks" class="panel" aria-labelledby="work-home-tasks-title">
+      <section id="work-home-tasks" class="panel" aria-labelledby="work-home-tasks-title" data-widget-key="tasks">
         <div class="toolbar">
           <h2 id="work-home-tasks-title" class="panel__title">내 작업</h2>
-          <a id="work-home-all" class="btn btn--quiet btn--small" href="/community/my-tasks">모두 보기</a>
+          <div class="toolbar__actions">
+            <a id="work-home-all" class="btn btn--quiet btn--small" href="/community/my-tasks">모두 보기</a>
+            <button type="button" class="btn btn--quiet btn--small" data-widget-toggle="tasks" aria-expanded="true">접기</button>
+          </div>
         </div>
-        <section class="task-list task-inbox" aria-label="업무함 — 중요 순">
+        <section class="task-list task-inbox" aria-label="업무함 — 중요 순" data-widget-body="tasks">
           <ul id="work-home-rows" class="task-list__rows"></ul>
           <p id="work-home-empty" class="muted" hidden></p>
         </section>
       </section>
 
-      <section id="work-projects" class="panel" aria-labelledby="work-projects-title">
+      <section id="work-home-delegated" class="panel" aria-labelledby="work-home-delegated-title" data-widget-key="delegated">
+        <div class="toolbar">
+          <h2 id="work-home-delegated-title" class="panel__title">내가 배정한 작업</h2>
+          <div class="toolbar__actions">
+            <span id="work-home-delegated-count" class="badge" hidden>0</span>
+            <button type="button" class="btn btn--quiet btn--small" data-widget-toggle="delegated" aria-expanded="true">접기</button>
+          </div>
+        </div>
+        <section class="task-list" aria-label="위임한 작업" data-widget-body="delegated">
+          <ul id="work-home-delegated-rows" class="task-list__rows"></ul>
+          <p id="work-home-delegated-empty" class="muted" hidden></p>
+        </section>
+      </section>
+
+      <section id="work-projects" class="panel" aria-labelledby="work-projects-title" data-widget-key="projects">
         <div class="toolbar">
           <h2 id="work-projects-title" class="panel__title">내 프로젝트</h2>
-{new_project_btn}        </div>
+          <div class="toolbar__actions">
+{new_project_btn}            <button type="button" class="btn btn--quiet btn--small" data-widget-toggle="projects" aria-expanded="true">접기</button>
+          </div>
+        </div>
+        <div data-widget-body="projects">
 {projects_body}
-        <p class="help">진행률은 내가 볼 수 있는 작업만 세요 — 사람마다 숫자가 다를 수 있어요.</p>
+          <p class="help">진행률은 내가 볼 수 있는 작업만 세요 — 사람마다 숫자가 다를 수 있어요.</p>
+        </div>
       </section>
 
       <p id="work-home-notice" class="notice notice--recommend" hidden>
@@ -1455,11 +1477,21 @@ pub async fn my_tasks_page(
 {add_btn}        </div>
       </header>
 
-      <div class="toolbar db-viewbar" role="group" aria-label="보는 모양">
+      <div class="toolbar db-viewbar my-tasks-viewbar" role="group" aria-label="내 작업 보기">
         <button class="btn btn--quiet btn--small db-type is-active" type="button" data-my-view="list" aria-pressed="true">목록</button>
         <button class="btn btn--quiet btn--small db-type" type="button" data-my-view="board" aria-pressed="false">보드</button>
         <button class="btn btn--quiet btn--small db-type" type="button" data-my-view="calendar" aria-pressed="false">달력</button>
+        <button class="btn btn--quiet btn--small db-type" type="button" data-my-view="dashboard" aria-pressed="false">대시보드</button>
+        <button class="btn btn--quiet btn--small db-type" type="button" data-my-view="knowledge" aria-pressed="false">지식</button>
         <span class="editor-toolbar__sep" aria-hidden="true"></span>
+        <label class="field-inline" for="my-tasks-group">
+          <span class="sr-only">묶기 기준</span>
+          <select id="my-tasks-group" class="input input--small" aria-label="묶기 기준">
+            <option value="due">마감일 묶음</option>
+            <option value="personal">개인 섹션</option>
+            <option value="project">프로젝트별</option>
+          </select>
+        </label>
         <button id="my-tasks-done" class="btn btn--quiet btn--small db-type" type="button" aria-pressed="false">끝난 작업 보기</button>
       </div>
 
@@ -1471,6 +1503,8 @@ pub async fn my_tasks_page(
       </section>
       <div id="my-tasks-board" class="db-board" hidden></div>
       <div id="my-tasks-calendar" class="panel" hidden></div>
+      <div id="my-tasks-dashboard" class="panel" hidden></div>
+      <div id="my-tasks-knowledge" class="panel" hidden></div>
     </div>
     <aside id="task-pane" class="task-pane" aria-label="작업 상세" hidden></aside>"##
     );
@@ -1489,6 +1523,71 @@ pub async fn my_tasks_page(
             msg_top: true,
             page_kind: None,
             body_html: &body,
+            extra_defer_scripts: &[],
+            page_css: &["community/community.css"],
+        },
+    )
+    .await;
+    no_store_html(StatusCode::OK, html)
+}
+
+/// Renders Dedicated Inbox (`GET /community/inbox`).
+pub async fn inbox_page(
+    State(state): State<CommunityState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+) -> Response {
+    let session = match require_community(
+        &state,
+        &ctx,
+        &headers,
+        "community.read",
+        "GET /inbox",
+        true,
+        false,
+        None,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+
+    let body = r##"    <div id="work-inbox" class="work-stack">
+      <header class="page-head">
+        <div>
+          <h1 class="page-head__title">수신함</h1>
+          <p class="page-head__desc">나에게 온 작업 배정, 승인 요청, 댓글 멘션과 협업 알림을 모아 봅니다.</p>
+        </div>
+        <div class="page-head__actions">
+          <button id="inbox-archive-read" class="btn btn--quiet" type="button">이미 읽음 모두 보관</button>
+        </div>
+      </header>
+      <div id="inbox-tabs" class="toolbar inbox-tabs" role="tablist" aria-label="수신함 탭">
+        <button class="btn btn--quiet btn--small db-type is-active" type="button" role="tab" data-inbox-tab="activity" aria-selected="true">활동</button>
+        <button class="btn btn--quiet btn--small db-type" type="button" role="tab" data-inbox-tab="bookmarks" aria-selected="false">북마크</button>
+        <button class="btn btn--quiet btn--small db-type" type="button" role="tab" data-inbox-tab="mentions" aria-selected="false">@멘션함</button>
+        <button class="btn btn--quiet btn--small db-type" type="button" role="tab" data-inbox-tab="archive" aria-selected="false">보관함</button>
+      </div>
+      <p id="msg" class="msg" role="alert" aria-live="polite"></p>
+      <div id="inbox-root" class="panel" aria-live="polite"></div>
+    </div>
+    <aside id="task-pane" class="task-pane" aria-label="작업 상세" hidden></aside>"##;
+
+    let html = render_community_app_shell(
+        &state,
+        &headers,
+        &session,
+        CommunityAppShellParams {
+            module: ShellModule::Community,
+            cafe_area: false,
+            title: "수신함",
+            active_nav: "community-inbox",
+            page_key: "inbox",
+            help_key: Some("community-today"),
+            msg_top: true,
+            page_kind: None,
+            body_html: body,
             extra_defer_scripts: &[],
             page_css: &["community/community.css"],
         },

@@ -1094,3 +1094,198 @@ CREATE INDEX IF NOT EXISTS pages_trash_by_idx           ON community.pages (dele
 CREATE INDEX IF NOT EXISTS pages_trash_parent_idx       ON community.pages (parent_page_id, deleted_at) WHERE deleted_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS page_shares_group_idx        ON community.page_shares (group_id) WHERE group_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS share_group_members_user_idx ON community.share_group_members (user_id, group_id);
+
+-- ─────────────────────────────────────────────────────────────
+-- Asana 워크플로 기반 업무 UX (db/migrations/2026-12-02_asana_work_ux.sql 과 같은 모양)
+-- ─────────────────────────────────────────────────────────────
+ALTER TABLE community.pages
+    ADD COLUMN IF NOT EXISTS work_item_type TEXT NOT NULL DEFAULT 'task',
+    ADD COLUMN IF NOT EXISTS approval_state TEXT,
+    ADD COLUMN IF NOT EXISTS completed_at   TIMESTAMPTZ;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+         WHERE conrelid = 'community.pages'::regclass
+           AND conname = 'pages_work_item_type_check'
+    ) THEN
+        ALTER TABLE community.pages
+            ADD CONSTRAINT pages_work_item_type_check
+            CHECK (work_item_type IN ('task', 'milestone', 'approval'));
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+         WHERE conrelid = 'community.pages'::regclass
+           AND conname = 'pages_approval_state_check'
+    ) THEN
+        ALTER TABLE community.pages
+            ADD CONSTRAINT pages_approval_state_check
+            CHECK (approval_state IS NULL OR approval_state IN ('pending', 'approved', 'changes_requested', 'rejected'));
+    END IF;
+END
+$$;
+
+CREATE TABLE IF NOT EXISTS community.task_collaborators (
+    page_id  BIGINT      NOT NULL REFERENCES community.pages(id) ON DELETE CASCADE,
+    user_id  BIGINT      NOT NULL REFERENCES public.users(id),
+    added_by BIGINT      NOT NULL REFERENCES public.users(id),
+    added_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (page_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS task_collaborators_user_idx
+    ON community.task_collaborators (user_id, page_id);
+
+CREATE TABLE IF NOT EXISTS community.user_task_sections (
+    id          BIGSERIAL   PRIMARY KEY,
+    public_id   UUID        NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+    user_id     BIGINT      NOT NULL REFERENCES public.users(id),
+    name        TEXT        NOT NULL CONSTRAINT user_task_sections_name_check
+                            CHECK (char_length(btrim(name)) BETWEEN 1 AND 60),
+    position    INT         NOT NULL DEFAULT 0,
+    is_default  BOOLEAN     NOT NULL DEFAULT false,
+    default_key TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS user_task_sections_user_name_uidx
+    ON community.user_task_sections (user_id, lower(name));
+CREATE INDEX IF NOT EXISTS user_task_sections_user_pos_idx
+    ON community.user_task_sections (user_id, position, id);
+
+CREATE TABLE IF NOT EXISTS community.user_task_placements (
+    user_id    BIGINT      NOT NULL REFERENCES public.users(id),
+    page_id    BIGINT      NOT NULL REFERENCES community.pages(id) ON DELETE CASCADE,
+    section_id BIGINT      NOT NULL REFERENCES community.user_task_sections(id) ON DELETE CASCADE,
+    position   INT         NOT NULL DEFAULT 0,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, page_id)
+);
+CREATE INDEX IF NOT EXISTS user_task_placements_sec_idx
+    ON community.user_task_placements (user_id, section_id, position);
+
+CREATE TABLE IF NOT EXISTS community.task_project_placements (
+    page_id       BIGINT      NOT NULL REFERENCES community.pages(id) ON DELETE CASCADE,
+    database_id   BIGINT      NOT NULL REFERENCES community.databases(id) ON DELETE CASCADE,
+    section_value TEXT,
+    position      INT         NOT NULL DEFAULT 0,
+    added_by      BIGINT      NOT NULL REFERENCES public.users(id),
+    added_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (page_id, database_id)
+);
+CREATE INDEX IF NOT EXISTS task_project_placements_db_idx
+    ON community.task_project_placements (database_id, position, page_id);
+
+CREATE TABLE IF NOT EXISTS community.task_dependencies (
+    task_id        BIGINT      NOT NULL REFERENCES community.pages(id) ON DELETE CASCADE,
+    predecessor_id BIGINT      NOT NULL REFERENCES community.pages(id) ON DELETE CASCADE,
+    dep_type       TEXT        NOT NULL DEFAULT 'FS' CONSTRAINT task_dependencies_type_check
+                               CHECK (dep_type IN ('FS', 'SS', 'FF', 'SF')),
+    lag_days       INT         NOT NULL DEFAULT 0 CONSTRAINT task_dependencies_lag_check
+                               CHECK (lag_days BETWEEN -365 AND 365),
+    created_by     BIGINT      NOT NULL REFERENCES public.users(id),
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (task_id, predecessor_id),
+    CONSTRAINT task_dependencies_no_self CHECK (task_id <> predecessor_id)
+);
+CREATE INDEX IF NOT EXISTS task_dependencies_pred_idx
+    ON community.task_dependencies (predecessor_id, task_id);
+
+CREATE TABLE IF NOT EXISTS community.project_baselines (
+    database_id BIGINT      PRIMARY KEY REFERENCES community.databases(id) ON DELETE CASCADE,
+    captured_by BIGINT      NOT NULL REFERENCES public.users(id),
+    captured_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    entries     JSONB       NOT NULL DEFAULT '[]'::jsonb CONSTRAINT project_baselines_entries_check
+                            CHECK (jsonb_typeof(entries) = 'array')
+);
+
+CREATE TABLE IF NOT EXISTS community.project_messages (
+    id          BIGSERIAL   PRIMARY KEY,
+    public_id   UUID        NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+    database_id BIGINT      NOT NULL REFERENCES community.databases(id) ON DELETE CASCADE,
+    title       TEXT        NOT NULL CONSTRAINT project_messages_title_check
+                            CHECK (char_length(btrim(title)) BETWEEN 1 AND 120),
+    body        TEXT        NOT NULL CONSTRAINT project_messages_body_check
+                            CHECK (char_length(body) BETWEEN 1 AND 10000),
+    pinned      BOOLEAN     NOT NULL DEFAULT false,
+    author_id   BIGINT      NOT NULL REFERENCES public.users(id),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    deleted_at  TIMESTAMPTZ,
+    deleted_by  BIGINT      REFERENCES public.users(id)
+);
+CREATE INDEX IF NOT EXISTS project_messages_db_idx
+    ON community.project_messages (database_id, pinned DESC, created_at DESC)
+    WHERE deleted_at IS NULL;
+
+ALTER TABLE community.notifications
+    ADD COLUMN IF NOT EXISTS bookmarked_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS archived_at   TIMESTAMPTZ;
+
+CREATE INDEX IF NOT EXISTS notifications_inbox_idx
+    ON community.notifications (user_id, id DESC)
+    WHERE archived_at IS NULL AND retracted_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS community.user_view_prefs (
+    user_id      BIGINT      NOT NULL REFERENCES public.users(id),
+    database_id  BIGINT      NOT NULL REFERENCES community.databases(id) ON DELETE CASCADE,
+    last_view_id TEXT        NOT NULL CHECK (char_length(last_view_id) BETWEEN 1 AND 64),
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, database_id)
+);
+
+CREATE TABLE IF NOT EXISTS community.idempotency_keys (
+    user_id       BIGINT      NOT NULL REFERENCES public.users(id),
+    endpoint      TEXT        NOT NULL CHECK (char_length(endpoint) BETWEEN 1 AND 120),
+    idem_key      UUID        NOT NULL,
+    request_hash  TEXT        NOT NULL CHECK (char_length(request_hash) = 64),
+    status_code   INT         NOT NULL,
+    response_body JSONB       NOT NULL,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, endpoint, idem_key)
+);
+CREATE INDEX IF NOT EXISTS idempotency_keys_created_idx
+    ON community.idempotency_keys (created_at);
+
+DO $$
+DECLARE c record;
+BEGIN
+    FOR c IN
+        SELECT conname, pg_get_constraintdef(oid) AS definition
+          FROM pg_constraint
+         WHERE conrelid = 'community.notifications'::regclass
+           AND contype = 'c'
+           AND pg_get_constraintdef(oid) LIKE '%kind%'
+    LOOP
+        IF position('''approval''' in c.definition) = 0
+           OR position('''collaborator''' in c.definition) = 0
+           OR position('''project_message''' in c.definition) = 0 THEN
+            EXECUTE format('ALTER TABLE community.notifications DROP CONSTRAINT %I', c.conname);
+            EXECUTE format(
+                'ALTER TABLE community.notifications ADD CONSTRAINT %I CHECK ((%s) OR kind IN (''approval'',''collaborator'',''project_message''))',
+                c.conname,
+                substring(c.definition from 8 for length(c.definition) - 8)
+            );
+        END IF;
+    END LOOP;
+
+    FOR c IN
+        SELECT conname, pg_get_constraintdef(oid) AS definition
+          FROM pg_constraint
+         WHERE conrelid = 'community.page_property_events'::regclass
+           AND contype = 'c'
+           AND pg_get_constraintdef(oid) LIKE '%prop%'
+    LOOP
+        IF position('''work_type''' in c.definition) = 0
+           OR position('''approval''' in c.definition) = 0
+           OR position('''multihome''' in c.definition) = 0
+           OR position('''dependency''' in c.definition) = 0 THEN
+            EXECUTE format('ALTER TABLE community.page_property_events DROP CONSTRAINT %I', c.conname);
+            EXECUTE format(
+                'ALTER TABLE community.page_property_events ADD CONSTRAINT %I CHECK ((%s) OR prop IN (''work_type'',''approval'',''multihome'',''dependency''))',
+                c.conname,
+                substring(c.definition from 8 for length(c.definition) - 8)
+            );
+        END IF;
+    END LOOP;
+END
+$$;

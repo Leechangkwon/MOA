@@ -2589,17 +2589,20 @@ body[data-page="login"] .login__brand .moa-wordmark { --brand-wordmark: var(--wm
 .task-group__head > .task-group__toggle { flex: 1; min-width: 0; text-align: left; }
 .task-group__head > .task-group__toggle > span:not(.icon):not(.task-group__count) { overflow-wrap: anywhere; }
 .task-group + .task-group { margin-top: 8px; }
-.task-group__toggle { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; min-height: 36px; padding: 0 6px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--fg); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+.task-group__toggle { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; min-height: 36px; padding: 0 6px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--fg); font: inherit; font-size: 16px; line-height: 20px; font-weight: 600; cursor: pointer; }
 .task-group__toggle:hover { background: var(--muted-bg); }
 .task-group__toggle:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--ring-soft); }
 .task-group__toggle .icon { display: inline-flex; color: var(--muted); transition: transform .12s; }
 .task-group__toggle[aria-expanded="false"] .icon { transform: rotate(-90deg); }
-.task-group__name { display: flex; align-items: baseline; gap: 6px; margin: 0 0 4px; font-size: 14px; font-weight: 600; }
+.task-group__name { display: flex; align-items: baseline; gap: 6px; margin: 0 0 4px; font-size: 16px; line-height: 20px; font-weight: 600; }
 :is(.task-group__toggle, .task-group__name, .task-inbox__tag).task-group--late { color: var(--danger); }
 .task-group__count { color: var(--muted); font-size: 13px; font-weight: 400; }
 .task-group__more { align-self: flex-start; margin: 6px 0 0 8px; }
 
-.task-row { display: grid; grid-template-columns: minmax(0, 1fr) 10rem 6.5rem; gap: 12px; align-items: center; min-height: 44px; padding: 0 8px; border-top: 1px solid var(--line); }
+.task-row { display: grid; grid-template-columns: minmax(0, 1fr) 10rem 6.5rem; gap: 12px; align-items: center; min-height: 37px; padding: 0 8px; border-top: 1px solid var(--line); font-size: 14px; line-height: 20px; }
+@media (max-width: 719.98px), (pointer: coarse) {
+  .task-row { min-height: 44px; }
+}
 .task-list--project .task-row { grid-template-columns: minmax(0, 1fr) 10.5rem 6.5rem 32px; }
 .task-list--compact .task-row { grid-template-columns: minmax(0, 1fr) auto; padding: 0 4px; }
 .task-row[aria-current="true"] { background: var(--accent-soft); }
@@ -2736,10 +2739,10 @@ button.task-inbox__star:hover { background: var(--muted-bg); color: var(--fg); }
    칸 높이 전체(position: fixed — 칸이 스크롤해도 제자리) · 올리면 커서 col-resize + 경계 1px --line → 2px --primary. 「넓게 보기」(data-pane-wide)는 내림 꺾쇠를 돌린 아이콘
    (← 넓히기 · 켜면 → 되돌리기). 1200 미만은 칸이 목록을 대신하므로 둘 다 숨는다(폭 조절 0). 새 색값 0 */
 @media (min-width: 1200px) {
-  .task-pane { position: fixed; top: 0; right: 0; bottom: 0; width: max(400px, min(var(--task-pane-w, clamp(400px, 34vw, 480px)), 70vw)); overflow-y: auto; border-left: 1px solid var(--line); scrollbar-width: thin; }
-  body[data-task-open] .main { padding-right: calc(max(400px, min(var(--task-pane-w, clamp(400px, 34vw, 480px)), 70vw)) + 32px); }
+  .task-pane { position: fixed; top: 0; right: 0; bottom: 0; width: max(520px, min(var(--task-pane-w, clamp(520px, 42vw, 700px)), 70vw)); overflow-y: auto; border-left: 1px solid var(--line); scrollbar-width: thin; }
+  body[data-task-open] .main { padding-right: calc(max(520px, min(var(--task-pane-w, clamp(520px, 42vw, 700px)), 70vw)) + 32px); }
   .task-pane__back { display: none; }
-  .task-pane__resize { position: fixed; top: 0; bottom: 0; right: calc(max(400px, min(var(--task-pane-w, clamp(400px, 34vw, 480px)), 70vw)) - 4px); width: 8px; cursor: col-resize; touch-action: none; }
+  .task-pane__resize { position: fixed; top: 0; bottom: 0; right: calc(max(520px, min(var(--task-pane-w, clamp(520px, 42vw, 700px)), 70vw)) - 4px); width: 8px; cursor: col-resize; touch-action: none; }
   .task-pane__resize::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; background: transparent; }
   .task-pane__resize:hover::after, .task-pane__resize:focus-visible::after, body[data-task-resizing] .task-pane__resize::after { background: var(--primary); }
   .task-pane__resize:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--ring-soft); }

@@ -1,17 +1,18 @@
-import { createDeferredEditor, createModuleImporter, createModuleLoader } from './editor-loader.js?v=a9fddd18fefd';
-import { bindMySuggestions } from './suggestions.js?v=a9fddd18fefd';
-import { mentionTokens } from './mention-input.js?v=a9fddd18fefd';
-import { bindTemplateGallery } from './templates.js?v=a9fddd18fefd';
-import { bindEmbedAdmin } from './embeds.js?v=a9fddd18fefd';
-import { bindPopular } from './popular.js?v=a9fddd18fefd';
-import { bindPalettes } from './palettes.js?v=a9fddd18fefd';
-import { bindAutomations, drawAutomationSpace } from './automations.js?v=a9fddd18fefd';
-import { bindProcedures } from './procedures.js?v=a9fddd18fefd';
-import { createDrafts } from './drafts.js?v=a9fddd18fefd';
-import { bindAiCenter } from './ai.js?v=a9fddd18fefd';
-import { bindIntegrations } from './integrations.js?v=a9fddd18fefd';
-import { createWork } from './work.js?v=a9fddd18fefd';
-import { createCafe, personInto } from './cafe.js?v=a9fddd18fefd';
+import { createDeferredEditor, createModuleImporter, createModuleLoader } from './editor-loader.js?v=76ad95d8e210';
+import { bindMySuggestions } from './suggestions.js?v=76ad95d8e210';
+import { mentionTokens } from './mention-input.js?v=76ad95d8e210';
+import { bindTemplateGallery } from './templates.js?v=76ad95d8e210';
+import { bindEmbedAdmin } from './embeds.js?v=76ad95d8e210';
+import { bindPopular } from './popular.js?v=76ad95d8e210';
+import { bindPalettes } from './palettes.js?v=76ad95d8e210';
+import { bindAutomations, drawAutomationSpace } from './automations.js?v=76ad95d8e210';
+import { bindProcedures } from './procedures.js?v=76ad95d8e210';
+import { createDrafts } from './drafts.js?v=76ad95d8e210';
+import { bindAiCenter } from './ai.js?v=76ad95d8e210';
+import { bindIntegrations } from './integrations.js?v=76ad95d8e210';
+import { createWork } from './work.js?v=76ad95d8e210';
+import { createCafe, personInto } from './cafe.js?v=76ad95d8e210';
+import { initInbox, loadUnreadBadge } from './inbox.js?v=76ad95d8e210';
 /**
  * public/assets/community/editor.js — 커뮤니티 화면의 동작 한 벌 (모듈 스크립트)
  *
@@ -149,6 +150,15 @@ function haltNotice() {
  * @param {Object} [opts]  `{background: true}` — 자동 요청 표식(U-3) · `{keepalive: true}` — 창을 닫는 중에도 끝까지 보낸다(B1-2 설계 7) ·
  *                         `{sessionRetry: false}` — 위 세션 확인·한 번 다시 보내기를 하지 않는다(일괄 작업)
  */
+function makeIdempotencyKey() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, (c) =>
+    (Number(c) ^ ((Math.random() * 16) >> (Number(c) / 4))).toString(16),
+  );
+}
+
 function api(method, path, payload, opts) {
   const write = method !== 'GET' && method !== 'HEAD';
   if (write && tabHalted) {
@@ -158,10 +168,18 @@ function api(method, path, payload, opts) {
   if (tabHalted && opts && opts.background === true) {
     return Promise.resolve({ status: 0, data: {} });
   }
+  let reqOpts = opts;
+  if (
+    method === 'POST'
+    && (path === '/api/pages' || /\/api\/pages\/[^/]+\/comments$/.test(path))
+    && !(opts && opts.idempotencyKey)
+  ) {
+    reqOpts = Object.assign({}, opts || {}, { idempotencyKey: makeIdempotencyKey() });
+  }
   // 부르는 쪽에는 상태·본문만 — 보낸 토큰은 이 함수 안에서만 쓴다
   const answer = (sent) => ({ status: sent.status, data: sent.data, retryAfter: sent.retryAfter });
-  const again = () => apiSend(method, path, payload, opts).then(answer);
-  return apiSend(method, path, payload, opts).then((sent) => {
+  const again = () => apiSend(method, path, payload, reqOpts).then(answer);
+  return apiSend(method, path, payload, reqOpts).then((sent) => {
     const result = answer(sent);
     // 사이트 Q:F-13 P1 — AI 국외 전송 동의가 없어 서버가 409 로 막은 요청(커뮤니티 AI): 동의 창 → 동의하면 같은 요청을 한 번만 다시(again 은 이 갈래를 지나지 않는다)
     if (write && result.status === 409 && result.data && result.data.code === 'ai_consent_required') {
@@ -269,6 +287,9 @@ function apiSend(method, path, payload, opts) {
     token = csrfToken;
     options.headers['X-CSRF-Token'] = token;
     options.headers['Content-Type'] = 'application/json';
+    if (opts && opts.idempotencyKey) {
+      options.headers['X-Idempotency-Key'] = opts.idempotencyKey;
+    }
     options.body = JSON.stringify(payload === undefined ? {} : payload);
     if (opts && opts.keepalive === true && new TextEncoder().encode(options.body).length <= KEEPALIVE_MAX_BYTES) {
       options.keepalive = true;
@@ -3680,7 +3701,7 @@ const shared = {
   get favoriteIds() { return favoriteIds; }, set favoriteIds(value) { favoriteIds = value; },
 };
 
-const importEditorRuntime = createModuleImporter('./editor-runtime.js?v=a9fddd18fefd', import.meta.url);
+const importEditorRuntime = createModuleImporter('./editor-runtime.js?v=76ad95d8e210', import.meta.url);
 const loadEditorRuntime = createModuleLoader(attempt => importEditorRuntime(attempt)
   .then(({ createEditorRuntime }) => createEditorRuntime({ APP_BASE, ATT_UUID_RE, COMMUNITY_BASE, GENERIC_ERROR, UPLOAD_IMAGE_MIMES, api, attachmentPreviews, body, clear, currentPageId, errorMessage, liveImageViews, makeIcon, personLabel, readJson, readPreview, sendAttachment, setText, show, toLogin, watchAttachments, shared })));
 function mountPaneEditor(mount, opts) {
@@ -3690,7 +3711,7 @@ function mountPaneEditor(mount, opts) {
   });
 }
 function initPage() {
-  return import('./page.js?v=a9fddd18fefd').then(page => page.initPage({ APP_BASE, BOARD_LEVEL_LABELS, BOARD_REASONS, COMMUNITY_BASE, GENERIC_ERROR, IS_CAFE, SHARE_LABELS, STATUS_LABELS, VISIBILITY_REASONS, allBoards, api, boardLevelBadge, body, cafe, clear, drafts, errorMessage, favoriteListeners, fillTagOptions, leaveHooks, loadFavoritesNav, loadRecentNav, localWhen, makeIcon, meCanWrite, meUsername, mentionInto, paintStatus, paintVisibility, personLabel, propValueText, redrawAttachmentViews, roleText, setText, setWhenParts, shareBadge, shortWhen, show, spaceHref, splitTags, titleForInput, toLogin, watchAttachments, whileVisible, work, shared, loadEditorRuntime }));
+  return import('./page.js?v=76ad95d8e210').then(page => page.initPage({ APP_BASE, BOARD_LEVEL_LABELS, BOARD_REASONS, COMMUNITY_BASE, GENERIC_ERROR, IS_CAFE, SHARE_LABELS, STATUS_LABELS, VISIBILITY_REASONS, allBoards, api, boardLevelBadge, body, cafe, clear, drafts, errorMessage, favoriteListeners, fillTagOptions, leaveHooks, loadFavoritesNav, loadRecentNav, localWhen, makeIcon, meCanWrite, meUsername, mentionInto, paintStatus, paintVisibility, personLabel, propValueText, redrawAttachmentViews, roleText, setText, setWhenParts, shareBadge, shortWhen, show, spaceHref, splitTags, titleForInput, toLogin, watchAttachments, whileVisible, work, shared, loadEditorRuntime }));
 }
 
 function boot() {
@@ -3701,7 +3722,7 @@ function boot() {
   // Q:F-12 D — 업무 홈 · 포트폴리오(`community-overview`) · 내 작업(`community-today`)도 이 한 벌로 시작한다(셸 키는 C 가 정한 그대로)
   if (page !== 'community-home' && page !== 'community-page' && page !== 'community-board' && page !== 'community-ai' && page !== 'community-threads'
       && page !== 'community-overview' && page !== 'community-today' && page !== 'community-reports' && page !== 'community-board-requests'
-      && page !== 'community-cafe') { return; }   // 사이트 H3 — 카페 홈(/community/cafe)
+      && page !== 'community-cafe' && page !== 'inbox') { return; }   // 사이트 H3 — 카페 홈(/community/cafe)
   if (COMMUNITY_BASE === '' || APP_BASE === '') { return; }
 
   // CSRF 토큰은 t-box 창구가 준다 — 한 앱·한 세션이라 같은 토큰이 커뮤니티 창구에도 통한다.
@@ -3747,7 +3768,17 @@ function boot() {
         else if (page === 'community-board-requests') { cafe.initBoardRequests(); }
         else if (page === 'community-cafe') { cafe.initHome(); }   // 사이트 H3 — 카페 홈(/community/cafe · DESIGN 2.29 「「우리 공간」 = 카페」)
         else if (page === 'community-ai' || page === 'community-threads') { loadSpaces(); }
-        else if (page === 'community-overview') {
+        else if (page === 'inbox') {
+          loadSpaces();
+          initInbox({
+            api: api,
+            base: COMMUNITY_BASE,
+            openTask: (taskId, opt) => {
+              const focusQ = opt && opt.focus ? '&focus=' + encodeURIComponent(opt.focus) : '';
+              window.location.href = COMMUNITY_BASE + '/my-tasks?task=' + encodeURIComponent(taskId) + focusQ;
+            },
+          });
+        } else if (page === 'community-overview') {
           // Q:F-12 D — 업무 홈 · 포트폴리오 화면(같은 셸 키 — 화면은 자기 뼈대의 id 로 고른다)
           loadSpaces();
           work.initHome();
@@ -3770,8 +3801,9 @@ function boot() {
         }
         // 5-C — 사이드바 「게시판」 묶음(모든 화면). 카페 C2 — 자리별(`?area=`) 목록이라 관리 창 · 게시 창의 전체 목록(allBoards)과 따로 받는다
         loadBoards();
-        // 5-D — 사이드바 알림 종(세 화면 공통, 30초 폴링)
+        // 5-D — 사이드바 알림 종(세 화면 공통, 30초 폴링) + 수신함 미읽음 배지
         initNotifications();
+        loadUnreadBadge(api);
         return null;
       });
     })

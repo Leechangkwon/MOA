@@ -417,9 +417,11 @@ pub async fn database_rows(
            LEFT JOIN community.spaces pb ON pb.id = p.published_board_id ",
     );
     push_share_rank_join(&mut qb_count, effective_share_viewer_id(&sess.user));
-    qb_count.push(" WHERE p.database_id = ");
+    qb_count.push(" WHERE (p.database_id = ");
     qb_count.push_bind(db_row.id);
-    qb_count.push(" AND p.deleted_at IS NULL AND (");
+    qb_count.push(" OR EXISTS (SELECT 1 FROM community.task_project_placements tp WHERE tp.database_id = ");
+    qb_count.push_bind(db_row.id);
+    qb_count.push(" AND tp.page_id = p.id)) AND p.deleted_at IS NULL AND (");
     community_visible_pages_where(&mut qb_count, &sess.user, &perms);
     qb_count.push(") AND (");
     push_filter_sql(&mut qb_count, &filter_parts);
@@ -441,6 +443,7 @@ pub async fn database_rows(
 
     #[derive(FromRow)]
     struct RowRecord {
+        id: i64,
         public_id: Uuid,
         title: String,
         icon: Option<String>,
@@ -452,6 +455,10 @@ pub async fn database_rows(
         status: Option<String>,
         properties: Option<Value>,
         due_date: Option<NaiveDate>,
+        start_date: Option<NaiveDate>,
+        work_item_type: String,
+        approval_state: Option<String>,
+        completed_at: Option<DateTime<Utc>>,
         verified_at: Option<DateTime<Utc>>,
         verify_expires_at: Option<DateTime<Utc>>,
         created_at: DateTime<Utc>,
@@ -460,26 +467,40 @@ pub async fn database_rows(
         owner_display_name: Option<String>,
         assignee_name: Option<String>,
         assignee_display_name: Option<String>,
+        is_multihome: bool,
+        multihome_section: Option<String>,
+        comments_n: i64,
     }
 
     let mut qb_list: QueryBuilder<'_, Postgres> = QueryBuilder::new(
-        "SELECT p.public_id, p.title, p.icon, p.form_view_id, p.form_anonymous, p.public_form_response, \
+        "SELECT p.id, p.public_id, p.title, p.icon, p.form_view_id, p.form_anonymous, p.public_form_response, \
                 author.username AS author_name, author.display_name AS author_display_name, \
-                p.status, p.properties, p.due_date, p.verified_at, p.verify_expires_at, \
+                p.status, p.properties, p.due_date, p.start_date, p.work_item_type, p.approval_state, p.completed_at, \
+                p.verified_at, p.verify_expires_at, \
                 p.created_at, p.updated_at, \
                 owner.username AS owner_name, owner.display_name AS owner_display_name, \
-                who.username AS assignee_name, who.display_name AS assignee_display_name \
+                who.username AS assignee_name, who.display_name AS assignee_display_name, \
+                (p.database_id IS DISTINCT FROM ",
+    );
+    qb_list.push_bind(db_row.id);
+    qb_list.push(
+        ") AS is_multihome, \
+                tp_ctx.section_value AS multihome_section, \
+                (SELECT count(*) FROM community.comments c WHERE c.page_id = p.id AND c.deleted_at IS NULL AND c.hidden_at IS NULL) AS comments_n \
            FROM community.pages p \
            JOIN community.spaces s ON s.id = p.space_id \
            LEFT JOIN public.users owner ON owner.id = s.owner_user_id \
            LEFT JOIN public.users author ON author.id = p.author_id \
            LEFT JOIN public.users who ON who.id = p.assignee_id \
-           LEFT JOIN community.spaces pb ON pb.id = p.published_board_id ",
+           LEFT JOIN community.spaces pb ON pb.id = p.published_board_id \
+           LEFT JOIN community.task_project_placements tp_ctx ON tp_ctx.page_id = p.id AND tp_ctx.database_id = ",
     );
-    push_share_rank_join(&mut qb_list, effective_share_viewer_id(&sess.user));
-    qb_list.push(" WHERE p.database_id = ");
     qb_list.push_bind(db_row.id);
-    qb_list.push(" AND p.deleted_at IS NULL AND (");
+    qb_list.push(" ");
+    push_share_rank_join(&mut qb_list, effective_share_viewer_id(&sess.user));
+    qb_list.push(" WHERE (p.database_id = ");
+    qb_list.push_bind(db_row.id);
+    qb_list.push(" OR tp_ctx.database_id IS NOT NULL) AND p.deleted_at IS NULL AND (");
     community_visible_pages_where(&mut qb_list, &sess.user, &perms);
     qb_list.push(") AND (");
     push_filter_sql(&mut qb_list, &filter_parts);
@@ -501,15 +522,58 @@ pub async fn database_rows(
     };
 
     let now = Utc::now();
+    let row_db_ids: Vec<i64> = list_rows.iter().map(|r| r.id).collect();
     let row_uuids: Vec<Uuid> = list_rows.iter().map(|r| r.public_id).collect();
     let task_dates = match community_task_dates(pool, &row_uuids).await {
         Ok(td) => td,
         Err(e) => return db_err_response(e),
     };
 
+    #[derive(FromRow)]
+    struct RowDep {
+        task_id: i64,
+        pred_public_id: Uuid,
+        pred_title: String,
+        dep_type: String,
+        lag_days: i32,
+    }
+    let deps_rows = if row_db_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as::<_, RowDep>(
+            "SELECT td.task_id, o.public_id AS pred_public_id, o.title AS pred_title, td.dep_type, td.lag_days \
+               FROM community.task_dependencies td \
+               JOIN community.pages o ON o.id = td.predecessor_id \
+              WHERE td.task_id = ANY($1) AND o.deleted_at IS NULL",
+        )
+        .bind(&row_db_ids)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
+    };
+    let mut deps_by_task: HashMap<i64, Vec<Value>> = HashMap::new();
+    for d in deps_rows {
+        deps_by_task.entry(d.task_id).or_default().push(json!({
+            "id": d.pred_public_id,
+            "title": d.pred_title,
+            "dep_type": d.dep_type,
+            "lag_days": d.lag_days,
+        }));
+    }
+
     let raw_value_maps: Vec<Map<String, Value>> = list_rows
         .iter()
-        .map(|r| community_db_values_out(&schema, r.properties.as_ref()))
+        .map(|r| {
+            let mut m = community_db_values_out(&schema, r.properties.as_ref());
+            if r.is_multihome {
+                if let Some(ref sv) = r.multihome_section {
+                    m.insert("section".to_string(), Value::String(sv.clone()));
+                } else {
+                    m.remove("section");
+                }
+            }
+            m
+        })
         .collect();
     let raw_value_refs: Vec<&Map<String, Value>> = raw_value_maps.iter().collect();
     let (rel_titles, file_titles) =
@@ -574,6 +638,7 @@ pub async fn database_rows(
         };
 
         let td = task_dates.get(&r.public_id);
+        let row_deps = deps_by_task.remove(&r.id).unwrap_or_default();
         rows_out.push(json!({
             "id": r.public_id.to_string(),
             "title": r.title,
@@ -581,13 +646,19 @@ pub async fn database_rows(
             "due": r.due_date.map(|d| d.format("%Y-%m-%d").to_string()),
             "verified": verified,
             "status": r.status,
+            "work_item_type": r.work_item_type,
+            "approval_state": r.approval_state,
+            "completed_at": r.completed_at.map(|t| t.to_rfc3339()),
+            "is_multihome": r.is_multihome,
+            "comments_n": r.comments_n,
+            "dependencies": row_deps,
             "owner": owner_val,
             "assignee": assignee_val,
             "form_response": form_response_val,
             "values": visible_vals,
             "created_at": r.created_at.to_rfc3339(),
             "updated_at": r.updated_at.to_rfc3339(),
-            "start": td.and_then(|d| d.start.clone()),
+            "start": td.and_then(|d| d.start.clone()).or_else(|| r.start_date.map(|d| d.format("%Y-%m-%d").to_string())),
             "started": td.and_then(|d| d.started.clone()),
             "finished": td.and_then(|d| d.finished.clone()),
         }));
@@ -1777,8 +1848,13 @@ pub async fn database_summary(
 
     let mut qb: QueryBuilder<'_, Postgres> = QueryBuilder::new(
         "SELECT count(*)::bigint AS total, \
-                count(*) FILTER (WHERE p.status = 'done')::bigint AS done",
+                count(*) FILTER (WHERE p.status = 'done')::bigint AS done, \
+                count(*) FILTER (WHERE COALESCE(p.status, 'todo') <> 'done')::bigint AS incomplete, \
+                count(*) FILTER (WHERE p.due_date IS NOT NULL AND p.due_date < ",
     );
+    qb.push_bind(today.clone());
+    qb.push("::date AND COALESCE(p.status, 'todo') <> 'done')::bigint AS overdue, \
+                count(*) FILTER (WHERE p.assignee_id IS NULL AND COALESCE(p.status, 'todo') <> 'done')::bigint AS unassigned");
     push_summary_select(&mut qb, &compiled, &today);
     qb.push(
         " FROM community.pages p \
@@ -1787,9 +1863,11 @@ pub async fn database_summary(
           LEFT JOIN community.spaces pb ON pb.id = p.published_board_id ",
     );
     push_share_rank_join(&mut qb, effective_share_viewer_id(&sess.user));
-    qb.push(" WHERE p.database_id = ");
+    qb.push(" WHERE (p.database_id = ");
     qb.push_bind(db_row.id);
-    qb.push(" AND p.deleted_at IS NULL AND (");
+    qb.push(" OR EXISTS (SELECT 1 FROM community.task_project_placements tp WHERE tp.database_id = ");
+    qb.push_bind(db_row.id);
+    qb.push(" AND tp.page_id = p.id)) AND p.deleted_at IS NULL AND (");
     community_visible_pages_where(&mut qb, &sess.user, &perms);
     qb.push(") AND (");
     push_filter_sql(&mut qb, &filter_parts);
@@ -1802,6 +1880,9 @@ pub async fn database_summary(
 
     let total: i64 = pg_row.try_get::<Option<i64>, _>("total").ok().flatten().unwrap_or(0);
     let done: i64 = pg_row.try_get::<Option<i64>, _>("done").ok().flatten().unwrap_or(0);
+    let incomplete: i64 = pg_row.try_get::<Option<i64>, _>("incomplete").ok().flatten().unwrap_or(0);
+    let overdue: i64 = pg_row.try_get::<Option<i64>, _>("overdue").ok().flatten().unwrap_or(0);
+    let unassigned: i64 = pg_row.try_get::<Option<i64>, _>("unassigned").ok().flatten().unwrap_or(0);
 
     let mut props_out = Map::new();
     for m in &compiled.meta {
@@ -1832,6 +1913,10 @@ pub async fn database_summary(
         Json(json!({
             "total": total,
             "done": done,
+            "completed": done,
+            "incomplete": incomplete,
+            "overdue": overdue,
+            "unassigned": unassigned,
             "today": today,
             "props": props_out,
         })),
@@ -1963,7 +2048,7 @@ pub async fn page_values(
         Ok(m) => m,
         Err(resp) => return resp,
     };
-    if body.len() != 1 || !body.contains_key("values") {
+    if !body.contains_key("values") || !body.keys().all(|k| k == "values" || k == "database_id") {
         return bad_req(MSG_BAD_REQUEST);
     }
     let Some(values_map) = body.get("values").and_then(Value::as_object) else {
@@ -1972,6 +2057,14 @@ pub async fn page_values(
     if values_map.is_empty() || values_map.len() > MAX_PROPS {
         return bad_req(MSG_BAD_REQUEST);
     }
+    let ctx_db_uuid = match body.get("database_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => match parse_uuid_str(s.trim()) {
+            Some(u) => Some(u),
+            None => return bad_req(MSG_BAD_REQUEST),
+        },
+        Some(_) => return bad_req(MSG_BAD_REQUEST),
+    };
 
     let pool = state.db.pool();
     let perms = match load_user_permissions(pool, &sess.user.role).await {
@@ -1985,13 +2078,36 @@ pub async fn page_values(
     if row.deleted_at.is_some() {
         return json_err(StatusCode::NOT_FOUND, MSG_NOT_FOUND);
     }
-    let Some(db_id) = row.database_id else {
+    let Some(primary_db_id) = row.database_id else {
         return json_reason(
             StatusCode::BAD_REQUEST,
             "데이터베이스의 행만 속성 값이 있습니다",
             "not_row",
         );
     };
+    let mut ctx_multihome_db: Option<(i64, Vec<PropDef>)> = None;
+    if let Some(cuuid) = ctx_db_uuid {
+        if let Ok(Some(ctx_db)) = community_db_row(pool, cuuid).await {
+            if ctx_db.id != primary_db_id {
+                let exists_mh: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM community.task_project_placements WHERE page_id = $1 AND database_id = $2)",
+                )
+                .bind(row.id)
+                .bind(ctx_db.id)
+                .fetch_one(pool)
+                .await
+                .unwrap_or(false);
+                if !exists_mh {
+                    return json_err(StatusCode::NOT_FOUND, MSG_NOT_FOUND);
+                }
+                ctx_multihome_db = Some((ctx_db.id, community_db_schema_of(Some(&ctx_db.schema))));
+            }
+        } else {
+            return json_err(StatusCode::NOT_FOUND, MSG_NOT_FOUND);
+        }
+    }
+    let db_id = primary_db_id;
+    let mut mh_section_update: Option<Option<String>> = None;
     if row.external_key.is_some() {
         return json_reason(
             StatusCode::BAD_REQUEST,
@@ -2066,6 +2182,22 @@ pub async fn page_values(
                 );
             }
             continue;
+        }
+        if k == "section" {
+            if let Some((_, ref mh_schema)) = ctx_multihome_db {
+                let Some(sec_prop) = find_prop(mh_schema, "section") else {
+                    return json_reason(StatusCode::BAD_REQUEST, "없는 속성입니다", "unknown_prop");
+                };
+                let Ok(clean_opt) = clean_value(sec_prop, v) else {
+                    return json_reason(
+                        StatusCode::BAD_REQUEST,
+                        "「섹션」 값의 모양이 맞지 않습니다",
+                        "bad_value",
+                    );
+                };
+                mh_section_update = Some(clean_opt.and_then(|cv| cv.as_str().map(str::to_string)));
+                continue;
+            }
         }
         let Some(prop) = find_prop(&schema, k) else {
             return json_reason(StatusCode::BAD_REQUEST, "없는 속성입니다", "unknown_prop");
@@ -2229,6 +2361,24 @@ pub async fn page_values(
         return json_err(StatusCode::FORBIDDEN, MSG_FORBIDDEN);
     }
 
+    if let Some(ref mh_sec) = mh_section_update {
+        if let Some((mh_db_id, _)) = ctx_multihome_db {
+            if sqlx::query(
+                "UPDATE community.task_project_placements SET section_value = $3 WHERE page_id = $1 AND database_id = $2",
+            )
+            .bind(page_id)
+            .bind(mh_db_id)
+            .bind(mh_sec)
+            .execute(&mut *tx)
+            .await
+            .is_err()
+            {
+                let _ = tx.rollback().await;
+                return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
+            }
+        }
+    }
+
     let before_map = cur
         .properties
         .as_ref()
@@ -2236,26 +2386,30 @@ pub async fn page_values(
         .cloned()
         .unwrap_or_default();
     let set_val = Value::Object(set_map.clone());
-    let after_props: Option<Value> = match sqlx::query_scalar::<_, Option<Value>>(
-        "UPDATE community.pages \
-            SET properties = (coalesce(properties, '{}'::jsonb) || $1::jsonb) - $2::text[], \
-                due_date = CASE WHEN $3 THEN $4::date ELSE due_date END \
-          WHERE id = $5 \
-         RETURNING properties",
-    )
-    .bind(&set_val)
-    .bind(&del_keys)
-    .bind(due_set)
-    .bind(due_naive)
-    .bind(page_id)
-    .fetch_optional(&mut *tx)
-    .await
-    {
-        Ok(v) => v.flatten(),
-        Err(e) => {
-            let _ = tx.rollback().await;
-            return db_err_response(e);
+    let after_props: Option<Value> = if !set_map.is_empty() || !del_keys.is_empty() || due_set {
+        match sqlx::query_scalar::<_, Option<Value>>(
+            "UPDATE community.pages \
+                SET properties = (coalesce(properties, '{}'::jsonb) || $1::jsonb) - $2::text[], \
+                    due_date = CASE WHEN $3 THEN $4::date ELSE due_date END \
+              WHERE id = $5 \
+             RETURNING properties",
+        )
+        .bind(&set_val)
+        .bind(&del_keys)
+        .bind(due_set)
+        .bind(due_naive)
+        .bind(page_id)
+        .fetch_optional(&mut *tx)
+        .await
+        {
+            Ok(v) => v.flatten(),
+            Err(e) => {
+                let _ = tx.rollback().await;
+                return db_err_response(e);
+            }
         }
+    } else {
+        cur.properties.clone()
     };
 
     let mut changed: Vec<String> = Vec::new();

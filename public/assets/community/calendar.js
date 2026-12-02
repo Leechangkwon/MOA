@@ -4,11 +4,23 @@
  *   위치 · 폭은 전부 클래스(인라인 style 0). 기한을 날짜 칸으로 쓰는 달력(date_prop 'due')은 작업 한 건에 막대 둘까지 —
  *   예정(시작 예정 → 기한 · 점선) · 실제(실제 시작 → 끝난 날 또는 오늘 · 진한 칠, 기한 다음 날부터는 「기한 넘김」 조각) · 기한 날 칸에 깃발.
  *   시작 예정도 실제 시작도 없으면 지금처럼 기한 하루. 주 줄을 넘는 막대는 다음 줄 첫 칸에서 이어 그린다. 한 칸에 층이 4 를 넘으면 「+N」. */
-export const dayText = date => date.toISOString().slice(0,10);
-export function shifted(day,n) { const date=new Date(day+'T12:00:00Z'); date.setUTCDate(date.getUTCDate()+n); return dayText(date); }
+export const dayText = (date) => {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Seoul',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(date);
+  } catch (e) {
+    return date.toISOString().slice(0, 10);
+  }
+};
+export function shifted(day,n) { const date=new Date(day+'T12:00:00Z'); date.setUTCDate(date.getUTCDate()+n); return date.toISOString().slice(0,10); }
 export function rangeFor(view,anchor=dayText(new Date())) {
-  if ((view.mode||view.scale)==='week') { const d=new Date(anchor+'T12:00:00Z');d.setUTCDate(d.getUTCDate()-d.getUTCDay());return [dayText(d),shifted(dayText(d),6)]; }
-  return [anchor.slice(0,7)+'-01',dayText(new Date(Date.UTC(Number(anchor.slice(0,4)),Number(anchor.slice(5,7)),0)))];
+  if ((view.mode||view.scale)==='week') { const d=new Date(anchor+'T12:00:00Z');d.setUTCDate(d.getUTCDate()-d.getUTCDay());const start=d.toISOString().slice(0,10);return [start,shifted(start,6)]; }
+  const end=new Date(Date.UTC(Number(anchor.slice(0,4)),Number(anchor.slice(5,7)),0));
+  return [anchor.slice(0,7)+'-01',end.toISOString().slice(0,10)];
 }
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text)n.textContent=text;if(cls)n.className=cls;return n;};
 const isDay=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v);
@@ -124,6 +136,11 @@ export function drawCalendar(host,view,rows,range,options={}) {
       if(day===today){cell.setAttribute('aria-current','date');}
       cell.append(el('h4',String(Number(day.slice(8,10))),'muted'));
       if(dueDays.has(day)){const flag=el('span',null,'cal-due');flag.setAttribute('aria-hidden','true');cell.append(flag);}
+      if(options.edit&&typeof options.onQuickAdd==='function'){
+        const addBtn=el('button','+','cal-day-add');addBtn.type='button';addBtn.setAttribute('aria-label',day+' 작업 추가');
+        addBtn.addEventListener('click',e=>{e.stopPropagation();options.onQuickAdd(day);});
+        cell.append(addBtn);
+      }
       if(options.edit){cell.addEventListener('dragover',e=>e.preventDefault());cell.addEventListener('drop',e=>{e.preventDefault();const r=rows.find(x=>x.id===e.dataTransfer.getData('text/plain'));const value=r&&getDate(r);if(value)move(r,(Date.parse(day)-Date.parse(value.start.slice(0,10)))/86400000).catch(options.error||(()=>{}));});}
       line.append(cell);
     });
@@ -166,5 +183,33 @@ export function drawCalendar(host,view,rows,range,options={}) {
     hidden.forEach((n,c)=>{ if(n>0&&days[c]){const more=el('span','+'+n,'cal-more cal-col-'+(c+1));more.setAttribute('aria-label','작업 '+n+'개 더 — 목록 보기에서 볼 수 있어요');line.append(more);} });
     grid.append(line);
   }
-  host.append(grid);
+  const noDueRows = rows.filter(r => !getDate(r));
+  if (options.showNoDue !== false && noDueRows.length > 0) {
+    const layout = el('div', null, 'cal-layout');
+    const side = el('aside', null, 'cal-nodue-panel');
+    side.setAttribute('aria-label', '날짜 없음 작업');
+    let expanded = true;
+    const toggleBtn = el('button', '▾ 날짜 없음 (' + noDueRows.length + ')', 'btn btn--quiet btn--small');
+    toggleBtn.type = 'button';
+    toggleBtn.setAttribute('aria-expanded', 'true');
+    const ul = el('ul', null, 'task-list__rows');
+    for (const r of noDueRows) {
+      const li = el('li', null, 'task-row');
+      const link = card(r);
+      link.textContent = r.title;
+      li.append(link);
+      ul.append(li);
+    }
+    toggleBtn.addEventListener('click', () => {
+      expanded = !expanded;
+      ul.hidden = !expanded;
+      toggleBtn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      toggleBtn.textContent = (expanded ? '▾ ' : '▸ ') + '날짜 없음 (' + noDueRows.length + ')';
+    });
+    side.append(toggleBtn, ul);
+    layout.append(grid, side);
+    host.append(layout);
+  } else {
+    host.append(grid);
+  }
 }

@@ -683,12 +683,32 @@ pub async fn comments_create(
     let Some(public_id) = parse_uuid_str(&id_str) else {
         return json_err(StatusCode::NOT_FOUND, "페이지를 찾을 수 없습니다.");
     };
+    let idem_key = match crate::work_asana_handlers::extract_idempotency_key(&headers) {
+        Ok(k) => k,
+        Err(resp) => return resp,
+    };
     let Ok(Json(val)) = body else {
         return bad_req("JSON 요청 본문이 필요합니다.");
     };
     let Some(obj) = val.as_object() else {
         return bad_req("JSON 객체가 필요합니다.");
     };
+    let req_hash = crate::work_asana_handlers::request_body_hash(&val);
+    if let Some(k) = idem_key {
+        match crate::work_asana_handlers::idempotency_check(
+            state.db.pool(),
+            session.user.id,
+            "POST /api/pages/{id}/comments",
+            k,
+            &req_hash,
+        )
+        .await
+        {
+            Ok(Some(cached)) => return cached,
+            Ok(None) => {}
+            Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류"),
+        }
+    }
 
     let raw_body = obj.get("body").and_then(Value::as_str).unwrap_or("");
     let body_text = clean_plain_text(raw_body, MAX_COMMENT_LEN);
@@ -912,7 +932,7 @@ pub async fn comments_create(
     };
     if let Some(owner_id) = page_owner {
         if !notified.contains(&owner_id) {
-            let _ = community_notify(
+            if community_notify(
                 pool,
                 owner_id,
                 "comment",
@@ -922,8 +942,23 @@ pub async fn comments_create(
                 None,
                 None,
             )
-            .await;
+            .await
+            .is_ok()
+            {
+                notified.insert(owner_id);
+            }
         }
+    }
+    if !is_anon {
+        crate::work_asana_handlers::notify_collaborators(
+            pool,
+            &page,
+            session.user.id,
+            "collaborator",
+            Some(inserted.id),
+            &notified,
+        )
+        .await;
     }
 
     let mut detail = Map::new();
@@ -989,11 +1024,21 @@ pub async fn comments_create(
         can_hide,
     );
 
-    (
-        StatusCode::CREATED,
-        Json(json!({ "comment": comment_json })),
-    )
-        .into_response()
+    let resp_payload = json!({ "comment": comment_json });
+    if let Some(k) = idem_key {
+        crate::work_asana_handlers::idempotency_store(
+            pool,
+            session.user.id,
+            "POST /api/pages/{id}/comments",
+            k,
+            &req_hash,
+            StatusCode::CREATED,
+            &resp_payload,
+        )
+        .await;
+    }
+
+    (StatusCode::CREATED, Json(resp_payload)).into_response()
 }
 
 /// `PATCH /community/api/comments/{id}` — Edits an existing comment authored by caller.

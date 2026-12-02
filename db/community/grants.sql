@@ -355,3 +355,60 @@ BEGIN
     GRANT SELECT ON SEQUENCE community.reports_id_seq, community.board_requests_id_seq TO tbox_backup;
 END
 $$;
+
+-- ─── Asana 워크플로 업무 UX (db/migrations/2026-12-02_asana_work_ux.sql) ───
+DO $$
+BEGIN
+    IF to_regclass('community.task_collaborators') IS NULL
+       OR to_regclass('community.idempotency_keys') IS NULL THEN
+        RAISE NOTICE 'Asana 업무 UX 표가 없다 — db/migrations/2026-12-02_asana_work_ux.sql 을 먼저 돌린다(이 절은 건너뜀)';
+        RETURN;
+    END IF;
+    REVOKE ALL ON
+        community.task_collaborators,
+        community.user_task_sections,
+        community.user_task_placements,
+        community.task_project_placements,
+        community.task_dependencies,
+        community.project_baselines,
+        community.project_messages,
+        community.user_view_prefs,
+        community.idempotency_keys
+        FROM PUBLIC, tbox_app, tbox_backup;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tbox_perm') THEN
+        EXECUTE 'REVOKE ALL ON community.task_collaborators, community.user_task_sections, community.user_task_placements, community.task_project_placements, community.task_dependencies, community.project_baselines, community.project_messages, community.user_view_prefs, community.idempotency_keys FROM tbox_perm';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tbox_push') THEN
+        EXECUTE 'REVOKE ALL ON community.task_collaborators, community.user_task_sections, community.user_task_placements, community.task_project_placements, community.task_dependencies, community.project_baselines, community.project_messages, community.user_view_prefs, community.idempotency_keys FROM tbox_push';
+    END IF;
+    GRANT SELECT, INSERT, DELETE ON community.task_collaborators, community.idempotency_keys TO tbox_app;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON
+        community.user_task_sections,
+        community.user_task_placements,
+        community.task_project_placements,
+        community.task_dependencies,
+        community.project_baselines,
+        community.user_view_prefs
+        TO tbox_app;
+    GRANT SELECT, INSERT, UPDATE ON community.project_messages TO tbox_app;
+    GRANT USAGE, SELECT ON SEQUENCE
+        community.user_task_sections_id_seq,
+        community.project_messages_id_seq
+        TO tbox_app;
+    GRANT SELECT ON
+        community.task_collaborators,
+        community.user_task_sections,
+        community.user_task_placements,
+        community.task_project_placements,
+        community.task_dependencies,
+        community.project_baselines,
+        community.project_messages,
+        community.user_view_prefs,
+        community.idempotency_keys
+        TO tbox_backup;
+    GRANT SELECT ON SEQUENCE
+        community.user_task_sections_id_seq,
+        community.project_messages_id_seq
+        TO tbox_backup;
+END
+$$;

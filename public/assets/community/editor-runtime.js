@@ -1,17 +1,17 @@
 /** Editing-only toolkit. Loaded on an explicit edit action; no shell boot side effects. */
-import { createTableEditor } from './table-editor.js?v=a9fddd18fefd';
-import { EditorState, NodeSelection, Plugin, PluginKey, TextSelection } from './vendor/pm/prosemirror-state.js?v=5823578fa61a';
-import { Decoration, DecorationSet, EditorView } from './vendor/pm/prosemirror-view.js?v=5823578fa61a';
-import { keymap } from './vendor/pm/prosemirror-keymap.js?v=5823578fa61a';
-import { history, redo, undo } from './vendor/pm/prosemirror-history.js?v=5823578fa61a';
-import { baseKeymap, chainCommands } from './vendor/pm/prosemirror-commands.js?v=5823578fa61a';
-import { InputRule, inputRules, textblockTypeInputRule } from './vendor/pm/prosemirror-inputrules.js?v=5823578fa61a';
-import { dropCursor } from './vendor/pm/prosemirror-dropcursor.js?v=5823578fa61a';
-import { gapCursor } from './vendor/pm/prosemirror-gapcursor.js?v=5823578fa61a';
-import { suggestionTypeAllowed } from './suggestions.js?v=a9fddd18fefd';
-import { embedHost, imageWidthPct, renderDoc, renderFileBlock } from './doc-render.js?v=a9fddd18fefd';
-import { BLOCK_TYPES, COLORS, clipboardDomParser, colorAllowed, editorDomParser, fromDoc, mentionAllowed, schema, schemeOkForEditor, toDoc, uuid4 } from './editor-schema.js?v=a9fddd18fefd';
-import { loadAutomations } from './automations.js?v=a9fddd18fefd';
+import { createTableEditor } from './table-editor.js?v=76ad95d8e210';
+import { EditorState, NodeSelection, Plugin, PluginKey, TextSelection } from './vendor/pm/prosemirror-state.js?v=48553ed948f7';
+import { Decoration, DecorationSet, EditorView } from './vendor/pm/prosemirror-view.js?v=48553ed948f7';
+import { keymap } from './vendor/pm/prosemirror-keymap.js?v=48553ed948f7';
+import { history, redo, undo } from './vendor/pm/prosemirror-history.js?v=48553ed948f7';
+import { baseKeymap, chainCommands } from './vendor/pm/prosemirror-commands.js?v=48553ed948f7';
+import { InputRule, inputRules, textblockTypeInputRule } from './vendor/pm/prosemirror-inputrules.js?v=48553ed948f7';
+import { dropCursor } from './vendor/pm/prosemirror-dropcursor.js?v=48553ed948f7';
+import { gapCursor } from './vendor/pm/prosemirror-gapcursor.js?v=48553ed948f7';
+import { suggestionTypeAllowed } from './suggestions.js?v=76ad95d8e210';
+import { embedHost, imageWidthPct, renderDoc, renderFileBlock } from './doc-render.js?v=76ad95d8e210';
+import { BLOCK_TYPES, COLORS, clipboardDomParser, colorAllowed, editorDomParser, fromDoc, mentionAllowed, schema, schemeOkForEditor, toDoc, uuid4 } from './editor-schema.js?v=76ad95d8e210';
+import { loadAutomations } from './automations.js?v=76ad95d8e210';
 
 export function createEditorRuntime(deps) {
   const { APP_BASE, ATT_UUID_RE, COMMUNITY_BASE, GENERIC_ERROR, UPLOAD_IMAGE_MIMES, api, attachmentPreviews, body, clear, currentPageId, errorMessage, liveImageViews, makeIcon, personLabel, readJson, readPreview, sendAttachment, setText, show, toLogin, watchAttachments, shared } = deps;
