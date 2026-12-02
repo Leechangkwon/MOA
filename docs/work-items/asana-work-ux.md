@@ -1,5 +1,7 @@
 # MOA 「내 업무」 Asana 워크플로 개선 (`cloud/asana-work-ux`)
 
+Windows 앱은 같은 웹 화면과 계정을 사용한다. 구현은 [Windows 클라이언트](../../clients/windows/), 재현·검수·실행 방법은 [Windows 앱 인계서](moa-windows-app.md)에 있다.
+
 - 상태: 구현 및 서버 검증 완료 (`cloud/asana-work-ux` 브랜치, `deploy/production-state.json` 미갱신)
 - 작업 브랜치: `cloud/asana-work-ux`
 - 기준 커밋: `403339772d43a5979b933b60669ccc5533f99255` (`cloud/rust-moa`)
