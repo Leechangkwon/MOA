@@ -530,6 +530,26 @@ pub async fn community_page_rows_nodoc(
         .await
 }
 
+/// Batch fetches live page rows without `doc` by public UUIDs.
+pub async fn community_page_rows_by_public_ids_nodoc(
+    pool: &PgPool,
+    public_ids: &[Uuid],
+    viewer: &UserRow,
+) -> Result<Vec<PageRow>, sqlx::Error> {
+    if public_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sql = format!(
+        "{} WHERE p.public_id = ANY($2) AND p.deleted_at IS NULL",
+        community_page_row_sql(false)
+    );
+    sqlx::query_as::<_, PageRow>(&sql)
+        .bind(effective_share_viewer_id(viewer))
+        .bind(public_ids)
+        .fetch_all(pool)
+        .await
+}
+
 /// Pushes a SQL predicate matching readable spaces (`kind='board'`) onto `QueryBuilder`
 /// (`b` alias) matching PHP `community_board_read_sql`.
 pub fn push_board_read_sql(

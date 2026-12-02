@@ -1,11 +1,11 @@
-import { drawCalendar, drawLegend, rangeFor, shifted } from './calendar.js?v=ad7640be7e1d';
-import { renderDoc } from './doc-render.js?v=ad7640be7e1d';
-import { createMentionInput } from './mention-input.js?v=ad7640be7e1d';
-import { personText } from './cafe.js?v=ad7640be7e1d';
-import { optionLabel } from './db-option-label.js?v=ad7640be7e1d';
-import { repeatDialog } from './automations.js?v=ad7640be7e1d';
-import { renderProjectDashboard } from './dashboard.js?v=ad7640be7e1d';
-import { loadUnreadBadge } from './inbox.js?v=ad7640be7e1d';
+import { drawCalendar, drawLegend, rangeFor, shifted } from './calendar.js?v=0df6d1ffba65';
+import { renderDoc } from './doc-render.js?v=0df6d1ffba65';
+import { createMentionInput } from './mention-input.js?v=0df6d1ffba65';
+import { personText } from './cafe.js?v=0df6d1ffba65';
+import { optionLabel } from './db-option-label.js?v=0df6d1ffba65';
+import { repeatDialog } from './automations.js?v=0df6d1ffba65';
+import { renderProjectDashboard } from './dashboard.js?v=0df6d1ffba65';
+import { loadUnreadBadge } from './inbox.js?v=0df6d1ffba65';
 /*
  * public/assets/community/work.js — 업무 화면(사이트 Q:F-12 · 조각 D): 업무 홈 · 내 작업 · 프로젝트(작업 목록 + 오른쪽 작업 상세 칸 ·
  * 프로젝트 머리 · 상태) · 포트폴리오 · 「새로 만들기」(작업 · 프로젝트) · 사이드바 포트폴리오 묶음.
@@ -1829,6 +1829,7 @@ export function createWork(deps) {
       let events = [];
       let comments = [];
       let mentionStatus = {};
+      let linkPreviews = {};
       function eventText(e) {
         const by = personLabel(e.by_display_name || null, e.by || '');
         if (e.kind === 'property') {
@@ -1859,8 +1860,33 @@ export function createWork(deps) {
           if (it.comment) {
             const li = el('li', 'task-comment');
             li.appendChild(el('span', 'task-comment__who', who(it.comment.author) + ' · ' + shortWhen(it.comment.created_at)));
-            if (typeof deps.mentionInto === 'function') { deps.mentionInto(li, it.comment.body, mentionStatus); }
-            else { li.appendChild(document.createTextNode(it.comment.body)); }
+            if (typeof deps.commentBodyInto === 'function') {
+              deps.commentBodyInto(li, it.comment.body, mentionStatus, linkPreviews, {
+                onOpenTask: (targetId, projId, href, ev) => {
+                  if (full) {
+                    if (href && href.indexOf('?task=') === -1 && projId) {
+                      ev.preventDefault();
+                      window.location.assign(base + '/p/' + projId + '?task=' + targetId);
+                    }
+                    return;
+                  }
+                  const pageKey = body && body.dataset ? body.dataset.page : '';
+                  const isGlobal = pageKey === 'community-overview' || pageKey === 'community-today' || pageKey === 'inbox';
+                  const sameProj = !projId || window.location.pathname.toLowerCase().endsWith('/p/' + String(projId).toLowerCase());
+                  if (isGlobal || sameProj) {
+                    ev.preventDefault();
+                    open(targetId, { push: true });
+                  } else if (href && href.indexOf('?task=') === -1 && projId) {
+                    ev.preventDefault();
+                    window.location.assign(base + '/p/' + projId + '?task=' + targetId);
+                  }
+                }
+              });
+            } else if (typeof deps.mentionInto === 'function') {
+              deps.mentionInto(li, it.comment.body, mentionStatus);
+            } else {
+              li.appendChild(document.createTextNode(it.comment.body));
+            }
             actList.appendChild(li);
           } else {
             actList.appendChild(el('li', 'task-event', it.text + ' · ' + shortWhen(it.at)));
@@ -1875,6 +1901,7 @@ export function createWork(deps) {
           comments = Array.isArray(r.data.comments) ? r.data.comments : [];
           // 카페 C4 — 남긴 댓글의 `@아이디` 확인 지도(서버 판정 — 전체 화면 댓글과 같은 창구 · 같은 표시 함수)
           mentionStatus = r.data.mention_status && typeof r.data.mention_status === 'object' && !Array.isArray(r.data.mention_status) ? r.data.mention_status : {};
+          linkPreviews = r.data.link_previews && typeof r.data.link_previews === 'object' && !Array.isArray(r.data.link_previews) ? r.data.link_previews : {};
           drawActivityList();
         }).catch(() => {});
       }

@@ -1,18 +1,18 @@
-import { createDeferredEditor, createModuleImporter, createModuleLoader } from './editor-loader.js?v=ad7640be7e1d';
-import { bindMySuggestions } from './suggestions.js?v=ad7640be7e1d';
-import { mentionTokens } from './mention-input.js?v=ad7640be7e1d';
-import { bindTemplateGallery } from './templates.js?v=ad7640be7e1d';
-import { bindEmbedAdmin } from './embeds.js?v=ad7640be7e1d';
-import { bindPopular } from './popular.js?v=ad7640be7e1d';
-import { bindPalettes } from './palettes.js?v=ad7640be7e1d';
-import { bindAutomations, drawAutomationSpace } from './automations.js?v=ad7640be7e1d';
-import { bindProcedures } from './procedures.js?v=ad7640be7e1d';
-import { createDrafts } from './drafts.js?v=ad7640be7e1d';
-import { bindAiCenter } from './ai.js?v=ad7640be7e1d';
-import { bindIntegrations } from './integrations.js?v=ad7640be7e1d';
-import { createWork } from './work.js?v=ad7640be7e1d';
-import { createCafe, personInto } from './cafe.js?v=ad7640be7e1d';
-import { initInbox, loadUnreadBadge } from './inbox.js?v=ad7640be7e1d';
+import { createDeferredEditor, createModuleImporter, createModuleLoader } from './editor-loader.js?v=0df6d1ffba65';
+import { bindMySuggestions } from './suggestions.js?v=0df6d1ffba65';
+import { mentionTokens } from './mention-input.js?v=0df6d1ffba65';
+import { bindTemplateGallery } from './templates.js?v=0df6d1ffba65';
+import { bindEmbedAdmin } from './embeds.js?v=0df6d1ffba65';
+import { bindPopular } from './popular.js?v=0df6d1ffba65';
+import { bindPalettes } from './palettes.js?v=0df6d1ffba65';
+import { bindAutomations, drawAutomationSpace } from './automations.js?v=0df6d1ffba65';
+import { bindProcedures } from './procedures.js?v=0df6d1ffba65';
+import { createDrafts } from './drafts.js?v=0df6d1ffba65';
+import { bindAiCenter } from './ai.js?v=0df6d1ffba65';
+import { bindIntegrations } from './integrations.js?v=0df6d1ffba65';
+import { createWork } from './work.js?v=0df6d1ffba65';
+import { createCafe, personInto } from './cafe.js?v=0df6d1ffba65';
+import { initInbox, loadUnreadBadge } from './inbox.js?v=0df6d1ffba65';
 /**
  * public/assets/community/editor.js — 커뮤니티 화면의 동작 한 벌 (모듈 스크립트)
  *
@@ -3615,6 +3615,110 @@ function mentionInto(host, text, status) {
   if (at < s.length) { host.appendChild(document.createTextNode(s.slice(at))); }
 }
 
+const COMMENT_URL_SPLIT = /(https?:\/\/[^\s<>"'「」『』\u3131-\u318e\uac00-\ud7a3]+)/;
+const COMMENT_URL_TAIL = /[.,;:!?)\]}'"。、…]+$/;
+const COMMENT_MD_LINK_RE = /\[([^\]\n]+)\]\((https?:\/\/[^\s)<>"]+)\)/g;
+const COMMENT_PAGE_PATH_RE = /^\/community\/p\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/?$/i;
+const COMMENT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function commentBodyInto(host, text, mentionStatus, linkPreviews, opts) {
+  const src = String(text === null || text === undefined ? '' : text);
+  const previews = linkPreviews && typeof linkPreviews === 'object' && !Array.isArray(linkPreviews) ? linkPreviews : {};
+
+  function resolvePreview(url) {
+    if (url.origin !== window.location.origin) { return null; }
+    const m = COMMENT_PAGE_PATH_RE.exec(url.pathname);
+    if (!m) { return null; }
+    const pageUuid = m[1].toLowerCase();
+    const taskParam = (url.searchParams.get('task') || '').toLowerCase();
+    if (COMMENT_UUID_RE.test(taskParam) && Object.prototype.hasOwnProperty.call(previews, taskParam)) {
+      const p = previews[taskParam];
+      if (p && typeof p === 'object' && typeof p.title === 'string') {
+        return { kind: p.kind || 'task', title: p.title, done: p.done === true, targetId: taskParam, urlProjectId: p.project_id || pageUuid };
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(previews, pageUuid)) {
+      const p = previews[pageUuid];
+      if (p && typeof p === 'object' && typeof p.title === 'string') {
+        return { kind: p.kind || 'doc', title: p.title, done: p.done === true, targetId: pageUuid, urlProjectId: p.project_id || null };
+      }
+    }
+    return null;
+  }
+
+  function appendLink(rawUrl, fallbackText, customLabel) {
+    let url = null;
+    try { url = new URL(rawUrl); } catch (e) { url = null; }
+    if (!url || (url.protocol !== 'https:' && url.protocol !== 'http:') || url.hostname === '' || url.username !== '' || url.password !== '') {
+      host.appendChild(document.createTextNode(fallbackText));
+      return;
+    }
+    const preview = !customLabel ? resolvePreview(url) : null;
+    if (preview) {
+      const a = document.createElement('a');
+      a.className = 'comment-link-chip';
+      a.setAttribute('href', url.pathname + url.search + url.hash);
+      a.setAttribute('rel', 'noopener noreferrer');
+      a.setAttribute('title', preview.title);
+      const mark = document.createElement('span');
+      mark.setAttribute('aria-hidden', 'true');
+      if (preview.kind === 'task') {
+        mark.className = 'comment-link-chip__mark ' + (preview.done ? 'comment-link-chip__mark--done' : 'comment-link-chip__mark--open');
+        mark.textContent = '✓';
+      } else if (preview.kind === 'project') {
+        mark.className = 'comment-link-chip__mark comment-link-chip__mark--project';
+      } else {
+        mark.className = 'comment-link-chip__mark comment-link-chip__mark--doc';
+        mark.textContent = '📄';
+      }
+      const titleSpan = document.createElement('span');
+      titleSpan.className = 'comment-link-chip__title';
+      titleSpan.textContent = preview.title;
+      a.append(mark, titleSpan);
+      if (preview.kind === 'task' && opts && typeof opts.onOpenTask === 'function') {
+        a.addEventListener('click', (e) => {
+          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) { return; }
+          opts.onOpenTask(preview.targetId, preview.urlProjectId, a.getAttribute('href'), e);
+        });
+      }
+      host.appendChild(a);
+      return;
+    }
+    const a = document.createElement('a');
+    a.className = 'comment-link';
+    a.setAttribute('href', url.href);
+    a.setAttribute('rel', 'noopener noreferrer');
+    if (url.origin !== window.location.origin) { a.setAttribute('target', '_blank'); }
+    a.textContent = customLabel || rawUrl;
+    host.appendChild(a);
+  }
+
+  function appendBareText(chunk) {
+    const parts = String(chunk).split(COMMENT_URL_SPLIT);
+    for (let i = 0; i < parts.length; i++) {
+      const piece = parts[i];
+      if (piece === '') { continue; }
+      if (i % 2 === 0) { mentionInto(host, piece, mentionStatus); continue; }
+      let raw = piece;
+      let tail = '';
+      const cut = raw.replace(COMMENT_URL_TAIL, '');
+      if (cut !== raw) { tail = raw.slice(cut.length); raw = cut; }
+      appendLink(raw, piece, null);
+      if (tail !== '') { host.appendChild(document.createTextNode(tail)); }
+    }
+  }
+
+  COMMENT_MD_LINK_RE.lastIndex = 0;
+  let pos = 0;
+  let match = null;
+  while ((match = COMMENT_MD_LINK_RE.exec(src)) !== null) {
+    if (match.index > pos) { appendBareText(src.slice(pos, match.index)); }
+    appendLink(match[2], match[0], match[1]);
+    pos = match.index + match[0].length;
+  }
+  if (pos < src.length) { appendBareText(src.slice(pos)); }
+}
+
 /** 첨부 하나를 올린다(진행률이 필요해 XHR — 같은 CSRF 토큰 · 같은 출처). → { promise: 201 답, abort() } */
 function sendAttachment(pageId, file, onProgress) {
   let xhr = null;
@@ -3701,7 +3805,7 @@ const shared = {
   get favoriteIds() { return favoriteIds; }, set favoriteIds(value) { favoriteIds = value; },
 };
 
-const importEditorRuntime = createModuleImporter('./editor-runtime.js?v=ad7640be7e1d', import.meta.url);
+const importEditorRuntime = createModuleImporter('./editor-runtime.js?v=0df6d1ffba65', import.meta.url);
 const loadEditorRuntime = createModuleLoader(attempt => importEditorRuntime(attempt)
   .then(({ createEditorRuntime }) => createEditorRuntime({ APP_BASE, ATT_UUID_RE, COMMUNITY_BASE, GENERIC_ERROR, UPLOAD_IMAGE_MIMES, api, attachmentPreviews, body, clear, currentPageId, errorMessage, liveImageViews, makeIcon, personLabel, readJson, readPreview, sendAttachment, setText, show, toLogin, watchAttachments, shared })));
 function mountPaneEditor(mount, opts) {
@@ -3711,7 +3815,7 @@ function mountPaneEditor(mount, opts) {
   });
 }
 function initPage() {
-  return import('./page.js?v=ad7640be7e1d').then(page => page.initPage({ APP_BASE, BOARD_LEVEL_LABELS, BOARD_REASONS, COMMUNITY_BASE, GENERIC_ERROR, IS_CAFE, SHARE_LABELS, STATUS_LABELS, VISIBILITY_REASONS, allBoards, api, boardLevelBadge, body, cafe, clear, drafts, errorMessage, favoriteListeners, fillTagOptions, leaveHooks, loadFavoritesNav, loadRecentNav, localWhen, makeIcon, meCanWrite, meUsername, mentionInto, paintStatus, paintVisibility, personLabel, propValueText, redrawAttachmentViews, roleText, setText, setWhenParts, shareBadge, shortWhen, show, spaceHref, splitTags, titleForInput, toLogin, watchAttachments, whileVisible, work, shared, loadEditorRuntime }));
+  return import('./page.js?v=0df6d1ffba65').then(page => page.initPage({ APP_BASE, BOARD_LEVEL_LABELS, BOARD_REASONS, COMMUNITY_BASE, GENERIC_ERROR, IS_CAFE, SHARE_LABELS, STATUS_LABELS, VISIBILITY_REASONS, allBoards, api, boardLevelBadge, body, cafe, clear, commentBodyInto, drafts, errorMessage, favoriteListeners, fillTagOptions, leaveHooks, loadFavoritesNav, loadRecentNav, localWhen, makeIcon, meCanWrite, meUsername, mentionInto, paintStatus, paintVisibility, personLabel, propValueText, redrawAttachmentViews, roleText, setText, setWhenParts, shareBadge, shortWhen, show, spaceHref, splitTags, titleForInput, toLogin, watchAttachments, whileVisible, work, shared, loadEditorRuntime }));
 }
 
 function boot() {
@@ -3749,7 +3853,7 @@ function boot() {
           favorites: { star: navStar, ids: () => favoriteIds, onChange: (fn) => { favoriteListeners.push(fn); } },   // Q:F-12 U2 — 업무함 ★ = 사이드바 즐겨찾기의 같은 함수 · 같은 창구
           makeIcon: makeIcon, canWrite: () => meCanWrite, meName: () => meUsername || '', loadSpaces: loadSpaces, mountEditor: mountPaneEditor,
           // 카페 C4 — 검사 중 첨부 다시 묻기 · 편집기 그림 부품 다시 그리기 · 남긴 댓글의 멘션 표시(전체 화면과 같은 함수 한 벌)
-          watchAttachments: watchAttachments, redrawAttachments: redrawAttachmentViews, mentionInto: mentionInto,
+          watchAttachments: watchAttachments, redrawAttachments: redrawAttachmentViews, mentionInto: mentionInto, commentBodyInto: commentBodyInto,
           templateSave: () => pageTemplateSave   // Q:F-16 1차 — 작업 칸 더보기 「템플릿으로 저장」(창이 없는 화면이면 open 이 없다)
         });
         // 카페 C2 — 카페 부품(신고 · 이름표 · 관리자 화면 둘) · 「우리 공간」 셸의 관리 묶음(can_admin — 표시용)

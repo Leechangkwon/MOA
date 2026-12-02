@@ -31,8 +31,8 @@ use crate::context::{
     CommunityState,
 };
 use crate::shared_sql::{
-    community_page_is_anon, community_page_row, community_page_row_by_id, load_user_permissions,
-    PageRow,
+    community_page_is_anon, community_page_row, community_page_row_by_id,
+    community_page_rows_by_public_ids_nodoc, load_user_permissions, PageRow,
 };
 
 /// Maximum comment body length in characters.
@@ -41,6 +41,52 @@ const MAX_COMMENT_LEN: usize = 2000;
 const MAX_QUOTE_LEN: usize = 400;
 /// Maximum mention_status lookups per `comments_list` call.
 const MENTION_STATUS_MAX: usize = 20;
+/// Maximum linked page/task preview lookups per `comments_list` call.
+const LINK_PREVIEW_MAX: usize = 40;
+
+/// Extracts unique internal page/task UUIDs referenced in comment links (`/community/p/<uuid>`, `?task=<uuid>`).
+pub fn community_linked_uuids_in(text: &str) -> Vec<Uuid> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let rest = &bytes[i..];
+        let offset = if rest.len() >= 13 && rest[..13].eq_ignore_ascii_case(b"/community/p/") {
+            Some(13usize)
+        } else if rest.len() >= 6
+            && (rest[0] == b'?' || rest[0] == b'&')
+            && rest[1..6].eq_ignore_ascii_case(b"task=")
+        {
+            Some(6usize)
+        } else {
+            None
+        };
+
+        if let Some(off) = offset {
+            let start = i + off;
+            if start + 36 <= bytes.len() {
+                let boundary_ok = start + 36 == bytes.len()
+                    || !(bytes[start + 36].is_ascii_hexdigit() || bytes[start + 36] == b'-');
+                if boundary_ok {
+                    if let Ok(candidate) = std::str::from_utf8(&bytes[start..start + 36]) {
+                        if let Ok(uuid) = Uuid::parse_str(candidate) {
+                            if seen.insert(uuid) {
+                                out.push(uuid);
+                            }
+                            i = start + 36;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+
+    out
+}
 
 /// Database row for a single comment joined with author and parent UUID metadata.
 #[derive(Debug, Clone, FromRow)]
@@ -567,16 +613,25 @@ pub async fn comments_list(
 
     let mut mention_names: Vec<String> = Vec::new();
     let mut mention_seen: HashSet<String> = HashSet::new();
+    let mut linked_uuids: Vec<Uuid> = Vec::new();
+    let mut linked_seen: HashSet<Uuid> = HashSet::new();
     let mut items: Vec<Value> = Vec::with_capacity(rows.len());
 
     for c in &rows {
         let deleted = c.deleted_at.is_some();
         let hidden = c.hidden_at.is_some();
         let show_body = !deleted && (!hidden || c.author_id == session.user.id || can_hide);
-        if show_body && !is_anon {
-            for m in community_mentions_in(&c.body) {
-                if mention_names.len() < MENTION_STATUS_MAX && mention_seen.insert(m.clone()) {
-                    mention_names.push(m);
+        if show_body {
+            for u in community_linked_uuids_in(&c.body) {
+                if linked_uuids.len() < LINK_PREVIEW_MAX && linked_seen.insert(u) {
+                    linked_uuids.push(u);
+                }
+            }
+            if !is_anon {
+                for m in community_mentions_in(&c.body) {
+                    if mention_names.len() < MENTION_STATUS_MAX && mention_seen.insert(m.clone()) {
+                        mention_names.push(m);
+                    }
                 }
             }
         }
@@ -644,6 +699,44 @@ pub async fn comments_list(
         }
     }
 
+    let mut link_previews = Map::new();
+    if !linked_uuids.is_empty() {
+        if let Ok(linked_rows) =
+            community_page_rows_by_public_ids_nodoc(pool, &linked_uuids, &session.user).await
+        {
+            for lr in &linked_rows {
+                let target_auth_page = to_auth_page_row(lr);
+                if !decide_page_read(&auth_user, &target_auth_page, &perms).0 {
+                    continue;
+                }
+                let kind = if lr.db_self_id.is_some() && lr.db_self_purpose.is_some() {
+                    "project"
+                } else if lr.database_id.is_some() && lr.db_row_purpose.is_some() {
+                    "task"
+                } else {
+                    "doc"
+                };
+                let trimmed_title = lr.title.trim();
+                let title = if trimmed_title.is_empty() {
+                    "제목 없음"
+                } else {
+                    trimmed_title
+                };
+                let done = lr.status.as_deref() == Some("done") || lr.completed_at.is_some();
+                link_previews.insert(
+                    lr.public_id.to_string(),
+                    json!({
+                        "kind": kind,
+                        "title": title,
+                        "status": lr.status,
+                        "done": done,
+                        "project_id": lr.db_row_page_public_id.map(|u| u.to_string()),
+                    }),
+                );
+            }
+        }
+    }
+
     (
         StatusCode::OK,
         Json(json!({
@@ -651,6 +744,7 @@ pub async fn comments_list(
             "can_comment": can_comment,
             "can_hide": can_hide,
             "mention_status": Value::Object(mention_status),
+            "link_previews": Value::Object(link_previews),
         })),
     )
         .into_response()
@@ -2213,4 +2307,32 @@ pub async fn page_reads(
         })),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_unique_page_and_task_uuids_from_comment_links() {
+        let proj = "bb590727-c696-44d9-b23c-79226d2dfc67";
+        let task1 = "ef45dddb-8f32-44fa-94cc-9a8465490f53";
+        let task2 = "5bb19f12-4c28-46f2-9aad-9d2b3a9322d0";
+        let doc = "11111111-2222-3333-4444-555555555555";
+        let body = format!(
+            "연관: https://moa.qaredi.com/community/p/{proj}?task={task1}&focus=comments\n\
+             참고: /community/p/{proj}?task={task2}에서 이어서 확인하고 /community/p/{doc}. \
+             중복: https://moa.qaredi.com/community/p/{task1} 잘못된: /community/p/{doc}abc /community/p/not-a-uuid"
+        );
+        let got = community_linked_uuids_in(&body);
+        assert_eq!(
+            got,
+            vec![
+                Uuid::parse_str(proj).unwrap(),
+                Uuid::parse_str(task1).unwrap(),
+                Uuid::parse_str(task2).unwrap(),
+                Uuid::parse_str(doc).unwrap(),
+            ]
+        );
+    }
 }

@@ -1,20 +1,20 @@
-import { createDeferredEditor } from './editor-loader.js?v=ad7640be7e1d';
-import { renderDoc } from './doc-render.js?v=ad7640be7e1d';
+import { createDeferredEditor } from './editor-loader.js?v=0df6d1ffba65';
+import { renderDoc } from './doc-render.js?v=0df6d1ffba65';
 /** Page reading, properties, comments and history. Editing dependencies arrive only on demand. */
-import { hydrateDashboard } from './dashboard.js?v=ad7640be7e1d';
-import { buildSuggestionOps, createSuggestions, suggestionEqual } from './suggestions.js?v=ad7640be7e1d';
-import { createMentionInput } from './mention-input.js?v=ad7640be7e1d';
-import { createDatabaseView } from './database.js?v=ad7640be7e1d';
-import { createTemplateSave } from './templates.js?v=ad7640be7e1d';
-import { drawAutomationPage } from './automations.js?v=ad7640be7e1d';
-import { drawTrust } from './procedures.js?v=ad7640be7e1d';
-import { createPageExport } from './export.js?v=ad7640be7e1d';
-import { drawPageAi } from './ai.js?v=ad7640be7e1d';
-import { drawIntegrations } from './integrations.js?v=ad7640be7e1d';
-import { isAnon, personInto } from './cafe.js?v=ad7640be7e1d';
+import { hydrateDashboard } from './dashboard.js?v=0df6d1ffba65';
+import { buildSuggestionOps, createSuggestions, suggestionEqual } from './suggestions.js?v=0df6d1ffba65';
+import { createMentionInput } from './mention-input.js?v=0df6d1ffba65';
+import { createDatabaseView } from './database.js?v=0df6d1ffba65';
+import { createTemplateSave } from './templates.js?v=0df6d1ffba65';
+import { drawAutomationPage } from './automations.js?v=0df6d1ffba65';
+import { drawTrust } from './procedures.js?v=0df6d1ffba65';
+import { createPageExport } from './export.js?v=0df6d1ffba65';
+import { drawPageAi } from './ai.js?v=0df6d1ffba65';
+import { drawIntegrations } from './integrations.js?v=0df6d1ffba65';
+import { isAnon, personInto } from './cafe.js?v=0df6d1ffba65';
 
 export function initPage(deps) {
-  const { APP_BASE, BOARD_LEVEL_LABELS, BOARD_REASONS, COMMUNITY_BASE, GENERIC_ERROR, IS_CAFE, SHARE_LABELS, STATUS_LABELS, VISIBILITY_REASONS, allBoards, api, boardLevelBadge, body, cafe, clear, drafts, errorMessage, favoriteListeners, fillTagOptions, leaveHooks, loadFavoritesNav, loadRecentNav, localWhen, makeIcon, meCanWrite, meUsername, mentionInto, paintStatus, paintVisibility, personLabel, propValueText, redrawAttachmentViews, roleText, setText, setWhenParts, shareBadge, shortWhen, show, spaceHref, splitTags, titleForInput, toLogin, watchAttachments, whileVisible, work, shared, loadEditorRuntime } = deps;
+  const { APP_BASE, BOARD_LEVEL_LABELS, BOARD_REASONS, COMMUNITY_BASE, GENERIC_ERROR, IS_CAFE, SHARE_LABELS, STATUS_LABELS, VISIBILITY_REASONS, allBoards, api, boardLevelBadge, body, cafe, clear, commentBodyInto, drafts, errorMessage, favoriteListeners, fillTagOptions, leaveHooks, loadFavoritesNav, loadRecentNav, localWhen, makeIcon, meCanWrite, meUsername, mentionInto, paintStatus, paintVisibility, personLabel, propValueText, redrawAttachmentViews, roleText, setText, setWhenParts, shareBadge, shortWhen, show, spaceHref, splitTags, titleForInput, toLogin, watchAttachments, whileVisible, work, shared, loadEditorRuntime } = deps;
   let ATOM_TYPES, BLOCK_TYPES, Decoration, DecorationSet, EditorState, EditorView, Plugin, TextSelection, atomDialogFor, atomEditCommand, baseKeymap, blockDialogFor, blockHandles, blockKeymapFor, buildInputRules, chainCommands, clipboardDomParser, commandBackspace, commandCodeEnter, commandEnter, commandShiftEnter, createToolbar, createUploads, dropCursor, editorDomParser, fromDoc, gapCursor, history, imageViews, imageWidthKeys, keymap, liveToc, mdLabel, redo, schema, suggestionTypeAllowed, toDoc, todoToggle, undo, uniqueBlockIds, uuid4;
 
   const meta = document.getElementById('page-meta');
@@ -1119,12 +1119,16 @@ export function initPage(deps) {
   const COMMENT_URL_SPLIT = /(https?:\/\/[^\s<>"'「」『』\u3131-\u318e\uac00-\ud7a3]+)/;
   const COMMENT_URL_TAIL = /[.,;:!?)\]}'"。、…]+$/;
   let commentMentions = {};
+  let commentLinks = {};
   function linkifyInto(el, text) {
+    if (typeof commentBodyInto === 'function') {
+      commentBodyInto(el, text, commentMentions, commentLinks, null);
+      return;
+    }
     const parts = String(text).split(COMMENT_URL_SPLIT);
     for (let i = 0; i < parts.length; i++) {
       const piece = parts[i];
       if (piece === '') { continue; }
-      // 카페 C4 — 주소가 아닌 글자 조각의 `@아이디` 는 입력 칸과 같은 확인 표시(작업 칸 댓글과 같은 함수 mentionInto)
       if (i % 2 === 0) { mentionInto(el, piece, commentMentions); continue; }
       let raw = piece;
       let tail = '';
@@ -1132,12 +1136,10 @@ export function initPage(deps) {
       if (cut !== raw) { tail = raw.slice(cut.length); raw = cut; }
       let url = null;
       try { url = new URL(raw); } catch (e) { url = null; }
-      // 아이디·비밀번호가 든 주소(`https://좋은곳@다른곳`)는 보이는 글자와 가는 곳이 달라 보일 수 있어 글자로 둔다
       if (!url || (url.protocol !== 'https:' && url.protocol !== 'http:') || url.hostname === '' || url.username !== '' || url.password !== '') {
         el.appendChild(document.createTextNode(piece));
         continue;
       }
-      // 클래스 없는 글 속 링크 — 터치 넓힘(app.css 끝 `a[class]`)이 윗줄·아랫줄 글자를 덮지 않게(DESIGN 4장 「글 속 링크는 규칙 밖」). 모양은 community.css
       const a = document.createElement('a');
       a.setAttribute('href', url.href);
       a.setAttribute('rel', 'noopener noreferrer');
@@ -1274,6 +1276,8 @@ export function initPage(deps) {
       // 카페 C4 — 남긴 댓글의 `@아이디` 확인 지도(서버 판정 — 이 목록에 나온 아이디만)
       commentMentions = result.data.mention_status && typeof result.data.mention_status === 'object' && !Array.isArray(result.data.mention_status)
         ? result.data.mention_status : {};
+      commentLinks = result.data.link_previews && typeof result.data.link_previews === 'object' && !Array.isArray(result.data.link_previews)
+        ? result.data.link_previews : {};
       clear(commentsList);
       // 첫 댓글 → 그 아래 답글 순으로(창구는 시각 순으로 준다)
       const replies = new Map();
