@@ -2,7 +2,7 @@
 // Quarter/Month/Week scale switching, Today scroll, and collapsible No-Due list.
 // Built strictly with DOM createElement / createElementNS (DOM API only, zero inline style attributes).
 
-import { dayText, shifted } from './calendar.js?v=a4bce7841434';
+import { dayText, shifted } from './calendar.js?v=ad7640be7e1d';
 
 function clear(node) {
   while (node && node.firstChild) node.removeChild(node.firstChild);

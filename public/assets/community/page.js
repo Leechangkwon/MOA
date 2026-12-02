@@ -1,17 +1,17 @@
-import { createDeferredEditor } from './editor-loader.js?v=a4bce7841434';
-import { renderDoc } from './doc-render.js?v=a4bce7841434';
+import { createDeferredEditor } from './editor-loader.js?v=ad7640be7e1d';
+import { renderDoc } from './doc-render.js?v=ad7640be7e1d';
 /** Page reading, properties, comments and history. Editing dependencies arrive only on demand. */
-import { hydrateDashboard } from './dashboard.js?v=a4bce7841434';
-import { buildSuggestionOps, createSuggestions, suggestionEqual } from './suggestions.js?v=a4bce7841434';
-import { createMentionInput } from './mention-input.js?v=a4bce7841434';
-import { createDatabaseView } from './database.js?v=a4bce7841434';
-import { createTemplateSave } from './templates.js?v=a4bce7841434';
-import { drawAutomationPage } from './automations.js?v=a4bce7841434';
-import { drawTrust } from './procedures.js?v=a4bce7841434';
-import { createPageExport } from './export.js?v=a4bce7841434';
-import { drawPageAi } from './ai.js?v=a4bce7841434';
-import { drawIntegrations } from './integrations.js?v=a4bce7841434';
-import { isAnon, personInto } from './cafe.js?v=a4bce7841434';
+import { hydrateDashboard } from './dashboard.js?v=ad7640be7e1d';
+import { buildSuggestionOps, createSuggestions, suggestionEqual } from './suggestions.js?v=ad7640be7e1d';
+import { createMentionInput } from './mention-input.js?v=ad7640be7e1d';
+import { createDatabaseView } from './database.js?v=ad7640be7e1d';
+import { createTemplateSave } from './templates.js?v=ad7640be7e1d';
+import { drawAutomationPage } from './automations.js?v=ad7640be7e1d';
+import { drawTrust } from './procedures.js?v=ad7640be7e1d';
+import { createPageExport } from './export.js?v=ad7640be7e1d';
+import { drawPageAi } from './ai.js?v=ad7640be7e1d';
+import { drawIntegrations } from './integrations.js?v=ad7640be7e1d';
+import { isAnon, personInto } from './cafe.js?v=ad7640be7e1d';
 
 export function initPage(deps) {
   const { APP_BASE, BOARD_LEVEL_LABELS, BOARD_REASONS, COMMUNITY_BASE, GENERIC_ERROR, IS_CAFE, SHARE_LABELS, STATUS_LABELS, VISIBILITY_REASONS, allBoards, api, boardLevelBadge, body, cafe, clear, drafts, errorMessage, favoriteListeners, fillTagOptions, leaveHooks, loadFavoritesNav, loadRecentNav, localWhen, makeIcon, meCanWrite, meUsername, mentionInto, paintStatus, paintVisibility, personLabel, propValueText, redrawAttachmentViews, roleText, setText, setWhenParts, shareBadge, shortWhen, show, spaceHref, splitTags, titleForInput, toLogin, watchAttachments, whileVisible, work, shared, loadEditorRuntime } = deps;

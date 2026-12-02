@@ -44,6 +44,10 @@
   --size-normal: 15px;
   --size-large:  18px;
   --size-xlarge: 22px;
+
+  /* 고정 슬롯 대시보드 높이 (DESIGN 2.41) */
+  --widget-h-md: 360px;
+  --widget-h-sm: 220px;
 }
 
 :root[data-theme="dark"] {
@@ -1785,37 +1789,169 @@ a.asana-stat-pill:hover { color: var(--accent-dark); text-decoration: none; }
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 16px;
-  align-items: start;
+  align-items: stretch;
 }
-@media (min-width: 960px) {
-  .asana-home-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
+.asana-widget[hidden] { display: none !important; }
 .asana-widget {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  min-height: 290px;
-  padding: 16px 18px;
+  gap: 0;
+  padding: 14px 18px 10px;
+  overflow: hidden;
+  box-sizing: border-box;
 }
-.asana-widget.is-collapsed { min-height: 0; }
-.asana-widget > .toolbar {
-  padding: 0 0 6px;
+@media (min-width: 960px) {
+  .asana-home-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .asana-widget {
+    height: var(--widget-h-md);
+    min-height: var(--widget-h-md);
+    max-height: var(--widget-h-md);
+  }
+  .asana-widget--sm {
+    height: var(--widget-h-sm);
+    min-height: var(--widget-h-sm);
+    max-height: var(--widget-h-sm);
+  }
+  .asana-widget.is-wide { grid-column: 1 / -1; }
+}
+@media (min-width: 720px) and (max-width: 959.98px) {
+  .asana-widget {
+    height: var(--widget-h-md);
+    min-height: var(--widget-h-md);
+    max-height: var(--widget-h-md);
+  }
+  .asana-widget [data-widget-span] { display: none; }
+}
+.asana-widget__head {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.asana-widget__head > .toolbar {
+  padding: 0;
   margin: 0;
+  min-height: 32px;
+}
+.asana-widget__head:has(> .asana-widget-tabs) {
+  padding-bottom: 0;
+  border-bottom: 0;
 }
 .asana-widget-tabs {
   display: flex;
   align-items: center;
   gap: 4px;
   border-bottom: 1px solid var(--line);
-  margin-top: -4px;
+  margin: 0;
+}
+.asana-widget__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  padding: 4px 0;
+}
+.asana-widget__empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100%;
+  margin: 0;
+  padding: 20px 12px;
+  text-align: center;
+  box-sizing: border-box;
+}
+.asana-widget__empty[hidden] { display: none; }
+.asana-widget__foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 32px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.asana-stat-pill strong,
+.asana-widget .badge,
+.asana-widget .task-row__cell--due,
+.asana-widget .progress__text,
+.kpi-card__val {
+  font-variant-numeric: tabular-nums;
+}
+.asana-widget .task-row__cell--more:empty { display: none; }
+.asana-widget .task-inbox__line .task-row__title { flex: 1 1 auto; }
+@media (min-width: 720px) {
+  .asana-widget:not(.is-wide) .task-inbox__line {
+    grid-template-columns: minmax(0, 6.75rem) minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+  .asana-widget:not(.is-wide) .task-inbox__line > .task-row__aux,
+  .asana-widget:not(.is-wide) .task-inbox__line > .task-row__main > .task-row__aux {
+    display: none;
+  }
+  .asana-widget:not(.is-wide) .task-row:not(.task-inbox__row):not(.task-list--compact) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 6.5rem) auto;
+    gap: 8px;
+  }
+  .asana-widget:not(.is-wide) .task-row:not(.task-inbox__row) > .task-row__main > :is(.task-row__aux, .badge, .task-comment-link) {
+    display: none;
+  }
+  .asana-widget:not(.is-wide) .asana-project-grid > .card-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+}
+.asana-layout-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+}
+.asana-layout-item__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.asana-layout-item__controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.asana-layout-item__select {
+  height: 32px;
+  min-height: 32px;
+  padding: 0 24px 0 8px;
+  font-size: 13px;
 }
 .asana-inbox-unread .task-row__title { font-weight: 700; }
 
+@media (max-width: 719.98px) {
+  .asana-widget {
+    height: auto;
+    min-height: 0;
+    max-height: none;
+    padding: 14px;
+  }
+  .asana-widget__body { max-height: 320px; }
+  .asana-widget__empty { min-height: 5.5rem; }
+  .asana-widget [data-widget-span] { display: none; }
+}
 @media (max-width: 719.98px), (pointer: coarse) {
   .gantt-split { grid-template-columns: minmax(0, 1fr); }
   .cal-layout { grid-template-columns: minmax(0, 1fr); }
   .inbox-item { flex-direction: column; align-items: flex-start; }
   .project-tab { min-height: 44px; height: 44px; }
   .task-comment-link, .task-due-clear { min-height: 44px; min-width: 32px; }
-  .asana-widget { min-height: 0; padding: 14px; }
+  .asana-layout-item__select { min-height: 44px; height: 44px; }
 }

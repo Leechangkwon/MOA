@@ -1,5 +1,5 @@
 /** Editing-only toolkit. Loaded on an explicit edit action; no shell boot side effects. */
-import { createTableEditor } from './table-editor.js?v=a4bce7841434';
+import { createTableEditor } from './table-editor.js?v=ad7640be7e1d';
 import { EditorState, NodeSelection, Plugin, PluginKey, TextSelection } from './vendor/pm/prosemirror-state.js?v=48553ed948f7';
 import { Decoration, DecorationSet, EditorView } from './vendor/pm/prosemirror-view.js?v=48553ed948f7';
 import { keymap } from './vendor/pm/prosemirror-keymap.js?v=48553ed948f7';
@@ -8,10 +8,10 @@ import { baseKeymap, chainCommands } from './vendor/pm/prosemirror-commands.js?v
 import { InputRule, inputRules, textblockTypeInputRule } from './vendor/pm/prosemirror-inputrules.js?v=48553ed948f7';
 import { dropCursor } from './vendor/pm/prosemirror-dropcursor.js?v=48553ed948f7';
 import { gapCursor } from './vendor/pm/prosemirror-gapcursor.js?v=48553ed948f7';
-import { suggestionTypeAllowed } from './suggestions.js?v=a4bce7841434';
-import { embedHost, imageWidthPct, renderDoc, renderFileBlock } from './doc-render.js?v=a4bce7841434';
-import { BLOCK_TYPES, COLORS, clipboardDomParser, colorAllowed, editorDomParser, fromDoc, mentionAllowed, schema, schemeOkForEditor, toDoc, uuid4 } from './editor-schema.js?v=a4bce7841434';
-import { loadAutomations } from './automations.js?v=a4bce7841434';
+import { suggestionTypeAllowed } from './suggestions.js?v=ad7640be7e1d';
+import { embedHost, imageWidthPct, renderDoc, renderFileBlock } from './doc-render.js?v=ad7640be7e1d';
+import { BLOCK_TYPES, COLORS, clipboardDomParser, colorAllowed, editorDomParser, fromDoc, mentionAllowed, schema, schemeOkForEditor, toDoc, uuid4 } from './editor-schema.js?v=ad7640be7e1d';
+import { loadAutomations } from './automations.js?v=ad7640be7e1d';
 
 export function createEditorRuntime(deps) {
   const { APP_BASE, ATT_UUID_RE, COMMUNITY_BASE, GENERIC_ERROR, UPLOAD_IMAGE_MIMES, api, attachmentPreviews, body, clear, currentPageId, errorMessage, liveImageViews, makeIcon, personLabel, readJson, readPreview, sendAttachment, setText, show, toLogin, watchAttachments, shared } = deps;

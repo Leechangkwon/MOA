@@ -25,25 +25,33 @@
     - 업무 홈(`/community/`): 중앙 히어로 + 날짜·통계 알약(`#work-home-stats`) + 2열 Asana 위젯 그리드(`.asana-home-grid`: 내 작업 `[예정|기한 초과|완료됨]` 서브탭, 내 프로젝트, 내가 배정한 작업, 수신함 활동 미리보기)
     - 내 작업(`/community/my-tasks`): 3단 Asana 계층(헤더 → 36px 탭 바 → 48px 도구막대), 기본 `개인 섹션`(`personal`) 5열 스프레드시트 격자(`.asana-sheet`: 작업 이름·마감일·프로젝트·상태 알약·섹션 이동), 보드 카드 완료 체크·인라인 추가 지원
     - 프로젝트(`/community/p/{id}`): 레거시 DB 바 숨김(`.db-legacy-head`), 탭 바 아래 `#project-toolbar-slot` 고정 배치, 동기 `목록` 기본 뷰 선택(첫 페인트 표 깜빡임 제거), `개요` 첫 탭·`+ 탭 추가` 통일, 섹션 추가 API 페이로드(`{ options, version }`) 및 묶기(`섹션`/`상태`/`담당자`) 연동, 5열 스프레드시트 세로 격자선·인라인 상태 알약(`.asana-status-pill`), 우측 Split 패널 Sticky 헤더(`56px`) 및 `[✓ 완료 표시]`/`[✓ 완료됨]` 강조 버튼(`.asana-complete-btn`)
+  - UI/디자인 지침 보완 — 고정 슬롯 대시보드 · 공간 항상성 (3차):
+    - `DESIGN.md`: `2.41 고정 슬롯 대시보드 · 공간 항상성` 신설, 6장 체크리스트 및 8장 변경 이력 추가
+    - `rust/crates/moa-community/src/shell_views.rs`: 업무 홈 4개 위젯(`tasks`, `projects`, `delegated`, `inbox`)의 개별 `접기` 아코디언 제거, 3구역 고정 구조(`.asana-widget__head`, `.asana-widget__body`, `.asana-widget__foot`), 헤더 `전폭/반폭` 전환(`data-widget-span`), 상단 `위젯 설정` 버튼(`#work-home-layout-btn`) 및 native `<dialog id="work-home-layout-dialog">` 추가
+    - `public/assets/community/community.css`: `--widget-h-md: 360px` / `--widget-h-sm: 220px` 고정 높이 슬롯, `scrollbar-gutter: stable` 본문 단독 스크롤, 반폭(`:not(.is-wide)`) 한 줄 3요소 열 예산(제목 우선 ≥60%), `tabular-nums`, 모바일(`<720px`) 단일 열 폴백 및 44px 터치 대상
+    - `public/assets/community/work.js`: `docSpaceLabel`·`assignedByLabel` 추가로 `doc_space`/`assigned_by` `[object Object]` 직렬화 결함 수정, 행 툴팁(`line.title`) 보강, 목록 제한 상향(`25`·`15`), 바닥 요약 갱신, 계정별 `localStorage`(`moa:work-home-layout:v1:<user>`) 위젯 배치 제어·최소 1개 노출 가드·기본 복원 구현
+    - JS 자산 해시 갱신 (`ad7640be7e1d`): `public/assets/community/{dashboard,database,editor-runtime,editor,gantt,page,suggestions,table-editor,templates,work}.js`, `public/assets/messenger.js`
 
 ## 검사
 
-- **Rust 단위/통합 테스트**: `RUSTFLAGS="-D warnings" cargo test --workspace` — 종료 0 (`111 passed; 0 failed`: `moa-community` 48, `moa-core` 38, `moa-db` 0, `moa-mcp` 9, `moa-server` 4, `moa_cli` 1, `moa-web` 11)
-- **릴리스 빌드**: `cargo build --release --bins` — 종료 0
+- **Rust 단위/통합 테스트 (3차 최종)**: `RUSTFLAGS="-D warnings" cargo test --workspace` — 종료 0 (`111 passed; 0 failed`: `moa-community` 48, `moa-core` 38, `moa-db` 0, `moa-mcp` 9, `moa-server` 4, `moa_cli` 1, `moa-web` 11)
+- **릴리스 빌드 (3차 최종)**: `cargo build --release --bins` — 종료 0
 - **보안·정적 린트**: `bash /srv/moa/scripts/security_lint.sh /srv/moa` — 종료 0 (`금지 패턴 0건`)
 - **JS 자산 해시·위키·정합성**:
-  - `/srv/moa/rust/target/release/moa_cli asset-version --check --root /srv/moa` — 종료 0 (`부품 버전 a4bce7841434 · ProseMirror 버전 48553ed948f7 · 파일 50개 · 상대 import 100개 · 폴더 밖 진입 1개`)
+  - `/usr/local/bin/moa_cli asset-version --check --root /srv/moa` — 종료 0 (`부품 버전 ad7640be7e1d · ProseMirror 버전 48553ed948f7 · 파일 50개 · 상대 import 100개 · 폴더 밖 진입 1개`)
   - `/usr/local/bin/moa_cli wiki-check --root /srv/moa` — 종료 0 (`통과, 글 71편`)
-  - `/usr/local/bin/moa_cli consistency-check --strict` — 종료 0 (`불일치 0건`)
-- **격리 DB(`tbox_re_asana_test`) 2회 멱등 마이그레이션 & 최소 권한 차단 & 시나리오 01~10**:
-  - `2026-12-02_asana_work_ux.sql` 2회 연속 적용(`ON_ERROR_STOP=1`) + `db/community/grants.sql` 통과
-  - `SET ROLE tbox_app` 거부 확인 (`project_messages` `DELETE`, `page_property_events`/`project_status_updates`/`portfolio_events` `UPDATE`·`DELETE` 모두 permission denied)
-  - 임시 서버(`127.0.0.1:18080`) HTTP 수용 시나리오 `01~10` 전부 `PASS` (`ALL SCENARIOS 01-10 PASSED!`, 2차 개편 HTML DOM `tpl-icon-inbox`·`asana-home-grid`·`my-tasks-toolbar`·`my-tasks-head`·`personal selected`·`project-toolbar-slot`·`asana-sheet` 포함 확인)
+  - `/usr/local/bin/moa_cli consistency-check --strict` — 종료 0 (`DB 행 179개 / 저장소 파일 131개 / 검사 265건 · 불일치 0건`)
+- **격리 DB(`tbox_re_layout_test`, `127.0.0.1:18080`) Playwright E2E 레이아웃 안정성 검증 (3차 최종)**:
+  - 데스크톱 `1440×900`: 4개 위젯 모두 `360px` 고정 높이(`top: 264/640`, `width: 568px`), `예정`(`scrollHeight 603 > clientHeight 222`) ↔ `기한 초과` ↔ `완료됨` 탭 전환 시 4개 카드 `getBoundingClientRect()` 변동 `0px`, `[object Object]` 노출 `0건`, 반폭 작업 제목 최소 폭 `282.2px`, `전폭`(`1152px`) 전환 및 `위젯 설정` 순서·폭 변경 새로고침 후 `localStorage` 복원·초기화 통과, 앱 JS `pageerror` `0건` (격리 HTTP 환경의 passkey WebAuthn 503 제외)
+  - 모바일 `390×844`: 가로 오버플로우 `0px` (`scrollWidth 390 == innerWidth 390`), `[object Object]` `0건`
+  - 검증 후 임시 서버·`tbox_re_layout_test` DB·임시 파일 정리 완료
+- **격리 DB(`tbox_re_asana_test`) 2차 수용 검증 (기준선 유지)**:
+  - `2026-12-02_asana_work_ux.sql` 2회 연속 적용(`ON_ERROR_STOP=1`) + `db/community/grants.sql` + 최소 권한 거부(`SET ROLE tbox_app`) + HTTP 시나리오 `01~10 PASS`
 - **실서버(`127.0.0.1:8080` & `https://moa.qaredi.com`) 스모크**:
-  - 로컬 HTTP 12종 및 HTTPS `moa.qaredi.com` (`/tbox/login`, `app.css`, `community.css`, `work.js`, `database.js`) HTTP `200` 확인 및 `.asana-sheet`·`asana-complete-btn`·`project-toolbar-slot` 실제 서빙 확인
+  - `moa-rust.service` `active`, `tbox_re` DB 행 보존(`11|108|14|6|1|0|156|18|3`), `https://moa.qaredi.com/tbox/login`, `/tbox/assets/community/community.css?v=ad7640be7e1d`, `/tbox/assets/community/work.js?v=ad7640be7e1d` HTTP `200` 및 신규 규칙/함수 서빙 확인
 - **미검증 항목**:
-  - `node --check`: Windows/WSL 환경 모두 `node` 바이너리가 없어 2차 개편 직후 단독 구문 검사는 미실행(`moa_cli asset-version --check`로 50개 모듈 import 스캔 통과)
-  - 실물 모바일 단말(Android/iOS) 및 로그인 상태 실브라우저 시각·인터랙션 회귀(6개 테마, 터치 드래그, 간트 스크롤)는 헤드리스 HTTP 검증 범위 밖으로 미실시
+  - 실물 모바일 단말(Android/iOS) · Safari · OS 글자 확대 · 스크린리더 실검증 미실시
+  - 로그인 상태 실서버(`https://moa.qaredi.com/community/`) 브라우저 시각 확인은 사용자 세션 범위라 격리 합성 DB(`127.0.0.1:18080`) Playwright 검증으로 대체함
 
 ## 서버 적용
 

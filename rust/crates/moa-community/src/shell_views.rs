@@ -886,13 +886,14 @@ pub async fn work_home_page(
         ""
     };
 
+    let proj_count = projects.len();
     let projects_body = if projects.is_empty() {
         let msg = if can_write {
             "아직 프로젝트가 없어요. 「＋ 프로젝트」로 섹션과 보기가 갖춰진 프로젝트를 만들어 보세요."
         } else {
             "볼 수 있는 프로젝트가 없어요."
         };
-        format!(r#"        <p class="muted">{msg}</p>"#)
+        format!(r#"        <p class="asana-widget__empty muted">{msg}</p>"#)
     } else {
         let mut cards = String::from(r#"        <div class="card-grid">"#);
         cards.push('\n');
@@ -949,6 +950,9 @@ pub async fn work_home_page(
           <a id="work-home-docs" class="btn btn--quiet" href="/community/workspace">
             <span class="icon" data-icon="files"></span><span>내 문서</span>
           </a>
+          <button id="work-home-layout-btn" type="button" class="btn btn--quiet" aria-haspopup="dialog">
+            <span class="icon" data-icon="grid"></span><span>위젯 설정</span>
+          </button>
 {add_btn}        </div>
       </header>
 
@@ -959,67 +963,109 @@ pub async fn work_home_page(
         <a id="work-home-notice-link" href="/community/"></a>
       </p>
 
-      <div class="asana-home-grid">
+      <div id="work-home-grid" class="asana-home-grid">
         <section id="work-home-tasks" class="panel asana-widget" aria-labelledby="work-home-tasks-title" data-widget-key="tasks">
-          <div class="toolbar">
-            <h2 id="work-home-tasks-title" class="panel__title">내 작업</h2>
-            <div class="toolbar__actions">
-              <a id="work-home-all" class="btn btn--quiet btn--small" href="/community/my-tasks">모두 보기</a>
-              <button type="button" class="btn btn--quiet btn--small" data-widget-toggle="tasks" aria-expanded="true">접기</button>
+          <div class="asana-widget__head">
+            <div class="toolbar">
+              <h2 id="work-home-tasks-title" class="panel__title">내 작업</h2>
+              <div class="toolbar__actions">
+                <button type="button" class="btn btn--quiet btn--small" data-widget-span="tasks" aria-pressed="false" aria-label="내 작업 전폭으로 넓히기">전폭</button>
+              </div>
+            </div>
+            <div class="asana-widget-tabs" role="tablist" aria-label="내 작업 분류">
+              <button type="button" class="project-tab is-active" role="tab" data-home-task-tab="upcoming" aria-selected="true">예정</button>
+              <button type="button" class="project-tab" role="tab" data-home-task-tab="overdue" aria-selected="false">기한 초과</button>
+              <button type="button" class="project-tab" role="tab" data-home-task-tab="completed" aria-selected="false">완료됨</button>
             </div>
           </div>
-          <div class="asana-widget-tabs" role="tablist" aria-label="내 작업 분류">
-            <button type="button" class="project-tab is-active" role="tab" data-home-task-tab="upcoming" aria-selected="true">예정</button>
-            <button type="button" class="project-tab" role="tab" data-home-task-tab="overdue" aria-selected="false">기한 초과</button>
-            <button type="button" class="project-tab" role="tab" data-home-task-tab="completed" aria-selected="false">완료됨</button>
-          </div>
-          <section class="task-list task-inbox" aria-label="내 작업 요약" data-widget-body="tasks">
+          <section class="asana-widget__body task-list task-inbox" aria-label="내 작업 요약" data-widget-body="tasks">
             <ul id="work-home-rows" class="task-list__rows"></ul>
-            <p id="work-home-empty" class="muted" hidden></p>
+            <p id="work-home-empty" class="asana-widget__empty muted" hidden></p>
           </section>
+          <div class="asana-widget__foot">
+            <span id="work-home-tasks-summary" class="muted">예정 0건</span>
+            <a id="work-home-all" class="btn btn--quiet btn--small" href="/community/my-tasks">모두 보기</a>
+          </div>
         </section>
 
         <section id="work-projects" class="panel asana-widget" aria-labelledby="work-projects-title" data-widget-key="projects">
-          <div class="toolbar">
-            <h2 id="work-projects-title" class="panel__title">내 프로젝트</h2>
-            <div class="toolbar__actions">
-{new_project_btn}              <button type="button" class="btn btn--quiet btn--small" data-widget-toggle="projects" aria-expanded="true">접기</button>
+          <div class="asana-widget__head">
+            <div class="toolbar">
+              <h2 id="work-projects-title" class="panel__title">내 프로젝트</h2>
+              <div class="toolbar__actions">
+{new_project_btn}                <button type="button" class="btn btn--quiet btn--small" data-widget-span="projects" aria-pressed="false" aria-label="내 프로젝트 전폭으로 넓히기">전폭</button>
+              </div>
             </div>
           </div>
-          <div class="asana-project-grid" data-widget-body="projects">
+          <div class="asana-widget__body asana-project-grid" data-widget-body="projects">
 {projects_body}
-            <p class="help">진행률은 내가 볼 수 있는 작업만 세요 — 사람마다 숫자가 다를 수 있어요.</p>
+          </div>
+          <div class="asana-widget__foot">
+            <span id="work-projects-summary" class="muted">진행률은 내가 볼 수 있는 작업만 세요 ({proj_count}개)</span>
+            <a class="btn btn--quiet btn--small" href="/community/workspace">문서 · 공간</a>
           </div>
         </section>
 
         <section id="work-home-delegated" class="panel asana-widget" aria-labelledby="work-home-delegated-title" data-widget-key="delegated">
-          <div class="toolbar">
-            <h2 id="work-home-delegated-title" class="panel__title">내가 배정한 작업</h2>
-            <div class="toolbar__actions">
-              <span id="work-home-delegated-count" class="badge" hidden>0</span>
-              <button type="button" class="btn btn--quiet btn--small" data-widget-toggle="delegated" aria-expanded="true">접기</button>
+          <div class="asana-widget__head">
+            <div class="toolbar">
+              <h2 id="work-home-delegated-title" class="panel__title">내가 배정한 작업</h2>
+              <div class="toolbar__actions">
+                <span id="work-home-delegated-count" class="badge" hidden>0</span>
+                <button type="button" class="btn btn--quiet btn--small" data-widget-span="delegated" aria-pressed="false" aria-label="내가 배정한 작업 전폭으로 넓히기">전폭</button>
+              </div>
             </div>
           </div>
-          <section class="task-list" aria-label="위임한 작업" data-widget-body="delegated">
+          <section class="asana-widget__body task-list" aria-label="위임한 작업" data-widget-body="delegated">
             <ul id="work-home-delegated-rows" class="task-list__rows"></ul>
-            <p id="work-home-delegated-empty" class="muted" hidden></p>
+            <p id="work-home-delegated-empty" class="asana-widget__empty muted" hidden></p>
           </section>
+          <div class="asana-widget__foot">
+            <span id="work-home-delegated-summary" class="muted">미완료 0건</span>
+            <a class="btn btn--quiet btn--small" href="/community/my-tasks">내 작업 보기</a>
+          </div>
         </section>
 
         <section id="work-home-inbox-preview" class="panel asana-widget" aria-labelledby="work-home-inbox-title" data-widget-key="inbox">
-          <div class="toolbar">
-            <h2 id="work-home-inbox-title" class="panel__title">수신함 활동</h2>
-            <div class="toolbar__actions">
-              <a class="btn btn--quiet btn--small" href="/community/inbox">수신함 열기</a>
-              <button type="button" class="btn btn--quiet btn--small" data-widget-toggle="inbox" aria-expanded="true">접기</button>
+          <div class="asana-widget__head">
+            <div class="toolbar">
+              <h2 id="work-home-inbox-title" class="panel__title">수신함 활동</h2>
+              <div class="toolbar__actions">
+                <button type="button" class="btn btn--quiet btn--small" data-widget-span="inbox" aria-pressed="false" aria-label="수신함 활동 전폭으로 넓히기">전폭</button>
+              </div>
             </div>
           </div>
-          <section class="task-list" aria-label="최근 수신함 알림" data-widget-body="inbox">
+          <section class="asana-widget__body task-list" aria-label="최근 수신함 알림" data-widget-body="inbox">
             <ul id="work-home-inbox-rows" class="task-list__rows"></ul>
-            <p id="work-home-inbox-empty" class="muted" hidden></p>
+            <p id="work-home-inbox-empty" class="asana-widget__empty muted" hidden></p>
           </section>
+          <div class="asana-widget__foot">
+            <span id="work-home-inbox-summary" class="muted">안 읽음 0건</span>
+            <a class="btn btn--quiet btn--small" href="/community/inbox">수신함 열기</a>
+          </div>
         </section>
       </div>
+
+      <dialog id="work-home-layout-dialog" class="modal modal--form" aria-labelledby="work-home-layout-title">
+        <div class="modal__head">
+          <h2 id="work-home-layout-title" class="modal__title">위젯 설정</h2>
+          <button class="btn btn--icon btn--plain" type="button" data-home-layout-close aria-label="닫기">
+            <span class="icon" data-icon="x"></span>
+          </button>
+        </div>
+        <div class="modal__body">
+          <p class="muted">업무 홈 위젯의 표시 여부, 순서, 폭(반폭·전폭)을 조정합니다.</p>
+          <div class="toolbar">
+            <button id="work-home-layout-reset" type="button" class="btn btn--quiet btn--small">기본 배치로 되돌리기</button>
+          </div>
+          <p id="work-home-layout-msg" class="msg" role="alert" aria-live="polite"></p>
+          <ul id="work-home-layout-list" class="list" aria-label="업무 홈 위젯 목록"></ul>
+        </div>
+        <div class="form-actions">
+          <button type="button" class="btn btn--quiet" data-home-layout-close>닫기</button>
+          <button id="work-home-layout-save" type="button" class="btn">적용하기</button>
+        </div>
+      </dialog>
     </div>
     <aside id="task-pane" class="task-pane" aria-label="작업 상세" hidden></aside>"##
     );
