@@ -320,6 +320,9 @@ export function buildProjectToolbar(opts) {
     onSearchChange,
     onSaveView,
     activeFilter,
+    activeSort,
+    activeGroup,
+    searchTerm,
   } = opts || {};
 
   const bar = el('div', 'list-toolbar');
@@ -361,14 +364,14 @@ export function buildProjectToolbar(opts) {
     o.value = val;
     filterSelect.appendChild(o);
   }
-  if (activeFilter === 'incomplete') filterSelect.value = 'incomplete';
+  if (activeFilter) filterSelect.value = activeFilter;
   filterSelect.addEventListener('change', () => {
     const v = filterSelect.value;
-    if (v === 'all') onApplyFilter(null);
-    else if (v === 'incomplete') onApplyFilter({ and: [{ prop: 'status', op: 'ne', value: 'done' }] });
-    else if (v === 'completed') onApplyFilter({ and: [{ prop: 'status', op: 'eq', value: 'done' }] });
-    else if (v === 'mine' && meUsername) onApplyFilter({ and: [{ prop: 'assignee', op: 'eq', value: meUsername }] });
-    else if (v === 'no_due') onApplyFilter({ and: [{ prop: 'due', op: 'empty' }] });
+    if (v === 'all') onApplyFilter(null, v);
+    else if (v === 'incomplete') onApplyFilter({ and: [{ prop: 'status', op: 'ne', value: 'done' }] }, v);
+    else if (v === 'completed') onApplyFilter({ and: [{ prop: 'status', op: 'eq', value: 'done' }] }, v);
+    else if (v === 'mine' && meUsername) onApplyFilter({ and: [{ prop: 'assignee', op: 'eq', value: meUsername }] }, v);
+    else if (v === 'no_due') onApplyFilter({ and: [{ prop: 'due', op: 'empty' }] }, v);
   });
   right.appendChild(filterSelect);
 
@@ -386,12 +389,13 @@ export function buildProjectToolbar(opts) {
     o.value = val;
     sortSelect.appendChild(o);
   }
+  if (activeSort) sortSelect.value = activeSort;
   sortSelect.addEventListener('change', () => {
     if (sortSelect.value === 'default') {
-      onApplySort(null);
+      onApplySort(null, 'default');
     } else {
       const [prop, dir] = sortSelect.value.split(':');
-      onApplySort([{ prop, dir }]);
+      onApplySort([{ prop, dir }], sortSelect.value);
     }
   });
   right.appendChild(sortSelect);
@@ -408,6 +412,7 @@ export function buildProjectToolbar(opts) {
       o.value = val;
       groupSelect.appendChild(o);
     }
+    if (activeGroup) groupSelect.value = activeGroup;
     groupSelect.addEventListener('change', () => onGroupChange(groupSelect.value));
     right.appendChild(groupSelect);
   }
@@ -416,6 +421,7 @@ export function buildProjectToolbar(opts) {
   searchIn.type = 'search';
   searchIn.placeholder = '이 보기 검색';
   searchIn.setAttribute('aria-label', '이 보기 검색');
+  if (typeof searchTerm === 'string' && searchTerm !== '') searchIn.value = searchTerm;
   searchIn.addEventListener('input', () => onSearchChange && onSearchChange(searchIn.value));
   right.appendChild(searchIn);
 

@@ -2739,10 +2739,10 @@ button.task-inbox__star:hover { background: var(--muted-bg); color: var(--fg); }
    칸 높이 전체(position: fixed — 칸이 스크롤해도 제자리) · 올리면 커서 col-resize + 경계 1px --line → 2px --primary. 「넓게 보기」(data-pane-wide)는 내림 꺾쇠를 돌린 아이콘
    (← 넓히기 · 켜면 → 되돌리기). 1200 미만은 칸이 목록을 대신하므로 둘 다 숨는다(폭 조절 0). 새 색값 0 */
 @media (min-width: 1200px) {
-  .task-pane { position: fixed; top: 0; right: 0; bottom: 0; width: max(520px, min(var(--task-pane-w, clamp(520px, 42vw, 700px)), 70vw)); overflow-y: auto; border-left: 1px solid var(--line); scrollbar-width: thin; }
+  .task-pane { position: fixed; top: 0; right: 0; bottom: 0; z-index: 20; width: max(520px, min(var(--task-pane-w, clamp(520px, 42vw, 700px)), 70vw)); overflow-y: auto; border-left: 1px solid var(--line); box-shadow: var(--shadow-lg); scrollbar-width: thin; }
   body[data-task-open] .main { padding-right: calc(max(520px, min(var(--task-pane-w, clamp(520px, 42vw, 700px)), 70vw)) + 32px); }
   .task-pane__back { display: none; }
-  .task-pane__resize { position: fixed; top: 0; bottom: 0; right: calc(max(520px, min(var(--task-pane-w, clamp(520px, 42vw, 700px)), 70vw)) - 4px); width: 8px; cursor: col-resize; touch-action: none; }
+  .task-pane__resize { position: fixed; top: 0; bottom: 0; z-index: 21; right: calc(max(520px, min(var(--task-pane-w, clamp(520px, 42vw, 700px)), 70vw)) - 4px); width: 8px; cursor: col-resize; touch-action: none; }
   .task-pane__resize::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; background: transparent; }
   .task-pane__resize:hover::after, .task-pane__resize:focus-visible::after, body[data-task-resizing] .task-pane__resize::after { background: var(--primary); }
   .task-pane__resize:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--ring-soft); }
@@ -2783,8 +2783,8 @@ button.task-inbox__star:hover { background: var(--muted-bg); color: var(--fg); }
    같은 숨김을 **처음 그릴 때부터** 건다(스크립트가 data-project-view 를 달기 전 일반 문서 화면이 깜빡이던 것 — 기획 16.1). 「문서로 보기」는 둘 다 뗀다 */
 :is(body[data-project-view], body[data-page-kind="project"]) .main > :not(#project-head):not(#db-wrap):not(#task-pane):not(#msg):not(#page-crumb):not(dialog):not(.act-banner):not(.shell-tools) { display: none !important; }
 :is(body[data-project-view], body[data-page-kind="project"]) #db-wrap { border: 0; box-shadow: none; padding: 0; background: transparent; }
-:is(body[data-project-view], body[data-page-kind="project"]) :is(#db-title, #db-count, #db-add-prop, #db-view-form, #db-add-row, #db-list, .db-filter, [data-db-type], #db-wrap > .toolbar:first-child, .db-viewbar > .editor-toolbar__sep) { display: none !important; }
-:is(body[data-project-view], body[data-page-kind="project"]) #db-wrap { gap: 12px; }
+:is(body[data-project-view], body[data-page-kind="project"]) :is(#db-title, #db-count, #db-add-prop, #db-view-form, #db-add-row, #db-list, .db-filter, .db-legacy-head, [data-db-type], #db-wrap > .toolbar:first-child, .db-viewbar > .editor-toolbar__sep) { display: none !important; }
+:is(body[data-project-view], body[data-page-kind="project"]) #db-wrap { gap: 0; }
 body[data-project-view] #project-head .toolbar { flex-wrap: nowrap; min-width: 0; }
 body[data-project-view] #project-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 

@@ -930,13 +930,19 @@ pub async fn work_home_page(
     let name_esc = escape_html(work_name);
     let day_esc = escape_html(&work_day);
     let body = format!(
-        r##"    <div id="work-home" class="work-stack">
-      <header class="page-head" id="work-home-welcome">
-        <div class="page-head__text">
+        r##"    <div id="work-home" class="work-stack asana-home">
+      <header class="page-head asana-home-hero" id="work-home-welcome">
+        <div class="asana-home-hero__top">
+          <p class="asana-home-hero__date">{day_esc}</p>
           <h1 id="work-home-title" class="page-head__title">안녕하세요, {name_esc} 님</h1>
-          <p class="page-head__sub">{day_esc} · 오늘 할 일과 프로젝트를 한눈에 봐요.</p>
         </div>
-        <div class="page-head__actions">
+        <div id="work-home-stats" class="asana-stat-pills" aria-label="내 업무 요약">
+          <a class="asana-stat-pill" href="/community/my-tasks"><span class="muted">예정 작업</span> <strong id="work-stat-open">0</strong></a>
+          <a class="asana-stat-pill asana-stat-pill--late" href="/community/my-tasks"><span class="muted">기한 초과</span> <strong id="work-stat-late">0</strong></a>
+          <span class="asana-stat-pill"><span class="muted">완료됨</span> <strong id="work-stat-done">0</strong></span>
+          <a class="asana-stat-pill" href="/community/inbox"><span class="muted">수신함</span> <strong id="work-stat-inbox">0</strong></a>
+        </div>
+        <div class="page-head__actions asana-home-hero__actions">
           <button type="button" class="btn btn--quiet" data-usage-guide-open>
             <span class="icon" data-icon="help"></span><span>사용 방법</span>
           </button>
@@ -948,51 +954,72 @@ pub async fn work_home_page(
 
       <p id="msg" class="msg" role="alert" aria-live="polite"></p>
 
-      <section id="work-home-tasks" class="panel" aria-labelledby="work-home-tasks-title" data-widget-key="tasks">
-        <div class="toolbar">
-          <h2 id="work-home-tasks-title" class="panel__title">내 작업</h2>
-          <div class="toolbar__actions">
-            <a id="work-home-all" class="btn btn--quiet btn--small" href="/community/my-tasks">모두 보기</a>
-            <button type="button" class="btn btn--quiet btn--small" data-widget-toggle="tasks" aria-expanded="true">접기</button>
-          </div>
-        </div>
-        <section class="task-list task-inbox" aria-label="업무함 — 중요 순" data-widget-body="tasks">
-          <ul id="work-home-rows" class="task-list__rows"></ul>
-          <p id="work-home-empty" class="muted" hidden></p>
-        </section>
-      </section>
-
-      <section id="work-home-delegated" class="panel" aria-labelledby="work-home-delegated-title" data-widget-key="delegated">
-        <div class="toolbar">
-          <h2 id="work-home-delegated-title" class="panel__title">내가 배정한 작업</h2>
-          <div class="toolbar__actions">
-            <span id="work-home-delegated-count" class="badge" hidden>0</span>
-            <button type="button" class="btn btn--quiet btn--small" data-widget-toggle="delegated" aria-expanded="true">접기</button>
-          </div>
-        </div>
-        <section class="task-list" aria-label="위임한 작업" data-widget-body="delegated">
-          <ul id="work-home-delegated-rows" class="task-list__rows"></ul>
-          <p id="work-home-delegated-empty" class="muted" hidden></p>
-        </section>
-      </section>
-
-      <section id="work-projects" class="panel" aria-labelledby="work-projects-title" data-widget-key="projects">
-        <div class="toolbar">
-          <h2 id="work-projects-title" class="panel__title">내 프로젝트</h2>
-          <div class="toolbar__actions">
-{new_project_btn}            <button type="button" class="btn btn--quiet btn--small" data-widget-toggle="projects" aria-expanded="true">접기</button>
-          </div>
-        </div>
-        <div data-widget-body="projects">
-{projects_body}
-          <p class="help">진행률은 내가 볼 수 있는 작업만 세요 — 사람마다 숫자가 다를 수 있어요.</p>
-        </div>
-      </section>
-
       <p id="work-home-notice" class="notice notice--recommend" hidden>
         <span class="badge">공지</span>
         <a id="work-home-notice-link" href="/community/"></a>
       </p>
+
+      <div class="asana-home-grid">
+        <section id="work-home-tasks" class="panel asana-widget" aria-labelledby="work-home-tasks-title" data-widget-key="tasks">
+          <div class="toolbar">
+            <h2 id="work-home-tasks-title" class="panel__title">내 작업</h2>
+            <div class="toolbar__actions">
+              <a id="work-home-all" class="btn btn--quiet btn--small" href="/community/my-tasks">모두 보기</a>
+              <button type="button" class="btn btn--quiet btn--small" data-widget-toggle="tasks" aria-expanded="true">접기</button>
+            </div>
+          </div>
+          <div class="asana-widget-tabs" role="tablist" aria-label="내 작업 분류">
+            <button type="button" class="project-tab is-active" role="tab" data-home-task-tab="upcoming" aria-selected="true">예정</button>
+            <button type="button" class="project-tab" role="tab" data-home-task-tab="overdue" aria-selected="false">기한 초과</button>
+            <button type="button" class="project-tab" role="tab" data-home-task-tab="completed" aria-selected="false">완료됨</button>
+          </div>
+          <section class="task-list task-inbox" aria-label="내 작업 요약" data-widget-body="tasks">
+            <ul id="work-home-rows" class="task-list__rows"></ul>
+            <p id="work-home-empty" class="muted" hidden></p>
+          </section>
+        </section>
+
+        <section id="work-projects" class="panel asana-widget" aria-labelledby="work-projects-title" data-widget-key="projects">
+          <div class="toolbar">
+            <h2 id="work-projects-title" class="panel__title">내 프로젝트</h2>
+            <div class="toolbar__actions">
+{new_project_btn}              <button type="button" class="btn btn--quiet btn--small" data-widget-toggle="projects" aria-expanded="true">접기</button>
+            </div>
+          </div>
+          <div class="asana-project-grid" data-widget-body="projects">
+{projects_body}
+            <p class="help">진행률은 내가 볼 수 있는 작업만 세요 — 사람마다 숫자가 다를 수 있어요.</p>
+          </div>
+        </section>
+
+        <section id="work-home-delegated" class="panel asana-widget" aria-labelledby="work-home-delegated-title" data-widget-key="delegated">
+          <div class="toolbar">
+            <h2 id="work-home-delegated-title" class="panel__title">내가 배정한 작업</h2>
+            <div class="toolbar__actions">
+              <span id="work-home-delegated-count" class="badge" hidden>0</span>
+              <button type="button" class="btn btn--quiet btn--small" data-widget-toggle="delegated" aria-expanded="true">접기</button>
+            </div>
+          </div>
+          <section class="task-list" aria-label="위임한 작업" data-widget-body="delegated">
+            <ul id="work-home-delegated-rows" class="task-list__rows"></ul>
+            <p id="work-home-delegated-empty" class="muted" hidden></p>
+          </section>
+        </section>
+
+        <section id="work-home-inbox-preview" class="panel asana-widget" aria-labelledby="work-home-inbox-title" data-widget-key="inbox">
+          <div class="toolbar">
+            <h2 id="work-home-inbox-title" class="panel__title">수신함 활동</h2>
+            <div class="toolbar__actions">
+              <a class="btn btn--quiet btn--small" href="/community/inbox">수신함 열기</a>
+              <button type="button" class="btn btn--quiet btn--small" data-widget-toggle="inbox" aria-expanded="true">접기</button>
+            </div>
+          </div>
+          <section class="task-list" aria-label="최근 수신함 알림" data-widget-body="inbox">
+            <ul id="work-home-inbox-rows" class="task-list__rows"></ul>
+            <p id="work-home-inbox-empty" class="muted" hidden></p>
+          </section>
+        </section>
+      </div>
     </div>
     <aside id="task-pane" class="task-pane" aria-label="작업 상세" hidden></aside>"##
     );
@@ -1454,51 +1481,71 @@ pub async fn my_tasks_page(
         Err(resp) => return resp,
     };
 
-    let add_btn = if can_community_write(&session.user.role) {
-        r##"          <button id="my-tasks-add" class="btn" type="button" data-work-new-task aria-haspopup="dialog">
+    let can_write = can_community_write(&session.user.role);
+    let add_btn = if can_write {
+        r##"          <button id="my-tasks-add" class="btn btn--small" type="button" data-work-new-task aria-haspopup="dialog">
             <span class="icon" data-icon="plus"></span><span>작업 추가</span>
           </button>
 "##
     } else {
         ""
     };
+    let toolbar_left = if can_write {
+        r##"          <button id="my-tasks-quick-add" class="btn btn--small" type="button">+ 작업 추가</button>
+          <button id="my-tasks-add-sec" class="btn btn--quiet btn--small" type="button">+ 섹션 추가</button>
+"##
+    } else {
+        ""
+    };
 
     let body = format!(
-        r##"    <div id="work-my-tasks" class="work-stack">
-      <header class="page-head">
+        r##"    <div id="work-my-tasks" class="work-stack asana-work-shell">
+      <header class="page-head asana-work-head">
         <div class="page-head__text">
           <h1 class="page-head__title">내 작업</h1>
-          <p class="page-head__sub">나에게 맡겨진 작업과, 맡긴 사람이 없는 내 작업 중 상태나 기한이 있는 것이에요.</p>
+          <p class="page-head__sub">나에게 맡겨진 작업과 개인 할 일을 섹션·보드·캘린더로 관리합니다.</p>
         </div>
         <div class="page-head__actions">
-          <button type="button" class="btn btn--quiet" data-help-open>
+          <button type="button" class="btn btn--quiet btn--small" data-help-open>
             <span class="icon" data-icon="help"></span><span>사용 방법</span>
           </button>
 {add_btn}        </div>
       </header>
 
-      <div class="toolbar db-viewbar my-tasks-viewbar" role="group" aria-label="내 작업 보기">
-        <button class="btn btn--quiet btn--small db-type is-active" type="button" data-my-view="list" aria-pressed="true">목록</button>
-        <button class="btn btn--quiet btn--small db-type" type="button" data-my-view="board" aria-pressed="false">보드</button>
-        <button class="btn btn--quiet btn--small db-type" type="button" data-my-view="calendar" aria-pressed="false">달력</button>
-        <button class="btn btn--quiet btn--small db-type" type="button" data-my-view="dashboard" aria-pressed="false">대시보드</button>
-        <button class="btn btn--quiet btn--small db-type" type="button" data-my-view="knowledge" aria-pressed="false">지식</button>
-        <span class="editor-toolbar__sep" aria-hidden="true"></span>
-        <label class="field-inline" for="my-tasks-group">
-          <span class="sr-only">묶기 기준</span>
-          <select id="my-tasks-group" class="input input--small" aria-label="묶기 기준">
-            <option value="due">마감일 묶음</option>
-            <option value="personal">개인 섹션</option>
-            <option value="project">프로젝트별</option>
+      <div class="project-tab-bar my-tasks-tabbar" role="tablist" aria-label="내 작업 보기">
+        <button class="project-tab is-active" type="button" role="tab" data-my-view="list" aria-selected="true" aria-pressed="true">목록</button>
+        <button class="project-tab" type="button" role="tab" data-my-view="board" aria-selected="false" aria-pressed="false">보드</button>
+        <button class="project-tab" type="button" role="tab" data-my-view="calendar" aria-selected="false" aria-pressed="false">캘린더</button>
+        <button class="project-tab" type="button" role="tab" data-my-view="dashboard" aria-selected="false" aria-pressed="false">대시보드</button>
+        <button class="project-tab" type="button" role="tab" data-my-view="knowledge" aria-selected="false" aria-pressed="false">지식</button>
+      </div>
+
+      <div id="my-tasks-toolbar" class="list-toolbar">
+        <div class="list-toolbar__left">
+{toolbar_left}        </div>
+        <div class="list-toolbar__right">
+          <button id="my-tasks-done" class="btn btn--quiet btn--small" type="button" aria-pressed="false">미완료만</button>
+          <select id="my-tasks-sort" class="input input--small" aria-label="정렬">
+            <option value="default">정렬: 기본</option>
+            <option value="due:asc">마감일 빠른 순</option>
+            <option value="due:desc">마감일 늦은 순</option>
+            <option value="title:asc">이름 가나다순</option>
           </select>
-        </label>
-        <button id="my-tasks-done" class="btn btn--quiet btn--small db-type" type="button" aria-pressed="false">끝난 작업 보기</button>
+          <select id="my-tasks-group" class="input input--small" aria-label="묶기 기준">
+            <option value="personal" selected>묶기: 개인 섹션</option>
+            <option value="due">묶기: 마감일</option>
+            <option value="project">묶기: 프로젝트</option>
+          </select>
+          <input id="my-tasks-search" class="input input--small" type="search" maxlength="80" autocomplete="off" placeholder="내 작업 검색" aria-label="내 작업 검색">
+        </div>
       </div>
 
       <p id="msg" class="msg" role="alert" aria-live="polite"></p>
 
-      <section id="my-tasks-list" class="task-list task-inbox panel" aria-label="내 작업 목록">
-        <ul id="my-tasks-rows" class="task-list__rows"></ul>
+      <section id="my-tasks-list" class="task-list task-list--project asana-sheet" aria-label="내 작업 목록">
+        <div id="my-tasks-head" class="task-list__head task-list__head--my5" hidden></div>
+        <div id="my-tasks-groups"></div>
+        <ul id="my-tasks-rows" class="task-list__rows" hidden></ul>
         <p id="my-tasks-empty" class="muted" hidden></p>
       </section>
       <div id="my-tasks-board" class="db-board" hidden></div>
@@ -1846,7 +1893,7 @@ pub async fn page_view(
     </section>
 
 {db_wrap_open}
-      <div class="toolbar">
+      <div class="toolbar db-legacy-head">
         <p id="db-title" class="nav-title">데이터베이스</p>
         <span id="db-count" class="muted"></span>
         <button id="db-add-prop" class="btn btn--quiet btn--small" type="button" hidden>
@@ -1864,6 +1911,7 @@ pub async fn page_view(
           <button class="btn btn--quiet btn--small" type="submit">뷰 저장</button>
         </form>
       </div>
+      <div id="project-toolbar-slot" hidden></div>
       <div class="toolbar db-filter">
         <select id="db-f-prop" class="input" aria-label="거를 속성"></select>
         <select id="db-f-op" class="input" aria-label="조건"></select>
@@ -1883,7 +1931,7 @@ pub async fn page_view(
       <div id="db-board" class="db-board" hidden></div>
       <p id="db-board-more" class="help" hidden>옆으로 밀면 열이 더 있습니다.</p>
       <ul id="db-list" class="list db-list" hidden></ul>
-      <div id="project-list" class="task-list task-list--project" hidden></div>
+      <div id="project-list" class="task-list task-list--project asana-sheet" hidden></div>
       <form id="db-add-row" class="toolbar" hidden>
         <input id="db-add-row-title" class="input" type="text" maxlength="200" autocomplete="off" placeholder="새 행 제목" aria-label="새 행 제목">
         <select id="db-add-row-template" aria-label="행 템플릿" hidden></select>

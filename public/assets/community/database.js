@@ -1,9 +1,9 @@
-import { dayText, drawCalendar, drawLegend, rangeFor, shifted } from './calendar.js?v=76ad95d8e210';
-import { optionLabel } from './db-option-label.js?v=76ad95d8e210';
-import { drawChart } from './charts.js?v=76ad95d8e210';
-import { openViewSettings } from './db-view-config.js?v=76ad95d8e210';
-import { drawGantt } from './gantt.js?v=76ad95d8e210';
-import { renderProjectDashboard } from './dashboard.js?v=76ad95d8e210';
+import { dayText, drawCalendar, drawLegend, rangeFor, shifted } from './calendar.js?v=a4bce7841434';
+import { optionLabel } from './db-option-label.js?v=a4bce7841434';
+import { drawChart } from './charts.js?v=a4bce7841434';
+import { openViewSettings } from './db-view-config.js?v=a4bce7841434';
+import { drawGantt } from './gantt.js?v=a4bce7841434';
+import { renderProjectDashboard } from './dashboard.js?v=a4bce7841434';
 import {
   buildProjectToolbar,
   renderProjectKnowledgeTab,
@@ -11,7 +11,7 @@ import {
   renderProjectOverviewTab,
   resolveInitialProjectView,
   saveLastVisitedTab,
-} from './project-tabs.js?v=76ad95d8e210';
+} from './project-tabs.js?v=a4bce7841434';
 /*
  * public/assets/community/database.js — 데이터베이스(6-A) 화면: DB 페이지의 **표**와 행 페이지의 **속성 줄**.
  *
@@ -28,7 +28,7 @@ import {
  * editor.js 가 `createDatabaseView(deps)` 로 한 번 만들고, 페이지를 읽을 때마다 `draw(data)` 를 부른다.
  * 7-B — 새 행 고르개(「빈 행」 + 이 DB 의 행 템플릿 · 고른 템플릿 지우기)는 `templates.js` 의 `createRowTemplatePicker` 가 맡는다.
  */
-import { createRowTemplatePicker } from './templates.js?v=76ad95d8e210';
+import { createRowTemplatePicker } from './templates.js?v=a4bce7841434';
 
 const TYPE_LABELS = {
   text: '글', number: '숫자', checkbox: '체크', url: '주소', email: '메일', phone: '전화',
@@ -102,10 +102,21 @@ export function createDatabaseView(deps) {
   let summary = null;
   let calendarAnchor = dayText(new Date());
   let projectSearchTerm = '';
+  let projectFilterKind = 'all';
+  let projectSortKind = 'default';
+  let projectGroupOverride = 'section';
+  let projectUserSwitchedTab = false;
   let virtualProjectTab = null;
+  const projectToolbarSlot = $('project-toolbar-slot');
   const projectToolbarHost = document.createElement('div');
   projectToolbarHost.hidden = true;
-  if (wrap) wrap.insertBefore(projectToolbarHost, wrap.firstChild);
+  if (projectToolbarSlot) {
+    projectToolbarSlot.appendChild(projectToolbarHost);
+  } else if (wrap) {
+    const viewBarEl = wrap.querySelector('.db-viewbar');
+    if (viewBarEl && viewBarEl.nextSibling) { wrap.insertBefore(projectToolbarHost, viewBarEl.nextSibling); }
+    else { wrap.appendChild(projectToolbarHost); }
+  }
   const advanced=document.createElement('div');advanced.className='panel db-widget';wrap.appendChild(advanced);
   const addView=document.createElement('button');addView.type='button';addView.id='db-add-view';addView.className='btn btn--quiet';addView.textContent='폼 · 일정 · 차트 추가';wrap.appendChild(addView);
   /* Q:F-12 D — 쓰임이 프로젝트(「내 할 일」 포함)면 목록 보기를 work.js 의 작업 목록(DESIGN 2.20)이 그린다. 고리가 없으면(옛 호출) 전과 같다 */
@@ -511,6 +522,7 @@ export function createDatabaseView(deps) {
       if (r.status !== 200) { setText(msgEl, errorMessage(r.data)); return; }
       db.schema = r.data.database.schema;
       db.version = r.data.database.version;
+      version = r.data.database.version;
       db.can_add_rows = canWrite() && r.data.can_add_rows === true;
       db.can_edit_values = canWrite() && r.data.can_edit_values === true;
       db.can_manage_schema = canWrite() && r.data.can_manage_schema === true;
@@ -523,22 +535,39 @@ export function createDatabaseView(deps) {
       if (projectHooks) {
         if (!projectPicked && (db.purpose === 'project' || db.purpose === 'my_tasks') && viewId === null && !virtualProjectTab) {
           projectPicked = true;
-          const urlV = new URLSearchParams(location.search).get('view');
-          resolveInitialProjectView(api, db.id, savedViews, urlV).then((pickedId) => {
-            if (pickedId) {
+          const params = new URLSearchParams(location.search);
+          const urlTab = params.get('tab');
+          const urlV = params.get('view');
+          if (urlTab && ['overview', 'gantt', 'dashboard', 'messages', 'knowledge'].includes(urlTab)) {
+            virtualProjectTab = urlTab;
+          } else {
+            const syncPick = (urlV && savedViews.find((v) => v.id === urlV))
+              || savedViews.find((v) => v.is_default === true)
+              || savedViews.find((v) => v.type === 'list')
+              || savedViews[0]
+              || null;
+            if (syncPick) {
+              viewId = syncPick.id;
+              viewType = syncPick.type;
+            } else {
+              viewType = 'list';
+            }
+            resolveInitialProjectView(api, db.id, savedViews, urlV).then((pickedId) => {
+              if (projectUserSwitchedTab || !pickedId || pickedId === viewId) { return; }
               const found = savedViews.find((v) => v.id === pickedId);
               if (found) {
+                virtualProjectTab = null;
                 viewId = found.id;
                 viewType = found.type;
                 drawViewBar();
                 drawCurrent();
               }
-            }
-          });
+            });
+          }
         } else {
           projectPicked = true;
         }
-        projectHooks.onRows({ db: db, rows: rows, views: savedViews, viewId: viewId, reload: loadRows });
+        projectHooks.onRows({ db: db, rows: rows, views: savedViews, viewId: viewId, groupOverride: projectGroupOverride, reload: loadRows });
       }
       setText(countEl, (r.data.truncated?'500개까지 표시 · ':'') + '행 ' + String(r.data.total) + '개' + (filter || viewId ? ' (거른 결과)' : ''));
       show(addRowForm, db.can_add_rows);
@@ -569,11 +598,12 @@ export function createDatabaseView(deps) {
   }
 
   function refreshToolbar() {
-    if (!isProjectView()) {
-      show(projectToolbarHost, false);
+    const showTb = isProjectView() && !virtualProjectTab && (viewType === 'list' || viewType === 'board');
+    show(projectToolbarHost, showTb);
+    if (projectToolbarSlot) { show(projectToolbarSlot, showTb); }
+    if (!showTb) {
       return;
     }
-    show(projectToolbarHost, viewType === 'list' || viewType === 'board');
     clear(projectToolbarHost);
     const openTaskFn = projectHooks && typeof projectHooks.openTask === 'function'
       ? (id, trg) => projectHooks.openTask(id, trg)
@@ -583,6 +613,10 @@ export function createDatabaseView(deps) {
       meUsername: typeof deps.meName === 'function' ? deps.meName() : '',
       canAdd: db && db.can_add_rows,
       rowsProvider: filteredRows,
+      activeFilter: projectFilterKind,
+      activeSort: projectSortKind,
+      activeGroup: projectGroupOverride,
+      searchTerm: projectSearchTerm,
       onCreateTask: async (workType) => {
         const title = workType === 'milestone' ? '새 마일스톤' : (workType === 'approval' ? '새 승인 요청' : '새 작업');
         const res = await api('POST', '/api/pages', {
@@ -607,19 +641,25 @@ export function createDatabaseView(deps) {
         const nextOpts = [...(secProp.options || [])];
         if (!nextOpts.includes(secName.trim())) nextOpts.push(secName.trim());
         const res = await api('PATCH', '/api/databases/' + db.id + '/schema', {
-          update: { key: 'section', options: nextOpts },
-          version: version,
+          options: { key: 'section', options: nextOpts },
+          version: version || db.version,
         });
         if (res.status === 200) loadRows();
         else setText(msgEl, errorMessage(res.data));
       },
-      onApplyFilter: (nextF) => {
+      onApplyFilter: (nextF, kind) => {
+        projectFilterKind = kind || 'all';
         filter = nextF;
         loadRows();
       },
-      onApplySort: (nextS) => {
+      onApplySort: (nextS, kind) => {
+        projectSortKind = kind || 'default';
         sort = nextS;
         loadRows();
+      },
+      onGroupChange: (gKey) => {
+        projectGroupOverride = gKey || 'section';
+        drawCurrent();
       },
       onSearchChange: (term) => {
         projectSearchTerm = term || '';
@@ -787,7 +827,7 @@ export function createDatabaseView(deps) {
     show(projectListEl, projectList);
     if (!virtualProjectTab) {
       if (viewType === 'board') { drawBoard(curRows); }
-      else if (projectList) { projectHooks.drawList(projectListEl, { db: db, rows: curRows, views: savedViews, viewId: viewId, reload: loadRows }); }
+      else if (projectList) { projectHooks.drawList(projectListEl, { db: db, rows: curRows, views: savedViews, viewId: viewId, groupOverride: projectGroupOverride, reload: loadRows }); }
       else if (viewType === 'list') { drawList(curRows); }
       else if (viewType === 'table') { drawTable(curRows); }
     }
@@ -802,6 +842,25 @@ export function createDatabaseView(deps) {
     }
     clear(savedEl);
     savedEl.classList.add('project-tab-bar');
+    const makeVirtualTab = (vt, label) => {
+      const vb = document.createElement('button');
+      vb.type = 'button';
+      const isOn = virtualProjectTab === vt;
+      vb.className = 'project-tab' + (isOn ? ' is-active' : '');
+      vb.setAttribute('aria-selected', isOn ? 'true' : 'false');
+      vb.setAttribute('data-virtual-tab', vt);
+      vb.textContent = label;
+      vb.addEventListener('click', () => {
+        projectUserSwitchedTab = true;
+        virtualProjectTab = virtualProjectTab === vt ? null : vt;
+        drawViewBar();
+        drawCurrent();
+      });
+      return vb;
+    };
+    if (isProjectView() && !savedViews.some((sv) => sv.type === 'overview')) {
+      savedEl.appendChild(makeVirtualTab('overview', '개요'));
+    }
     for (const v of savedViews) {
       const b = document.createElement('button');
       b.type = 'button';
@@ -812,6 +871,8 @@ export function createDatabaseView(deps) {
       b.setAttribute('data-db-view', v.id);
       b.textContent = v.name;
       b.addEventListener('click', () => {
+        projectUserSwitchedTab = true;
+        if (isProjectView() && !virtualProjectTab && viewId === v.id) { return; }
         virtualProjectTab = null;
         if (viewId === v.id) { viewId = null; viewType = 'table'; }
         else {
@@ -819,6 +880,8 @@ export function createDatabaseView(deps) {
           viewType = v.type;
           filter = null;
           sort = null;
+          projectFilterKind = 'all';
+          projectSortKind = 'default';
           show(fClear, false);
           saveLastVisitedTab(api, db && db.id, v.id);
         }
@@ -828,26 +891,13 @@ export function createDatabaseView(deps) {
     }
     if (isProjectView()) {
       for (const [vt, label] of [
-        ['overview', '개요'],
         ['gantt', '간트'],
         ['dashboard', '대시보드'],
         ['messages', '메시지'],
         ['knowledge', '지식'],
       ]) {
         if (savedViews.some((sv) => sv.type === vt)) continue;
-        const vb = document.createElement('button');
-        vb.type = 'button';
-        const isOn = virtualProjectTab === vt;
-        vb.className = 'project-tab' + (isOn ? ' is-active' : '');
-        vb.setAttribute('aria-selected', isOn ? 'true' : 'false');
-        vb.setAttribute('data-virtual-tab', vt);
-        vb.textContent = label;
-        vb.addEventListener('click', () => {
-          virtualProjectTab = virtualProjectTab === vt ? null : vt;
-          drawViewBar();
-          drawCurrent();
-        });
-        savedEl.appendChild(vb);
+        savedEl.appendChild(makeVirtualTab(vt, label));
       }
     }
   }

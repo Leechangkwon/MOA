@@ -1402,10 +1402,420 @@ body[data-page="community-board"] .table-foot {
 .bulk-bar { position: sticky; bottom: 12px; z-index: 20; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 14px; border: 1px solid var(--primary); border-radius: var(--r-ctl); background: var(--surface); box-shadow: 0 4px 16px var(--ring-soft); margin-top: 10px; }
 .bulk-bar[hidden] { display: none; }
 
+/* ── Asana Work Visual Overhaul (MOA 디자인 토큰만 사용 · hex 0) ── */
+:is(body[data-project-view], body[data-page-kind="project"], body[data-page="community-today"], body[data-page="inbox"]) .main {
+  padding: 16px 24px 48px;
+  gap: 0;
+}
+body[data-page="community-overview"] .main {
+  max-width: 1280px;
+  width: 100%;
+  margin-inline: auto;
+  padding: 20px 24px 56px;
+}
+@media (max-width: 719.98px) {
+  :is(body[data-project-view], body[data-page-kind="project"], body[data-page="community-today"], body[data-page="inbox"], body[data-page="community-overview"]) .main {
+    padding: 12px 12px 64px;
+  }
+}
+
+/* 프로젝트 & 내 작업 상단 3단 계층 (헤더 -> 36px 탭 바 -> 48px 도구막대) */
+body[data-project-view] #project-head,
+.asana-work-head {
+  padding-bottom: 10px;
+  gap: 12px;
+  align-items: center;
+}
+body[data-project-view] #db-wrap .db-viewbar,
+.my-tasks-tabbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  padding: 0;
+  margin: 0;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+body[data-project-view] #db-wrap .db-saved {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+  border-bottom: 0;
+  padding: 0;
+}
+.project-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: 34px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.project-tab:hover { background: var(--surface-2); color: var(--fg); text-decoration: none; }
+.project-tab.is-active,
+.project-tab[aria-selected="true"] {
+  background: transparent;
+  color: var(--fg);
+  font-weight: 600;
+}
+.project-tab.is-active::after,
+.project-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--primary);
+}
+.project-tab--add { color: var(--muted); }
+
+#project-toolbar-slot[hidden] { display: none; }
+.list-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 48px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 0;
+}
+.list-toolbar__left,
+.list-toolbar__right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+@media (min-width: 720px) and (pointer: fine) {
+  .list-toolbar select,
+  .list-toolbar input[type="search"],
+  .list-toolbar select.input--small {
+    min-height: 30px;
+    height: 30px;
+    padding: 0 10px;
+    font-size: 13px;
+  }
+}
+
+/* Asana 5열 스프레드시트 격자 (.asana-sheet) */
+.asana-sheet {
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+}
+.asana-sheet .task-list__head {
+  display: grid;
+  gap: 0;
+  padding: 0;
+  min-height: 37px;
+  align-items: stretch;
+  background: var(--surface-2);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.asana-sheet .task-list__head > * {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 0 10px;
+  border-right: 1px solid var(--line);
+}
+.asana-sheet .task-list__head > :last-child {
+  border-right: 0;
+  justify-content: center;
+}
+.asana-sheet .task-group + .task-group { margin-top: 0; }
+.asana-sheet .task-group__head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 40px;
+  padding: 0 8px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.asana-sheet .task-group__toggle {
+  flex: 0 1 auto;
+  min-height: 34px;
+  font-size: 14px;
+  font-weight: 700;
+}
+.asana-sheet .task-group__add {
+  opacity: .55;
+  width: 28px;
+  height: 28px;
+}
+.asana-sheet .task-group__head:hover .task-group__add,
+.asana-sheet .task-group__add:focus-visible { opacity: 1; }
+.asana-sheet .task-row {
+  border-top: 0;
+  border-bottom: 1px solid var(--line);
+  min-height: 37px;
+  transition: background .08s ease;
+}
+.asana-sheet .task-row:hover { background: var(--surface-2); }
+.asana-sheet .task-row[aria-current="true"] { background: var(--accent-soft); }
+.asana-sheet .task-list__actions {
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.task-row__edit-btn {
+  opacity: 0;
+  flex: none;
+  font-size: 12px;
+  color: var(--muted);
+}
+.task-row:hover .task-row__edit-btn,
+.task-row:focus-within .task-row__edit-btn { opacity: 1; }
+.task-row__detail-btn {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.task-row__detail-btn:hover { background: var(--muted-bg); color: var(--fg); }
+
+@media (min-width: 720px) {
+  .asana-sheet .task-list__head--proj5,
+  .asana-sheet .task-row--proj5 {
+    grid-template-columns: minmax(260px, 1fr) 9.5rem 9rem 6.75rem 44px;
+    gap: 0;
+    padding: 0;
+  }
+  .asana-sheet .task-list__head--my5,
+  .asana-sheet .task-row--my5 {
+    grid-template-columns: minmax(260px, 1fr) 9rem 9.5rem 6.75rem 7.5rem;
+    gap: 0;
+    padding: 0;
+  }
+  .asana-sheet .task-row--asana5 > .task-row__main,
+  .asana-sheet .task-row--asana5 > .task-row__cell {
+    height: 100%;
+    min-height: 37px;
+    padding: 0 10px;
+    border-right: 1px solid var(--line);
+    box-sizing: border-box;
+  }
+  .asana-sheet .task-row--asana5 > :last-child {
+    border-right: 0;
+    justify-content: center;
+  }
+  .asana-sheet .task-row--asana5.task-row--sub > .task-row__main {
+    padding-left: 34px;
+  }
+  .asana-sheet .task-inline-date {
+    min-height: 26px;
+    height: 26px;
+    border-color: transparent;
+    background: transparent;
+    padding: 0 4px;
+    max-width: 100%;
+  }
+  .task-row:hover .asana-sheet .task-inline-date,
+  .asana-sheet .task-row:hover .task-inline-date,
+  .asana-sheet .task-inline-date:focus {
+    border-color: var(--line);
+    background: var(--surface);
+  }
+  .asana-sec-select {
+    min-height: 26px;
+    height: 26px;
+    padding: 0 6px;
+    font-size: 12px;
+    width: 100%;
+  }
+}
+@media (max-width: 719.98px) {
+  .asana-sheet { border-left: 0; border-right: 0; }
+  .asana-sheet .task-list__head { display: none !important; }
+  .asana-sheet .task-row--asana5 {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 4px;
+    padding: 8px 6px;
+    min-height: 44px;
+  }
+  .asana-sheet .task-row--asana5 > .task-row__main { grid-column: 1 / -1; grid-row: 1; }
+  .asana-sheet .task-row--asana5 > .task-row__cell--meta { grid-column: 1; grid-row: 2; padding-left: 28px; }
+  .asana-sheet .task-row--asana5 > .task-row__cell--due { grid-column: 2; grid-row: 2; }
+  .asana-sheet .task-row--asana5 > .task-row__cell--status { grid-column: 1; grid-row: 3; padding-left: 28px; }
+  .asana-sheet .task-row--asana5 > .task-row__cell--more { grid-column: 2; grid-row: 3; }
+  .task-row__edit-btn { opacity: 1; }
+}
+
+/* 인라인 상태 알약 */
+.asana-status-pill,
+select.asana-status-pill {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-height: 26px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+}
+.asana-status-pill[data-status="doing"],
+select.asana-status-pill[data-status="doing"] {
+  background: var(--accent-soft);
+  color: var(--accent-dark);
+  border-color: var(--accent);
+}
+.asana-status-pill[data-status="review"],
+select.asana-status-pill[data-status="review"] {
+  background: var(--surface-2);
+  color: var(--warn-fg);
+  border-color: var(--warn-fg);
+}
+.asana-status-pill[data-status="done"],
+select.asana-status-pill[data-status="done"] {
+  background: var(--surface-2);
+  color: var(--ok-fg);
+  border-color: var(--ok-fg);
+}
+.asana-status-pill[data-status="hold"],
+select.asana-status-pill[data-status="hold"] {
+  background: var(--muted-bg);
+  color: var(--muted);
+}
+
+/* 보드 카드 개선 */
+.db-card__top { display: flex; align-items: flex-start; gap: 8px; }
+.db-card__top > .db-card__title { flex: 1 1 auto; min-width: 0; }
+
+/* 우측 Split 상세 패널 Sticky Action Bar + 완료 버튼 */
+.task-pane__head {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  min-height: 56px;
+  margin: -16px -20px 8px;
+  padding: 8px 20px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.task-pane--full .task-pane__head {
+  margin: 0 0 8px;
+  padding: 8px 0;
+}
+.asana-complete-btn {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--fg);
+  font-weight: 600;
+}
+.asana-complete-btn:hover {
+  border-color: var(--ok-fg);
+  color: var(--ok-fg);
+  background: var(--surface-2);
+}
+.asana-complete-btn.is-done,
+.asana-complete-btn[aria-pressed="true"] {
+  border-color: var(--ok-fg);
+  background: var(--accent-soft);
+  color: var(--ok-fg);
+}
+
+/* 업무 홈 Asana 대시보드 (Hero + 요약 칩 + 2열 위젯 그리드) */
+.asana-home { gap: 18px; }
+.asana-home-hero {
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+  padding: 8px 0 4px;
+}
+.asana-home-hero__top { display: flex; flex-direction: column; gap: 4px; align-items: center; }
+.asana-home-hero__date { margin: 0; font-size: 13px; color: var(--muted); font-weight: 500; }
+.asana-home-hero__actions { justify-content: center; }
+.asana-stat-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 6px 14px;
+  padding: 6px 16px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+}
+.asana-stat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--fg);
+  text-decoration: none;
+}
+a.asana-stat-pill:hover { color: var(--accent-dark); text-decoration: none; }
+.asana-stat-pill--late strong { color: var(--danger); }
+
+.asana-home-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+@media (min-width: 960px) {
+  .asana-home-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.asana-widget {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 290px;
+  padding: 16px 18px;
+}
+.asana-widget.is-collapsed { min-height: 0; }
+.asana-widget > .toolbar {
+  padding: 0 0 6px;
+  margin: 0;
+}
+.asana-widget-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-bottom: 1px solid var(--line);
+  margin-top: -4px;
+}
+.asana-inbox-unread .task-row__title { font-weight: 700; }
+
 @media (max-width: 719.98px), (pointer: coarse) {
   .gantt-split { grid-template-columns: minmax(0, 1fr); }
   .cal-layout { grid-template-columns: minmax(0, 1fr); }
   .inbox-item { flex-direction: column; align-items: flex-start; }
-  .project-tab { min-height: 44px; }
+  .project-tab { min-height: 44px; height: 44px; }
   .task-comment-link, .task-due-clear { min-height: 44px; min-width: 32px; }
+  .asana-widget { min-height: 0; padding: 14px; }
 }

@@ -1,18 +1,18 @@
-import { createDeferredEditor, createModuleImporter, createModuleLoader } from './editor-loader.js?v=76ad95d8e210';
-import { bindMySuggestions } from './suggestions.js?v=76ad95d8e210';
-import { mentionTokens } from './mention-input.js?v=76ad95d8e210';
-import { bindTemplateGallery } from './templates.js?v=76ad95d8e210';
-import { bindEmbedAdmin } from './embeds.js?v=76ad95d8e210';
-import { bindPopular } from './popular.js?v=76ad95d8e210';
-import { bindPalettes } from './palettes.js?v=76ad95d8e210';
-import { bindAutomations, drawAutomationSpace } from './automations.js?v=76ad95d8e210';
-import { bindProcedures } from './procedures.js?v=76ad95d8e210';
-import { createDrafts } from './drafts.js?v=76ad95d8e210';
-import { bindAiCenter } from './ai.js?v=76ad95d8e210';
-import { bindIntegrations } from './integrations.js?v=76ad95d8e210';
-import { createWork } from './work.js?v=76ad95d8e210';
-import { createCafe, personInto } from './cafe.js?v=76ad95d8e210';
-import { initInbox, loadUnreadBadge } from './inbox.js?v=76ad95d8e210';
+import { createDeferredEditor, createModuleImporter, createModuleLoader } from './editor-loader.js?v=a4bce7841434';
+import { bindMySuggestions } from './suggestions.js?v=a4bce7841434';
+import { mentionTokens } from './mention-input.js?v=a4bce7841434';
+import { bindTemplateGallery } from './templates.js?v=a4bce7841434';
+import { bindEmbedAdmin } from './embeds.js?v=a4bce7841434';
+import { bindPopular } from './popular.js?v=a4bce7841434';
+import { bindPalettes } from './palettes.js?v=a4bce7841434';
+import { bindAutomations, drawAutomationSpace } from './automations.js?v=a4bce7841434';
+import { bindProcedures } from './procedures.js?v=a4bce7841434';
+import { createDrafts } from './drafts.js?v=a4bce7841434';
+import { bindAiCenter } from './ai.js?v=a4bce7841434';
+import { bindIntegrations } from './integrations.js?v=a4bce7841434';
+import { createWork } from './work.js?v=a4bce7841434';
+import { createCafe, personInto } from './cafe.js?v=a4bce7841434';
+import { initInbox, loadUnreadBadge } from './inbox.js?v=a4bce7841434';
 /**
  * public/assets/community/editor.js — 커뮤니티 화면의 동작 한 벌 (모듈 스크립트)
  *
@@ -3701,7 +3701,7 @@ const shared = {
   get favoriteIds() { return favoriteIds; }, set favoriteIds(value) { favoriteIds = value; },
 };
 
-const importEditorRuntime = createModuleImporter('./editor-runtime.js?v=76ad95d8e210', import.meta.url);
+const importEditorRuntime = createModuleImporter('./editor-runtime.js?v=a4bce7841434', import.meta.url);
 const loadEditorRuntime = createModuleLoader(attempt => importEditorRuntime(attempt)
   .then(({ createEditorRuntime }) => createEditorRuntime({ APP_BASE, ATT_UUID_RE, COMMUNITY_BASE, GENERIC_ERROR, UPLOAD_IMAGE_MIMES, api, attachmentPreviews, body, clear, currentPageId, errorMessage, liveImageViews, makeIcon, personLabel, readJson, readPreview, sendAttachment, setText, show, toLogin, watchAttachments, shared })));
 function mountPaneEditor(mount, opts) {
@@ -3711,7 +3711,7 @@ function mountPaneEditor(mount, opts) {
   });
 }
 function initPage() {
-  return import('./page.js?v=76ad95d8e210').then(page => page.initPage({ APP_BASE, BOARD_LEVEL_LABELS, BOARD_REASONS, COMMUNITY_BASE, GENERIC_ERROR, IS_CAFE, SHARE_LABELS, STATUS_LABELS, VISIBILITY_REASONS, allBoards, api, boardLevelBadge, body, cafe, clear, drafts, errorMessage, favoriteListeners, fillTagOptions, leaveHooks, loadFavoritesNav, loadRecentNav, localWhen, makeIcon, meCanWrite, meUsername, mentionInto, paintStatus, paintVisibility, personLabel, propValueText, redrawAttachmentViews, roleText, setText, setWhenParts, shareBadge, shortWhen, show, spaceHref, splitTags, titleForInput, toLogin, watchAttachments, whileVisible, work, shared, loadEditorRuntime }));
+  return import('./page.js?v=a4bce7841434').then(page => page.initPage({ APP_BASE, BOARD_LEVEL_LABELS, BOARD_REASONS, COMMUNITY_BASE, GENERIC_ERROR, IS_CAFE, SHARE_LABELS, STATUS_LABELS, VISIBILITY_REASONS, allBoards, api, boardLevelBadge, body, cafe, clear, drafts, errorMessage, favoriteListeners, fillTagOptions, leaveHooks, loadFavoritesNav, loadRecentNav, localWhen, makeIcon, meCanWrite, meUsername, mentionInto, paintStatus, paintVisibility, personLabel, propValueText, redrawAttachmentViews, roleText, setText, setWhenParts, shareBadge, shortWhen, show, spaceHref, splitTags, titleForInput, toLogin, watchAttachments, whileVisible, work, shared, loadEditorRuntime }));
 }
 
 function boot() {
