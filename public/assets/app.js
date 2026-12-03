@@ -107,7 +107,8 @@ function paintSidebarCollapse(collapsed) {
 var LOGIN_TO_PATHS = {
   'home': '/',
   'tbox': HOME_PATH,
-  'community': COMMUNITY_BASE + '/'
+  'community': COMMUNITY_BASE + '/',
+  'erp': '/erp/'
 };
 
 /**
@@ -148,6 +149,7 @@ var RETURN_RULES = [
   [/^\/community\/my-tasks$/, []],
   [/^\/tbox\/mcp-connect$/, [['pending', /^[A-Za-z0-9_-]{43}$/]]],
   [/^\/community\/$/, [['space', /^[1-9][0-9]{0,17}$/], ['view', /^(mine|shared)$/]]],
+  [/^\/erp\/$/, []],
   [/^\/community\/workspace$/, [['space', /^[1-9][0-9]{0,17}$/], ['trash', /^1$/]]],
   [/^\/community\/memories$/, [['view', /^(mine|shared|feed|discover)$/], ['travel', /^1$/]]],
   [/^\/community\/memories\/u\/[a-z0-9_.-]{3,64}$/, []],

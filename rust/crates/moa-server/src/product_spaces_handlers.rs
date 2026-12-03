@@ -28,11 +28,12 @@ use crate::router::{no_store_html, to_page_user, AppState};
 use moa_web::p3_pages::{render_launcher_page, render_space_page, LauncherRenderCtx};
 
 const SPACE_KINDS: [&str; 5] = ["notice", "task", "event", "file", "story"];
-const SHORTCUT_IDS: [&str; 8] = [
+const SHORTCUT_IDS: [&str; 9] = [
     "spaces",
     "work",
     "tasks",
     "library",
+    "erp",
     "story",
     "messages",
     "assistant",
@@ -447,7 +448,7 @@ fn validate_layout(val: &Value, personal: bool) -> Result<Value, ProductSpaceErr
             let Some(sc) = obj.get("shortcuts").and_then(Value::as_array) else {
                 return Err(ProductSpaceError::BadRequest(""));
             };
-            if sc.len() > 8 {
+            if sc.len() > 9 {
                 return Err(ProductSpaceError::BadRequest(""));
             }
             let mut seen_sc = HashSet::new();

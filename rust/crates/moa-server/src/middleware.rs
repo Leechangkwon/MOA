@@ -300,6 +300,17 @@ pub fn append_clear_session_cookies(headers: &mut HeaderMap, is_https: bool) {
             headers.append(SET_COOKIE, hv);
         }
     }
+    let erp_cookie = if is_https {
+        "__Host-erp_session"
+    } else {
+        "erp_session_local"
+    };
+    let erp_val = format!(
+        "{erp_cookie}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Strict{secure_attr}"
+    );
+    if let Ok(hv) = HeaderValue::from_str(&erp_val) {
+        headers.append(SET_COOKIE, hv);
+    }
 }
 
 /// Checks Gate `[3-1]` (forced password change -> forced MFA setup).

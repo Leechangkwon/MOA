@@ -32,6 +32,8 @@ pub struct AppConfig {
     pub trusted_proxy_ips: Vec<IpAddr>,
     pub whiteboard_relay_secret: Option<String>,
     pub fetch_allowed_hosts: Option<String>,
+    pub erp_upstream_url: Option<String>,
+    pub erp_sso_secret: Option<String>,
 }
 
 impl fmt::Debug for AppConfig {
@@ -63,6 +65,11 @@ impl fmt::Debug for AppConfig {
                 &self.whiteboard_relay_secret.as_ref().map(|_| "[REDACTED]"),
             )
             .field("fetch_allowed_hosts", &self.fetch_allowed_hosts)
+            .field("erp_upstream_url", &self.erp_upstream_url)
+            .field(
+                "erp_sso_secret",
+                &self.erp_sso_secret.as_ref().map(|_| "[REDACTED]"),
+            )
             .finish()
     }
 }
@@ -146,6 +153,30 @@ impl AppConfig {
 
         let whiteboard_relay_secret = get_optional(&vars, "WHITEBOARD_RELAY_SECRET");
         let fetch_allowed_hosts = get_optional(&vars, "FETCH_ALLOWED_HOSTS");
+        let erp_upstream_url = match get_optional(&vars, "ERP_UPSTREAM_URL") {
+            Some(raw_url) => Some(validate_erp_upstream_url(&raw_url)?),
+            None => None,
+        };
+        let erp_sso_secret = get_optional(&vars, "ERP_SSO_SECRET");
+        if erp_upstream_url.is_some() {
+            let Some(ref secret) = erp_sso_secret else {
+                return Err(ConfigError::InvalidValue(
+                    "ERP_UPSTREAM_URL 설정 시 ERP_SSO_SECRET(32바이트 이상)이 필요합니다"
+                        .to_string(),
+                ));
+            };
+            if secret.len() < 32 {
+                return Err(ConfigError::InvalidValue(
+                    "ERP_SSO_SECRET은 최소 32바이트 이상이어야 합니다".to_string(),
+                ));
+            }
+        } else if let Some(ref secret) = erp_sso_secret {
+            if secret.len() < 32 {
+                return Err(ConfigError::InvalidValue(
+                    "ERP_SSO_SECRET은 최소 32바이트 이상이어야 합니다".to_string(),
+                ));
+            }
+        }
 
         Ok(Self {
             bind_addr,
@@ -168,6 +199,8 @@ impl AppConfig {
             trusted_proxy_ips,
             whiteboard_relay_secret,
             fetch_allowed_hosts,
+            erp_upstream_url,
+            erp_sso_secret,
         })
     }
 
@@ -250,6 +283,46 @@ fn validate_app_url(url: &str) -> Result<(), ConfigError> {
         ));
     }
     Ok(())
+}
+
+fn validate_erp_upstream_url(raw: &str) -> Result<String, ConfigError> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let rest = trimmed.strip_prefix("http://").ok_or_else(|| {
+        ConfigError::InvalidValue(
+            "ERP_UPSTREAM_URL은 루프백 http://127.0.0.1:<port> 또는 http://localhost:<port> 여야 합니다"
+                .to_string(),
+        )
+    })?;
+    if rest.is_empty()
+        || rest.contains('/')
+        || rest.contains('?')
+        || rest.contains('#')
+        || rest.contains('@')
+    {
+        return Err(ConfigError::InvalidValue(
+            "ERP_UPSTREAM_URL에 경로·쿼리·인증정보를 포함할 수 없습니다".to_string(),
+        ));
+    }
+    let (host, port_opt) = match rest.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    if host != "127.0.0.1" && host != "localhost" {
+        return Err(ConfigError::InvalidValue(
+            "ERP_UPSTREAM_URL은 루프백(127.0.0.1 또는 localhost)만 허용합니다".to_string(),
+        ));
+    }
+    if let Some(p) = port_opt {
+        let port: u16 = p.parse().map_err(|_| {
+            ConfigError::InvalidValue("ERP_UPSTREAM_URL 포트는 1~65535 정수여야 합니다".to_string())
+        })?;
+        if port == 0 {
+            return Err(ConfigError::InvalidValue(
+                "ERP_UPSTREAM_URL 포트는 1~65535 정수여야 합니다".to_string(),
+            ));
+        }
+    }
+    Ok(trimmed.to_string())
 }
 
 fn parse_ip_list(raw: &str) -> Result<Vec<IpAddr>, ConfigError> {
@@ -355,5 +428,32 @@ TRUSTED_PROXY_IPS=127.0.0.1,::1
         let dbg = format!("{cfg:?}");
         assert!(!dbg.contains("relay-super-secret-value-1234567890"));
         assert!(dbg.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn validates_erp_upstream_and_sso_secret() {
+        let valid = format!(
+            "{}\nERP_UPSTREAM_URL=http://127.0.0.1:8781/\nERP_SSO_SECRET=0123456789abcdef0123456789abcdef\n",
+            sample_env()
+        );
+        let cfg = AppConfig::parse_str(&valid).expect("valid ERP config must parse");
+        assert_eq!(cfg.erp_upstream_url.as_deref(), Some("http://127.0.0.1:8781"));
+        let dbg = format!("{cfg:?}");
+        assert!(!dbg.contains("0123456789abcdef0123456789abcdef"));
+
+        let missing_secret = format!("{}\nERP_UPSTREAM_URL=http://127.0.0.1:8781\n", sample_env());
+        assert!(matches!(
+            AppConfig::parse_str(&missing_secret),
+            Err(ConfigError::InvalidValue(_))
+        ));
+
+        let non_loopback = format!(
+            "{}\nERP_UPSTREAM_URL=https://example.com\nERP_SSO_SECRET=0123456789abcdef0123456789abcdef\n",
+            sample_env()
+        );
+        assert!(matches!(
+            AppConfig::parse_str(&non_loopback),
+            Err(ConfigError::InvalidValue(_))
+        ));
     }
 }

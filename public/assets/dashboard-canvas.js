@@ -2,7 +2,7 @@
 (() => {
  'use strict';
  const clone=value=>structuredClone(value), modes=['desktop','mobile']; let serial=0;
- const shortcutIds=['spaces','work','tasks','library','story','messages','assistant','account'],hasShortcuts=v=>Object.hasOwn(v,'shortcuts');
+ const shortcutIds=['spaces','work','tasks','library','erp','story','messages','assistant','account'],hasShortcuts=v=>Object.hasOwn(v,'shortcuts');
  const safeId=id=>typeof id==='string'&&/^[a-z][a-z0-9_-]{0,63}$/.test(id);
  const v3Types=['my_tasks','briefing','recent','favorites','space_notice','space_event','space_task','space_file','space_story','legacy_recent','legacy_services','legacy_tools','legacy_stories'];
  const exact=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&Object.keys(v).every(k=>keys.includes(k));
@@ -12,7 +12,7 @@
   if(!value||![1,2,3].includes(value.version)||!Array.isArray(value.widgets)||!['all','files','pages'].includes(value.source)||!['recent','favorites'].includes(value.view))return false;
   if(value.version!==3&&hasShortcuts(value))return false;
   if(value.version===3){
-   if(hasShortcuts(value)&&(context.spaceId||context.personal===false||!Array.isArray(value.shortcuts)||value.shortcuts.length>8||new Set(value.shortcuts).size!==value.shortcuts.length||!Array.from(value.shortcuts).every(id=>typeof id==='string'&&shortcutIds.includes(id))))return false;
+   if(hasShortcuts(value)&&(context.spaceId||context.personal===false||!Array.isArray(value.shortcuts)||value.shortcuts.length>9||new Set(value.shortcuts).size!==value.shortcuts.length||!Array.from(value.shortcuts).every(id=>typeof id==='string'&&shortcutIds.includes(id))))return false;
    if(!exact(value,hasShortcuts(value)?['version','widgets','source','view','guide','shortcuts']:['version','widgets','source','view','guide'])||!['pending','later','done'].includes(value.guide)||value.widgets.length>20||new Set(value.widgets.map(w=>w?.id)).size!==value.widgets.length)return false;
    return value.widgets.every(w=>exact(w,['id','type','source','visible','locked','desktop','mobile'])&&safeId(w.id)&&v3Types.includes(w.type)&&typeof w.visible==='boolean'&&typeof w.locked==='boolean'&&validSource(w.type,w.source)&&modes.every(m=>geometry(w[m],m,true)));
   }

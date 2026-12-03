@@ -1,0 +1,24 @@
+[Unit]
+Description=Rea ERP Backend Service for MOA (/erp/)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tbox-php
+Group=tbox-php
+WorkingDirectory=/srv/rea-erp
+Environment=REA_ENV_FILE=/etc/rea-erp/runtime.env
+ExecStart=/usr/bin/node /srv/rea-erp/scripts/standalone-server.cjs
+Restart=on-failure
+RestartSec=3
+
+# Process hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/rea-erp
+
+[Install]
+WantedBy=multi-user.target

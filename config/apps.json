@@ -16,12 +16,20 @@
     "order": 2
   },
   {
+    "key": "erp",
+    "name": "ERP",
+    "desc": "재고 · 구매 · 단가 · 전표",
+    "path": "/erp/",
+    "icon": "erp",
+    "order": 3
+  },
+  {
     "key": "spaces",
     "name": "우리 공간",
     "desc": "카페 · 게시판 · 익명게시판",
     "path": "/community/cafe",
     "icon": "spaces",
-    "order": 3
+    "order": 4
   },
   {
     "key": "story",
@@ -29,7 +37,7 @@
     "desc": "스레드 · 여행 — 일상 나누기",
     "path": "/community/memories",
     "icon": "community",
-    "order": 4,
+    "order": 5,
     "group": "more"
   }
 ]

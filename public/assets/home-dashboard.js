@@ -66,7 +66,7 @@ function renderGuide(){guide.replaceChildren();guide.open=false;guide.hidden=Boo
    저장된 옛 구성의 tasks 는 저장 검증(dashboard-canvas.js · ProductSpaces 허용 목록)에는 그대로 통과하되 화면 · 홈 편집 설정에서는 건너뛴다(오류 · 빈 칸 0)
    사이트 Q:F-15 S2 (D-4 · DESIGN 2.31 ③) — 기본은 업무 홈 · 자료실 · 메신저 · 우리 공간 넷(PC 비서 · 이야기는 「＋ 바로가기」에서 켠다) · 설정 목록도 같은 순서로(값 · 허용 목록은 그대로).
    저장된 구성의 shortcuts 는 반영 때 마이그레이션(db/migrations/2026-10-26_qf15_s2_shortcuts.sql — Q3 B)이 한 번 지운다 → 그 계정도 이 기본을 본다. */
-const shortcutIds=['work','library','messages','spaces','story','assistant','account','tasks'],shortcutDefaults=['work','library','messages','spaces'],shortcutNav=document.getElementById('dashboard-services'),shortcutTemplate=document.getElementById('home-shortcut-template');
+const shortcutIds=['work','library','erp','messages','spaces','story','assistant','account','tasks'],shortcutDefaults=['work','library','erp','messages','spaces'],shortcutNav=document.getElementById('dashboard-services'),shortcutTemplate=document.getElementById('home-shortcut-template');
 const shortcutAdd=shortcutTemplate?.content.querySelector('[data-home-shortcut-add]')||null;
 const shortcutSources=new Map(shortcutTemplate?[...shortcutTemplate.content.querySelectorAll('[data-shortcut]')].map(n=>[n.dataset.shortcut,n]):[]),shortcutKnown=id=>shortcutSources.has(id);
 function shortcutValues(layout){return (Object.hasOwn(layout,'shortcuts')?layout.shortcuts:shortcutDefaults).filter(shortcutKnown);}

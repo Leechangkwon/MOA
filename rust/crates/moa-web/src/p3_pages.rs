@@ -220,6 +220,7 @@ pub fn render_launcher_page(
     let launcher_messenger = ctx.user.is_some_and(|(u, _)| u.role != "Guest" && !ctx.acting) && !ctx.consent_pending;
 
     let community_href = if signed { "/community/" } else { "/tbox/login?to=community" };
+    let erp_href = if signed { "/erp/" } else { "/tbox/login?to=erp" };
     let story_href = if signed { "/community/memories" } else { "/tbox/login?to=%2Fcommunity%2Fmemories" };
     let name_display = ctx
         .user
@@ -328,6 +329,7 @@ pub fn render_launcher_page(
         let shortcuts = [
             ("work", "업무 홈", "/community/", "work", Some("작업 요약 · 프로젝트 · 공지와 내 할 일 · 담당 작업을 함께 확인해요.")),
             ("library", "자료실", "/tbox/", "library", None),
+            ("erp", "ERP", "/erp/", "erp", Some("재고 · 구매 · 단가 · 전표를 관리해요.")),
             ("messages", "메신저", "/tbox/messages", "messages", None),
             ("spaces", "우리 공간", "/community/cafe", "spaces", None),
             ("story", "이야기", story_href, "community", None),
@@ -406,6 +408,7 @@ pub fn render_launcher_page(
         let hid = if launcher_live { " hidden" } else { "" };
         let ic_work = render_moa_icon("work");
         let ic_lib = render_moa_icon("library");
+        let ic_erp = render_moa_icon("erp");
         let ic_asst = render_moa_icon("assistant");
         let ic_story = render_moa_icon("community");
         let recent_block = if launcher_live {
@@ -428,6 +431,7 @@ pub fn render_launcher_page(
 <nav class="moa-services" aria-label="목적에 맞는 공간 선택">
 <a class="moa-service-card" data-service="work" href="{community_href}"><span class="moa-shortcut-icon">{ic_work}</span><span class="moa-service-label">업무 홈</span><h3>할 일과 기록을 정리해요</h3><p>작업과 프로젝트를 관리하고,<br>문서로 진행 상황을 남겨요.</p><span class="moa-service-go">업무 홈 열기 <b aria-hidden="true">↗</b></span></a>
 <a class="moa-service-card" data-service="library" href="/tbox/"><span class="moa-shortcut-icon">{ic_lib}</span><span class="moa-service-label">자료실</span><h3>팀 파일을 함께 써요</h3><p>파일을 보관하고 찾아보세요.<br>공유 범위를 정해 전달할 수 있어요.</p><span class="moa-service-go">자료실 열기 <b aria-hidden="true">↗</b></span></a>
+<a class="moa-service-card" data-service="erp" href="{erp_href}"><span class="moa-shortcut-icon">{ic_erp}</span><span class="moa-service-label">ERP</span><h3>재고와 구매를 관리해요</h3><p>품목 · 거래처 · 발주 · 단가와<br>전표를 모아 계정으로 바로 열어요.</p><span class="moa-service-go">ERP 열기 <b aria-hidden="true">↗</b></span></a>
 <a class="moa-service-card" data-service="assistant"{hid} href="/tbox/welcome?section=pc-assistant"><span class="moa-shortcut-icon">{ic_asst}</span><span class="moa-service-label">PC 비서</span><h3>반복하는 일에 도움을 받아요</h3><p>웹에서 AI에게 질문하거나,<br>PC 비서를 연결해 글을 다듬어요.</p><span class="moa-service-go">PC 비서 연결 <b aria-hidden="true">↗</b></span></a>
 <a class="moa-service-card" data-service="story"{hid} href="{story_href}"><span class="moa-shortcut-icon">{ic_story}</span><span class="moa-service-label">이야기</span><h3>함께한 순간을 남겨요</h3><p>사진과 짧은 글로 기록하는<br>우리의 일상과 여행 이야기.</p><span class="moa-service-go">이야기 둘러보기 <b aria-hidden="true">↗</b></span></a>
 </nav></section>

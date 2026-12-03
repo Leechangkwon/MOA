@@ -23,6 +23,7 @@ use crate::assistant_handlers;
 use crate::auth_handlers;
 use crate::client_handlers;
 use crate::consent_handlers;
+use crate::erp_proxy;
 use crate::files_extra_handlers;
 use crate::files_handlers;
 use crate::legal_handlers;
@@ -46,6 +47,7 @@ pub struct AppState {
     pub config: AppConfig,
     pub db: Database,
     pub relay_hub: Arc<RelayHub>,
+    pub erp_http: reqwest::Client,
 }
 
 impl AppState {
@@ -54,6 +56,7 @@ impl AppState {
             config,
             db,
             relay_hub: Arc::new(RelayHub::new()),
+            erp_http: erp_proxy::build_erp_http_client(),
         }
     }
 }
@@ -448,6 +451,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/tbox/api/messages/{id}", get(messenger_handlers::get_peer_messages).post(messenger_handlers::post_peer_message).patch(messenger_handlers::patch_peer_messages_read))
         .route("/api/messages/{id}", get(messenger_handlers::get_peer_messages).post(messenger_handlers::post_peer_message).patch(messenger_handlers::patch_peer_messages_read))
         .route("/community/whiteboard-relay", get(whiteboard_relay::whiteboard_relay_ws))
+        .route("/erp", get(erp_proxy::erp_root_redirect))
+        .route("/erp/", any(erp_proxy::proxy_erp))
+        .route("/erp/{*rest}", any(erp_proxy::proxy_erp))
         .route("/assets", any(legacy_assets_redirect))
         .route("/assets/", any(legacy_assets_redirect))
         .route("/assets/{*path}", any(legacy_assets_redirect))
@@ -492,6 +498,7 @@ async fn login_page(
     let data_to = match q.get("to").map(String::as_str) {
         Some("tbox") => "tbox",
         Some("community") => "community",
+        Some("erp") => "erp",
         _ => "home",
     };
     let prefs = parse_design_prefs(&headers, false);
