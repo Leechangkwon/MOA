@@ -7,6 +7,8 @@ mod consent_handlers;
 mod erp_proxy;
 mod files_extra_handlers;
 mod files_handlers;
+mod fpa;
+mod fpa_handlers;
 mod legal_handlers;
 mod member_handlers;
 mod messenger_handlers;

@@ -24,12 +24,21 @@
     "order": 3
   },
   {
+    "key": "fpa",
+    "name": "경영통계",
+    "desc": "손익 · 자금 · 퍼널 · 추정 시뮬레이션",
+    "path": "/fpa/",
+    "icon": "fpa",
+    "order": 4,
+    "min_role": "Manager"
+  },
+  {
     "key": "spaces",
     "name": "우리 공간",
     "desc": "카페 · 게시판 · 익명게시판",
     "path": "/community/cafe",
     "icon": "spaces",
-    "order": 4
+    "order": 5
   },
   {
     "key": "story",
@@ -37,7 +46,7 @@
     "desc": "스레드 · 여행 — 일상 나누기",
     "path": "/community/memories",
     "icon": "community",
-    "order": 5,
+    "order": 6,
     "group": "more"
   }
 ]

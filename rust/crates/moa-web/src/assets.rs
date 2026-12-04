@@ -20,6 +20,20 @@ pub struct AppConfigEntry {
     pub group: String,
     #[serde(default)]
     pub order: i32,
+    /// 비어 있으면 모두에게 보인다. "Manager"면 관리자·팀장, "Admin"이면 관리자만 앱 목록에 나온다.
+    #[serde(default)]
+    pub min_role: String,
+}
+
+impl AppConfigEntry {
+    pub fn visible_to_role(&self, role: &str) -> bool {
+        match self.min_role.as_str() {
+            "" => true,
+            "Admin" => role == "Admin",
+            "Manager" => matches!(role, "Admin" | "Manager"),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

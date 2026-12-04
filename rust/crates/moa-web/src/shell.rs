@@ -11,6 +11,7 @@ pub enum ShellModule {
     Tbox,
     Community,
     Story,
+    Fpa,
 }
 
 #[derive(Debug, Clone)]
@@ -73,6 +74,7 @@ pub fn render_moa_icon(key: &str) -> String {
         "spaces" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4.5a3 3 0 1 1 0 6 3 3 0 1 1 0-6zM6.5 20v-.5a5.5 5.5 0 0 1 11 0v.5M5.5 7.5a2 2 0 1 1 0 4 2 2 0 1 1 0-4zM2 18.5a3.5 3.5 0 0 1 4.3-3.4M18.5 7.5a2 2 0 1 1 0 4 2 2 0 1 1 0-4zM22 18.5a3.5 3.5 0 0 0-4.3-3.4"/></svg>"##.to_string(),
         "erp" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 10h18M9 10v10M15 10v10M7 7h3"/></svg>"##.to_string(),
         "community" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 15H8l-5 4V7a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3zM8 19h7l5 3V11a3 3 0 0 0-1-2M7 8h6M7 11h4"/></svg>"##.to_string(),
+        "fpa" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18M6 20v-7M11 20V6M16 20v-10M21 20v-4M4.5 9l5-4 4 3 6-5"/></svg>"##.to_string(),
         "messages" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-5 3V6a2 2 0 0 1 2-2zM7 9h10M7 13h6"/></svg>"##.to_string(),
         "assistant" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l2.5 6.5L21 11l-6.5 2.5L12 20l-2.5-6.5L3 11l6.5-2.5L12 2zM20 17v5M17.5 19.5h5"/></svg>"##.to_string(),
         "shield" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5z"/></svg>"##.to_string(),
@@ -90,6 +92,7 @@ pub fn render_icon_templates() -> &'static str {
 <template id="tpl-icon-assistant"><svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l2.5 6.5L21 11l-6.5 2.5L12 20l-2.5-6.5L3 11l6.5-2.5L12 2zM20 17v5M17.5 19.5h5"/></svg></template>
 <template id="tpl-icon-spaces"><svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4.5a3 3 0 1 1 0 6 3 3 0 1 1 0-6zM6.5 20v-.5a5.5 5.5 0 0 1 11 0v.5M5.5 7.5a2 2 0 1 1 0 4 2 2 0 1 1 0-4zM2 18.5a3.5 3.5 0 0 1 4.3-3.4M18.5 7.5a2 2 0 1 1 0 4 2 2 0 1 1 0-4zM22 18.5a3.5 3.5 0 0 0-4.3-3.4"/></svg></template>
 <template id="tpl-icon-erp"><svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 10h18M9 10v10M15 10v10M7 7h3"/></svg></template>
+<template id="tpl-icon-fpa"><svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18M6 20v-7M11 20V6M16 20v-10M21 20v-4M4.5 9l5-4 4 3 6-5"/></svg></template>
 <template id="tpl-icon-trash"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg></template>
 <template id="tpl-icon-settings"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></template>
 <template id="tpl-icon-users"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg></template>
@@ -472,6 +475,37 @@ fn help_content(key: &str) -> Option<(&'static str, Vec<(&'static str, Vec<&'sta
                 ],
             )],
         )),
+        "fpa" => Some((
+            "경영통계 (FP&A)",
+            vec![
+                (
+                    "무엇을 보나요",
+                    vec![
+                        "사업장별 병원·MSO 손익, 자금수지, 퍼널(매출·마케팅·DB), 목표 달성률을 한곳에서 봅니다. 관리자와 팀장만 열 수 있습니다.",
+                        "숫자는 부서가 올린 엑셀 값을 그대로 읽은 것이며 AI가 만들지 않습니다. 알림도 고정 기준(이익률 3%p 이상 하락, 목표 90% 미만 등)으로만 표시합니다.",
+                    ],
+                ),
+                (
+                    "데이터 구분",
+                    vec![
+                        "「실제 수집」은 서버에 연결된 사업장 자료, 「합성 데모」는 연결 전 예시 숫자입니다.",
+                        "병원과 MSO는 내부거래가 겹칠 수 있어 별도 값과 단순합산(내부거래 제거 전 참고)을 구분해 보여 줍니다.",
+                    ],
+                ),
+                (
+                    "개인정보",
+                    vec![
+                        "급여대장은 부서별 인원 합계만 집계합니다. 성명·사번·개인 급여는 읽지도, 화면에 보내지도 않습니다.",
+                    ],
+                ),
+                (
+                    "추정 시뮬레이션",
+                    vec![
+                        "최근 실적에 매출 증감, 원가율, 마케팅비, 판관비 변화를 얹어 6개월을 가늠하는 참고용 계산입니다. 보고용 확정 숫자가 아닙니다.",
+                    ],
+                ),
+            ],
+        )),
         "community-ai" => Some((
             "문서 AI",
             vec![(
@@ -744,7 +778,7 @@ pub fn render_shell_tools_for_app(
     );
     let mut drawn = 0usize;
     let mut sep_added = false;
-    for app in &apps {
+    for app in apps.iter().filter(|a| a.visible_to_role(&user.role)) {
         if !sep_added && app.group == "more" && drawn > 0 {
             sep_added = true;
             apps_list.push_str(r##"<li class="app-menu__sep" role="separator"></li>"##);
@@ -828,6 +862,7 @@ fn is_allowed_page_css(rel: &str) -> bool {
             | "community/memories.css"
             | "community/overview.css"
             | "community/travel-plans.css"
+            | "fpa.css"
     )
 }
 
@@ -872,11 +907,13 @@ pub fn render_module_shell(
         ShellModule::Tbox => "tbox",
         ShellModule::Community => "community",
         ShellModule::Story => "story",
+        ShellModule::Fpa => "fpa",
     };
     let (default_here_name, default_icon) = match extra.module {
         ShellModule::Tbox => ("자료실", "library"),
         ShellModule::Community => ("업무", "work"),
         ShellModule::Story => ("이야기", "community"),
+        ShellModule::Fpa => ("경영통계", "fpa"),
     };
     let mut here_name = default_here_name.to_string();
     let mut brand_icon_key = default_icon.to_string();
@@ -893,7 +930,7 @@ pub fn render_module_shell(
     } else {
         format!("모아 {here_name}")
     };
-    let mark_key = if extra.module == ShellModule::Tbox {
+    let mark_key = if matches!(extra.module, ShellModule::Tbox | ShellModule::Fpa) {
         "tbox"
     } else {
         "community"
@@ -910,6 +947,7 @@ pub fn render_module_shell(
             ShellModule::Community => "/community/",
             ShellModule::Story => "/community/memories",
             ShellModule::Tbox => "/tbox/",
+            ShellModule::Fpa => "/fpa/",
         }
     };
     let brand_aria_target = if cafe_area {
@@ -1031,12 +1069,13 @@ pub fn render_module_shell(
         ShellModule::Community => "work",
         ShellModule::Story => "story",
         ShellModule::Tbox => "library",
+        ShellModule::Fpa => "fpa",
     };
     let page_kind_attr = match extra.page_kind {
         Some(k) if matches!(k, "project" | "task" | "doc") => format!(r#" data-page-kind="{k}""#),
         _ => String::new(),
     };
-    let comm_base_attr = if extra.module == ShellModule::Tbox {
+    let comm_base_attr = if matches!(extra.module, ShellModule::Tbox | ShellModule::Fpa) {
         ""
     } else {
         r#" data-community-base="/community""#
@@ -1325,6 +1364,17 @@ pub fn render_module_shell(
     </button>"##
             )
         }
+        ShellModule::Fpa => r##"    <button id="nav-search" class="nav__item nav-search" type="button" aria-haspopup="dialog" data-tip="검색"><span class="icon" data-icon="search"></span><span>검색</span><kbd class="nav-search__key">Ctrl K</kbd></button>
+    <p class="nav-title">경영통계</p>
+    <nav class="nav" aria-label="경영통계 보기" data-fpa-sidebar>
+      <a class="nav__item is-active" href="#overview" data-fpa-nav="overview" data-tip="전사 경영 요약"><span class="icon" data-icon="home"></span><span>전사 경영 요약</span></a>
+      <a class="nav__item" href="#pl" data-fpa-nav="pl" data-tip="손익 · 수익성"><span class="icon" data-icon="log"></span><span>손익 · 수익성</span></a>
+      <a class="nav__item" href="#cash" data-fpa-nav="cash" data-tip="자금 · 현금흐름"><span class="icon" data-icon="files"></span><span>자금 · 현금흐름</span></a>
+      <a class="nav__item" href="#funnel" data-fpa-nav="funnel" data-tip="퍼널 · 마케팅"><span class="icon" data-icon="users"></span><span>퍼널 · 마케팅</span></a>
+      <a class="nav__item" href="#sim" data-fpa-nav="sim" data-tip="6개월 추정 시뮬레이션"><span class="icon" data-icon="edit"></span><span>6개월 추정 시뮬레이션</span></a>
+      <a class="nav__item" href="#health" data-fpa-nav="health" data-tip="자료 수집 현황"><span class="icon" data-icon="check"></span><span>자료 수집 현황</span></a>
+    </nav>"##
+            .to_string(),
         ShellModule::Tbox => {
             let cls_files = nav_cls("files");
             let cls_programs = nav_cls("programs");
@@ -1673,5 +1723,71 @@ mod tests {
         assert_canonical_shell_contract(&story_html);
         assert!(story_html.contains(r#"data-service="story""#));
         assert!(story_html.contains("memories.css"));
+    }
+
+    fn render_fpa_for(role: &str) -> String {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let assets_dir = repo_root.join("public/assets");
+        render_module_shell(
+            &assets_dir,
+            &repo_root,
+            &DesignPrefs::default(),
+            &test_user(role),
+            &ShellOptions {
+                title: "경영통계",
+                active_nav: "fpa-overview",
+                page_key: "fpa",
+                msg_top: false,
+                help_key: Some("fpa"),
+                alerts_pwa: false,
+                acting: false,
+                real_role: "",
+                acting_team_name: None,
+                sidebar_collapsed: false,
+            },
+            &ModuleShellExtra {
+                module: ShellModule::Fpa,
+                cafe_area: false,
+                palette_ver: None,
+                page_css: &["fpa.css"],
+                extra_defer_scripts: &["fpa.js"],
+                page_kind: None,
+                sidebar_projects: &[],
+                sidebar_projects_more: false,
+            },
+            r#"<section id="fpa-app"></section>"#,
+        )
+    }
+
+    #[test]
+    fn fpa_shell_renders_canonical_layout_with_six_views() {
+        let html = render_fpa_for("Admin");
+        assert_canonical_shell_contract(&html);
+        assert!(html.contains(r#"data-service="fpa""#));
+        assert!(html.contains("fpa.css"));
+        assert!(html.contains("fpa.js"));
+        assert!(html.contains(r#"href="/fpa/""#));
+        for view in ["overview", "pl", "cash", "funnel", "sim", "health"] {
+            assert!(
+                html.contains(&format!(r#"data-fpa-nav="{view}""#)),
+                "missing sidebar view {view}"
+            );
+        }
+        assert!(html.contains(r#"id="tpl-icon-fpa""#));
+        assert!(html.contains("경영통계 (FP&amp;A)"));
+    }
+
+    #[test]
+    fn fpa_app_is_listed_only_for_admin_and_manager() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        for role in ["Admin", "Manager"] {
+            let tools = render_shell_tools_for_app(&test_user(role), "", "home", false, &repo_root);
+            assert!(tools.contains(r#"href="/fpa/""#), "{role} must see 경영통계");
+        }
+        for role in ["Employee", "Guest"] {
+            let tools = render_shell_tools_for_app(&test_user(role), "", "home", false, &repo_root);
+            assert!(!tools.contains("/fpa/"), "{role} must not see 경영통계");
+            assert!(tools.contains(r#"href="/erp/""#), "other apps stay visible");
+        }
     }
 }

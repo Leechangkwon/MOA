@@ -108,7 +108,8 @@ var LOGIN_TO_PATHS = {
   'home': '/',
   'tbox': HOME_PATH,
   'community': COMMUNITY_BASE + '/',
-  'erp': '/erp/'
+  'erp': '/erp/',
+  'fpa': '/fpa/'
 };
 
 /**

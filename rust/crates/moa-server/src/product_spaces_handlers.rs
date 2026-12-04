@@ -28,7 +28,7 @@ use crate::router::{no_store_html, to_page_user, AppState};
 use moa_web::p3_pages::{render_launcher_page, render_space_page, LauncherRenderCtx};
 
 const SPACE_KINDS: [&str; 5] = ["notice", "task", "event", "file", "story"];
-const SHORTCUT_IDS: [&str; 9] = [
+const SHORTCUT_IDS: [&str; 10] = [
     "spaces",
     "work",
     "tasks",
@@ -38,6 +38,7 @@ const SHORTCUT_IDS: [&str; 9] = [
     "messages",
     "assistant",
     "account",
+    "fpa",
 ];
 
 fn ps_error(err: ProductSpaceError, reason_override: Option<&str>) -> Response {

@@ -2,7 +2,7 @@
 (() => {
  'use strict';
  const clone=value=>structuredClone(value), modes=['desktop','mobile']; let serial=0;
- const shortcutIds=['spaces','work','tasks','library','erp','story','messages','assistant','account'],hasShortcuts=v=>Object.hasOwn(v,'shortcuts');
+ const shortcutIds=['spaces','work','tasks','library','erp','story','messages','assistant','account','fpa'],hasShortcuts=v=>Object.hasOwn(v,'shortcuts');
  const safeId=id=>typeof id==='string'&&/^[a-z][a-z0-9_-]{0,63}$/.test(id);
  const v3Types=['my_tasks','briefing','recent','favorites','space_notice','space_event','space_task','space_file','space_story','legacy_recent','legacy_services','legacy_tools','legacy_stories'];
  const exact=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&Object.keys(v).every(k=>keys.includes(k));

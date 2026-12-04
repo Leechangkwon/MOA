@@ -34,6 +34,7 @@ pub struct AppConfig {
     pub fetch_allowed_hosts: Option<String>,
     pub erp_upstream_url: Option<String>,
     pub erp_sso_secret: Option<String>,
+    pub fpa_data_dir: Option<PathBuf>,
 }
 
 impl fmt::Debug for AppConfig {
@@ -70,6 +71,7 @@ impl fmt::Debug for AppConfig {
                 "erp_sso_secret",
                 &self.erp_sso_secret.as_ref().map(|_| "[REDACTED]"),
             )
+            .field("fpa_data_dir", &self.fpa_data_dir)
             .finish()
     }
 }
@@ -178,6 +180,15 @@ impl AppConfig {
             }
         }
 
+        let fpa_data_dir = get_optional(&vars, "FPA_DATA_DIR").map(PathBuf::from);
+        if let Some(dir) = fpa_data_dir.as_ref() {
+            if !dir.is_absolute() {
+                return Err(ConfigError::InvalidValue(
+                    "FPA_DATA_DIR은 절대 경로여야 합니다".to_string(),
+                ));
+            }
+        }
+
         Ok(Self {
             bind_addr,
             app_url: app_url.trim_end_matches('/').to_string(),
@@ -201,6 +212,7 @@ impl AppConfig {
             fetch_allowed_hosts,
             erp_upstream_url,
             erp_sso_secret,
+            fpa_data_dir,
         })
     }
 
@@ -467,6 +479,25 @@ TRUSTED_PROXY_IPS=127.0.0.1,::1
         );
         assert!(matches!(
             AppConfig::parse_str(&non_loopback),
+            Err(ConfigError::InvalidValue(_))
+        ));
+    }
+
+    #[test]
+    fn parses_optional_fpa_data_dir() {
+        let cfg = AppConfig::parse_str(&sample_env()).expect("sample env must parse");
+        assert!(cfg.fpa_data_dir.is_none());
+
+        let with_dir = format!("{}\nFPA_DATA_DIR=/var/lib/tbox-v2/fpa-data\n", sample_env());
+        let cfg = AppConfig::parse_str(&with_dir).expect("absolute FPA_DATA_DIR must parse");
+        assert_eq!(
+            cfg.fpa_data_dir,
+            Some(PathBuf::from("/var/lib/tbox-v2/fpa-data"))
+        );
+
+        let relative = format!("{}\nFPA_DATA_DIR=fpa-data\n", sample_env());
+        assert!(matches!(
+            AppConfig::parse_str(&relative),
             Err(ConfigError::InvalidValue(_))
         ));
     }

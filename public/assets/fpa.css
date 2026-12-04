@@ -1,0 +1,97 @@
+/* 경영통계(FP&A) 화면 스타일. 색은 모아 테마 변수(--surface, --fg, --line, --primary …)만 쓴다.
+ * 그래서 6개 테마 · 어두운 화면 · 고대비에서 같이 바뀐다. inline style 은 쓰지 않는다. */
+.fpa { display: grid; gap: 18px; font-size: 14px; }
+.fpa .help { color: var(--muted); font-size: 13px; margin: 0; }
+.fpa-viewtitle { margin: 4px 0 0; font-size: 20px; letter-spacing: -.4px; }
+
+/* 상단 필터 */
+.fpa-toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--r-card, 14px); background: var(--surface); }
+.fpa-field { display: grid; gap: 4px; min-width: 130px; font-size: 12px; color: var(--muted); }
+.fpa-field select { height: 36px; border: 1px solid var(--line); border-radius: var(--r-ctl, 10px); background: var(--surface); color: var(--fg); padding: 0 10px; font: inherit; }
+.fpa-badge { display: inline-flex; align-items: center; height: 28px; padding: 0 12px; border-radius: 999px; font-size: 12px; font-weight: 700; border: 1px solid var(--line); }
+.fpa-badge.is-live { color: #17613c; background: #e3f4ea; border-color: #b9e0c9; }
+.fpa-badge.is-demo { color: #8a5a00; background: #fff1d6; border-color: #f0d49a; }
+
+/* KPI 카드 */
+.fpa-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+.fpa-kpi { display: grid; gap: 4px; align-content: start; padding: 16px; border: 1px solid var(--line); border-radius: var(--r-card, 14px); background: var(--surface); }
+.fpa-kpi__label { margin: 0; font-size: 12px; color: var(--muted); }
+.fpa-kpi__value { margin: 0; font-size: 26px; font-weight: 800; letter-spacing: -.8px; font-variant-numeric: tabular-nums; }
+.fpa-kpi__sub { margin: 0; font-size: 12px; color: var(--muted); min-height: 1.4em; }
+.fpa-delta { display: inline-block; width: fit-content; margin-top: 4px; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; background: var(--surface-2, var(--surface)); color: var(--muted); }
+.fpa-delta.is-up { color: #17613c; background: #e3f4ea; }
+.fpa-delta.is-down { color: #a12a22; background: #fde8e6; }
+
+/* 패널 · 차트 */
+.fpa-panel { display: grid; gap: 12px; padding: 18px; border: 1px solid var(--line); border-radius: var(--r-card, 14px); background: var(--surface); min-width: 0; }
+.fpa-panel__title { margin: 0; font-size: 16px; }
+.fpa-chartbox { display: grid; gap: 8px; }
+.fpa-chart { width: 100%; height: auto; max-height: 320px; }
+.fpa-grid { stroke: var(--line); stroke-width: 1; }
+.fpa-zero { stroke: var(--muted); stroke-width: 1; }
+.fpa-axis { fill: var(--muted); font-size: 11px; }
+.fpa-bar { fill: var(--primary); opacity: .82; }
+.fpa-bar.is-neg { fill: #c0392b; }
+.fpa-line { fill: none; stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
+.fpa-line.is-a, .fpa-dot.is-a { stroke: #d9801a; }
+.fpa-line.is-b, .fpa-dot.is-b { stroke: var(--fg); }
+.fpa-line.is-b { stroke-dasharray: 6 4; }
+.fpa-dot { fill: var(--surface); stroke-width: 2; }
+.fpa-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; padding: 0; list-style: none; font-size: 12px; color: var(--muted); }
+.fpa-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.fpa-swatch { display: inline-block; width: 14px; height: 0; border-top: 3px solid var(--fg); }
+.fpa-swatch.is-bar { height: 10px; border-top: 0; background: var(--primary); opacity: .82; border-radius: 2px; }
+.fpa-swatch.is-a { border-top-color: #d9801a; }
+.fpa-swatch.is-b { border-top-style: dashed; }
+
+/* 알림 */
+.fpa-alerts { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.fpa-alert { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 10px 12px; border: 1px solid var(--line); border-left: 4px solid var(--muted); border-radius: var(--r-ctl, 10px); background: var(--surface-2, var(--surface)); }
+.fpa-alert.is-high { border-left-color: #c0392b; }
+.fpa-alert.is-medium { border-left-color: #d9801a; }
+.fpa-alert.is-info { border-left-color: #2c6fbb; }
+.fpa-alert__month { margin-left: auto; font-size: 12px; color: var(--muted); }
+
+/* 표 */
+.fpa-tablewrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r-ctl, 10px); }
+.fpa-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.fpa-table th, .fpa-table td { padding: 9px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; text-align: left; }
+.fpa-table thead th { position: sticky; top: 0; background: var(--surface-2, var(--surface)); color: var(--muted); font-weight: 700; font-size: 12px; }
+.fpa-table tbody th { font-weight: 600; }
+.fpa-table tbody tr:last-child th, .fpa-table tbody tr:last-child td { border-bottom: 0; }
+.fpa-table .fpa-num { text-align: right; font-variant-numeric: tabular-nums; }
+.fpa-table .is-down { color: #a12a22; font-weight: 700; }
+.fpa-empty { padding: 8px 0; }
+
+/* 토글 · 시뮬레이터 */
+.fpa-toggle { display: flex; flex-wrap: wrap; gap: 6px; }
+.fpa-toggle .btn[aria-pressed="true"] { background: var(--primary); color: var(--primary-fg, #fff); border-color: var(--primary); }
+.fpa-simcontrols { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px 18px; align-items: end; }
+.fpa-slider { display: grid; gap: 6px; font-size: 12px; color: var(--muted); }
+.fpa-slider input[type="range"] { width: 100%; accent-color: var(--primary); }
+.fpa-slider__out { font-size: 14px; font-weight: 700; color: var(--fg); font-variant-numeric: tabular-nums; }
+.fpa-simout { display: grid; gap: 14px; }
+
+/* 자료 수집 현황 */
+.fpa-ready { display: flex; align-items: center; gap: 10px; margin: 0; }
+.fpa-ready progress { width: min(320px, 60%); height: 12px; accent-color: var(--primary); }
+.fpa-payroll { display: grid; gap: 6px; padding-top: 6px; }
+.fpa-payroll h3 { margin: 0; font-size: 14px; }
+.fpa-payroll p { margin: 0; }
+.fpa-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.fpa-chips li { padding: 3px 10px; border: 1px solid var(--line); border-radius: 999px; font-size: 12px; background: var(--surface-2, var(--surface)); }
+
+:root[data-theme="dark"] .fpa-badge.is-live { color: #8fe0b0; background: #173825; border-color: #2c5c3e; }
+:root[data-theme="dark"] .fpa-badge.is-demo { color: #f4cf88; background: #3b2e12; border-color: #6a5320; }
+:root[data-theme="dark"] .fpa-delta.is-up { color: #8fe0b0; background: #173825; }
+:root[data-theme="dark"] .fpa-delta.is-down { color: #ff9c93; background: #44201d; }
+:root[data-theme="dark"] .fpa-table .is-down { color: #ff9c93; }
+:root[data-theme="dark"] .fpa-line.is-a, :root[data-theme="dark"] .fpa-dot.is-a { stroke: #f0a850; }
+:root[data-theme="dark"] .fpa-swatch.is-a { border-top-color: #f0a850; }
+:root[data-contrast="high"] .fpa-panel, :root[data-contrast="high"] .fpa-kpi, :root[data-contrast="high"] .fpa-toolbar { border-width: 2px; }
+
+@media (max-width: 720px) {
+  .fpa-toolbar { align-items: stretch; }
+  .fpa-field { flex: 1 1 140px; }
+  .fpa-kpi__value { font-size: 22px; }
+}

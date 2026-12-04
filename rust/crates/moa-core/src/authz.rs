@@ -367,6 +367,11 @@ pub fn can_community_write(role: &str) -> bool {
     role != ROLE_GUEST && is_valid_role(role)
 }
 
+/// 경영통계(FP&A) 열람 권한: 관리자·팀장만. 사업장 손익·자금 등 경영 수치를 담는다.
+pub fn can_view_fpa(role: &str) -> bool {
+    matches!(role, ROLE_ADMIN | ROLE_MANAGER)
+}
+
 /// Product space authorization matching `src/site/ProductSpaceAuthz.php` 1:1.
 pub mod product_authz {
     use super::can_community_write;
@@ -629,6 +634,16 @@ pub fn decide_user_change(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fpa_view_is_limited_to_admin_and_manager() {
+        assert!(can_view_fpa(ROLE_ADMIN));
+        assert!(can_view_fpa(ROLE_MANAGER));
+        assert!(!can_view_fpa(ROLE_EMPLOYEE));
+        assert!(!can_view_fpa(ROLE_GUEST));
+        assert!(!can_view_fpa(""));
+        assert!(!can_view_fpa("admin"));
+    }
 
     fn admin_perms() -> Vec<PermissionSpec> {
         vec![
