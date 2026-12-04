@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use axum::body::{to_bytes, Body};
 use axum::extract::{Extension, Request, State};
-use axum::http::header::{COOKIE, LOCATION, SET_COOKIE};
+use axum::http::header::{CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -12,7 +12,8 @@ use serde_json::json;
 use sha2::Sha256;
 
 use crate::middleware::{
-    check_consent_gate, check_forced_gate, redirect_found, resolve_session_with_ip, RequestContext,
+    check_consent_gate, check_forced_gate, parse_design_prefs, redirect_found,
+    resolve_session_with_ip, RequestContext,
 };
 use crate::router::AppState;
 
@@ -93,6 +94,27 @@ fn is_stripped_response_header(name_lower: &str) -> bool {
         name_lower,
         "connection" | "transfer-encoding" | "content-length" | "keep-alive" | "upgrade"
     )
+}
+
+/// Injects MOA visual preference attributes (`data-design`, `data-wordmark`, `data-theme`, etc.) into ERP HTML root.
+pub fn inject_design_attrs_into_html(body: &[u8], design_attrs: &str) -> Vec<u8> {
+    if design_attrs.is_empty() {
+        return body.to_vec();
+    }
+    let Ok(html) = std::str::from_utf8(body) else {
+        return body.to_vec();
+    };
+    if let Some(pos) = html.find("<html lang=\"ko\">") {
+        let mut out = String::with_capacity(html.len() + design_attrs.len());
+        out.push_str(&html[..pos]);
+        out.push_str("<html lang=\"ko\"");
+        out.push_str(design_attrs);
+        out.push('>');
+        out.push_str(&html[pos + "<html lang=\"ko\">".len()..]);
+        out.into_bytes()
+    } else {
+        body.to_vec()
+    }
 }
 
 pub async fn erp_root_redirect() -> Response {
@@ -292,13 +314,24 @@ pub async fn proxy_erp(
         }
     }
 
-    let resp_bytes = match upstream_res.bytes().await {
-        Ok(b) => b,
+    let mut resp_bytes = match upstream_res.bytes().await {
+        Ok(b) => b.to_vec(),
         Err(err) => {
             tracing::error!(request_id = %ctx.request_id, error = %err, "ERP upstream body read failed");
             return service_unavailable(is_api, "ERP 응답을 읽지 못했습니다");
         }
     };
+
+    let is_html_response = status.is_success()
+        && resp_headers
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/html"));
+    if is_html_response {
+        let prefs = parse_design_prefs(&headers, sess.user.high_contrast);
+        let attrs = prefs.html_attrs();
+        resp_bytes = inject_design_attrs_into_html(&resp_bytes, &attrs);
+    }
 
     let mut out = Response::new(Body::from(resp_bytes));
     *out.status_mut() = status;
@@ -367,5 +400,17 @@ mod tests {
             sig1,
             sign_sso_payload("different-secret-0123456789abcdef", "eyJ1aWQiOjF9")
         );
+    }
+
+    #[test]
+    fn injects_design_attrs_into_erp_html_root_only() {
+        let sample = b"<!doctype html>\n<html lang=\"ko\">\n<head></head></html>";
+        let attrs = r#" data-design="astra" data-motion="auto" data-wordmark="c" data-theme="dark""#;
+        let injected = inject_design_attrs_into_html(sample, attrs);
+        let s = std::str::from_utf8(&injected).unwrap();
+        assert!(s.contains(r#"<html lang="ko" data-design="astra" data-motion="auto" data-wordmark="c" data-theme="dark">"#));
+
+        let non_html = b"body { color: #000; }";
+        assert_eq!(inject_design_attrs_into_html(non_html, attrs), non_html);
     }
 }

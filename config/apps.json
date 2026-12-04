@@ -18,7 +18,7 @@
   {
     "key": "erp",
     "name": "ERP",
-    "desc": "재고 · 구매 · 단가 · 전표",
+    "desc": "회계 · 인사급여 · 세무 · 재고",
     "path": "/erp/",
     "icon": "erp",
     "order": 3
