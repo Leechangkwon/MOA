@@ -509,6 +509,7 @@ button.appbar__brand .icon { display: inline-flex; color: var(--muted); }
 }
 /* 배치 변형 — 화면 이름이 아닌 「모양」으로 이름 붙인다 */
 .panel--narrow { width: 100%; max-width: 400px; }          /* 칸 하나짜리 폼(재인증·로그인) — 가로 flex 안에서도 폭을 채운다 */
+.main > .panel--narrow { max-width: 560px; }                 /* 셸 본문(.main) 안 좁은 폼은 동의·설정 폼과 같은 560px 폭 유지 */
 .panel--tight { padding: 16px; gap: 12px; }                /* 좁은 세로 목록 카드(폴더 트리) */
 .panel--tight .panel__head { gap: 2px; }
 /* 480px 미만(접은 폴드·작은 폰) — 패널 안 여백 24→16px (DESIGN 2.9). 기본 `.panel` **뒤에** 둔다(같은 무게) */
