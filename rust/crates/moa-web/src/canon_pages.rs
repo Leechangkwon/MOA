@@ -602,13 +602,65 @@ pub fn render_users_page(
     user: &PageUser,
     opts: &ShellOptions<'_>,
 ) -> String {
-    let body = r##"<header class="page-head">
+    let member_js = asset_url(assets_dir, "member.js");
+    let body = format!(
+        r##"<header class="page-head">
   <div class="page-head__text">
     <h1 class="page-head__title">계정 관리</h1>
     <p class="page-head__sub">계정 생성 · 이름·역할·팀·만료 변경 · 로그인 아이디 바꾸기 · 임시 비밀번호 재발급 · 2단계 인증 초기화</p>
   </div>
   <div class="page-head__actions"><button id="user-create-open" class="btn" type="button" aria-haspopup="dialog" aria-controls="user-create-dialog">계정 만들기</button></div>
 </header>
+<section class="panel moa-invite-panel" id="invite-requests" aria-labelledby="invite-requests-title">
+  <div class="panel__head"><h2 class="panel__title" id="invite-requests-title">초대 요청 <span class="badge badge--internal" id="invite-requests-open" hidden></span></h2><p class="panel__sub">로그인 전 화면에서 남긴 요청이에요. 승인하면 요청한 사람이 자기 확인 주소에서 1회용 초대 링크(7일)를 받아요. 처리한 요청은 30일 뒤 지워져요.</p></div>
+  <div id="invite-requests-ok" class="ok-note" role="status" hidden></div>
+  <div class="table-wrap"><table class="files"><thead><tr><th scope="col">이름</th><th scope="col">소속</th><th scope="col">쓰려는 이유</th><th scope="col">받은 때</th><th scope="col">상태</th><th scope="col">작업</th></tr></thead><tbody id="invite-requests-body"></tbody></table></div>
+  <p id="invite-requests-empty" class="muted" hidden>초대 요청이 없습니다.</p>
+  <p id="invite-requests-msg" class="msg" role="alert"></p>
+</section>
+<dialog id="invite-approve-dialog" class="modal modal--form" aria-labelledby="invite-approve-title">
+  <form id="invite-approve-form" class="form" autocomplete="off">
+    <div class="modal__head"><h2 class="modal__title" id="invite-approve-title">초대 요청 승인</h2><button class="btn btn--icon" type="button" data-dialog-close aria-label="닫기"><span class="icon" data-icon="x"></span></button></div>
+    <div class="modal__body"><p id="invite-approve-lead" class="muted"></p><label class="field"><span class="field__label">소속 팀 (선택)</span><select id="invite-approve-team"><option value="">팀 없음</option></select></label><p class="help">초대 링크는 요청한 사람이 확인 주소를 열 때 만들어져요(1회용 · 7일 · 고른 팀). 다시 열면 앞 링크를 거두고 새로 만들어요(세 번까지).</p><p id="invite-approve-msg" class="msg" role="alert"></p></div>
+    <div class="modal__foot"><button class="btn btn--quiet" type="button" data-dialog-close>닫기</button><button class="btn" type="submit">승인하기</button></div>
+  </form>
+</dialog>
+<dialog id="invite-reject-dialog" class="modal modal--form" aria-labelledby="invite-reject-title">
+  <form id="invite-reject-form" class="form" autocomplete="off">
+    <div class="modal__head"><h2 class="modal__title" id="invite-reject-title">초대 요청 반려</h2><button class="btn btn--icon" type="button" data-dialog-close aria-label="닫기"><span class="icon" data-icon="x"></span></button></div>
+    <div class="modal__body"><p id="invite-reject-lead" class="muted"></p><label class="field"><span class="field__label">메모 (선택 · 관리자만 봄 · 300자)</span><textarea id="invite-reject-note" rows="3" maxlength="300"></textarea></label><p class="help">요청한 사람에게는 「이번에는 초대해 드리기 어려워요」 만 보이고 메모는 보이지 않아요. 되돌릴 수 없어요.</p><p id="invite-reject-msg" class="msg" role="alert"></p></div>
+    <div class="modal__foot"><button class="btn btn--quiet" type="button" data-dialog-close>닫기</button><button class="btn btn--danger" type="submit">반려하기</button></div>
+  </form>
+</dialog>
+<section class="panel moa-invite-panel" id="member-invites" data-base="/tbox">
+  <div class="panel__head"><h2 class="panel__title">초대 링크로 함께 시작하기</h2><p>링크를 받은 사람이 아이디·비밀번호·OTP를 직접 설정합니다. 일반 구성원 권한으로 가입합니다.</p></div>
+  <form id="invite-form" class="form form--grid"><label class="field"><span>초대 이름 / 사유</span><input id="invite-label" maxlength="80" placeholder="예: 새로 합류한 구성원" required></label><label class="field"><span>소속 팀</span><select id="invite-team"><option value="">팀 없음</option></select></label><label class="field"><span>가입 가능 인원</span><input id="invite-uses" type="number" min="1" max="100" value="1" required></label><label class="field"><span>유효기간 (일)</span><input id="invite-days" type="number" min="1" max="30" value="7" required></label><button type="submit" class="btn">초대 링크 만들기</button></form>
+  <div id="invite-result" hidden><p>이 링크를 초대할 사람에게 보내 주세요. 링크 원문은 이번에만 표시됩니다.</p><label class="field"><span>가입 링크</span><input id="invite-url" readonly></label><button id="invite-copy" class="btn btn--quiet" type="button">링크 복사</button></div><p id="invite-status" role="status" aria-live="polite"></p><div id="invite-list"></div>
+  <details><summary>tbox-buddy 설치 파일 연결</summary><p>실제 Windows 설치 파일의 HTTPS 다운로드 주소를 등록하면 가입 안내에 표시됩니다.</p><form id="installer-form" class="form"><label class="field"><span>다운로드 주소</span><input id="installer-url" type="url" placeholder="https://…" maxlength="2000"></label><button class="btn btn--quiet" type="submit">다운로드 주소 저장</button></form></details>
+</section>
+<section class="panel moa-invite-panel" id="member-ai-settings">
+  <div class="panel__head"><p class="moa-kicker">모아 AI 설정</p><h2 class="panel__title">모두에게 한 명씩, 모아 AI</h2><p>공용 API 키 하나로 구성원 각자가 AI와 대화합니다. 대화 기록은 계정별로 분리됩니다.</p></div>
+  <form id="ai-settings-form" class="form form--grid" autocomplete="off">
+    <label class="field"><span>Google AI Studio API 키</span><input id="ai-settings-key" type="password" autocomplete="new-password" spellcheck="false" maxlength="4096" placeholder="새 키 입력 · 비워 두면 기존 키 유지"><small id="ai-settings-key-state">등록 상태를 확인하고 있어요.</small></label>
+    <label class="field"><span>AI 대화 사용</span><select id="ai-settings-enabled"><option value="false">잠시 끄기</option><option value="true">구성원에게 열기</option></select><small>공급자: Google Gemini</small></label>
+    <label class="field"><span>한 사람당 하루 요청 수</span><input id="ai-settings-user-limit" type="number" min="1" max="500" value="40" required></label>
+    <label class="field"><span>사이트 전체 하루 요청 수</span><input id="ai-settings-site-limit" type="number" min="1" max="5000" value="300" required></label>
+    <fieldset class="moa-image-settings">
+      <legend>대화에 곁들이는 이미지 <span class="moa-ai-badge">유료 API</span></legend>
+      <p class="moa-muted">Gemini 3.1 Flash Lite Image로 이미지를 만들고 확인한 뒤 보낼 수 있습니다. 무료 API 대상이 아니며, Google 프로젝트의 결제 설정이 필요합니다. 이미지 요청은 위의 전체 요청 한도에도 포함됩니다.</p>
+      <div class="form form--grid">
+        <label class="field"><span>이미지 생성 사용</span><select id="ai-settings-image-enabled"><option value="false">끄기 (기본)</option><option value="true">유료 이미지 생성 켜기</option></select></label>
+        <label class="field"><span>한 사람당 하루 이미지 요청</span><input id="ai-settings-image-user-limit" type="number" min="1" max="20" value="3" required></label>
+        <label class="field"><span>사이트 전체 하루 이미지 요청</span><input id="ai-settings-image-site-limit" type="number" min="1" max="200" value="20" required></label>
+      </div>
+    </fieldset>
+    <button class="btn" type="submit">AI 연결 설정 저장</button>
+  </form>
+  <p id="ai-settings-status" role="status" aria-live="polite"></p>
+  <p id="ai-settings-usage" class="moa-muted"></p>
+  <p class="moa-muted">사용 횟수는 한국 시간 자정에 초기화됩니다. 실패하거나 응답을 못 받은 요청도 포함하며, 실제 요금은 Google의 토큰 사용량에 따라 달라집니다. API 키는 저장 후 다시 표시하지 않습니다.</p>
+  <p class="moa-muted">Google 프로젝트의 한도·비용은 모든 사용자가 공유합니다. 무료 API에는 개인정보·기밀을 보내지 마세요. <a href="https://aistudio.google.com/api-keys" target="_blank" rel="noopener noreferrer">AI Studio에서 키 관리 ↗</a> · <a href="/tbox/reauth?to=users">관리자 인증 갱신</a></p>
+</section>
 <p class="help">계정은 1인 1개입니다. 역할 변경·비활성화·재활성화에는 사유가 필요하고, 역할·팀을 바꾸면 그 사람은 다시 로그인해야 합니다.</p>
 <section class="panel"><div class="panel__head"><h2 class="panel__title">계정 목록</h2></div>
   <div class="table-wrap"><table class="files"><thead><tr><th scope="col">id</th><th scope="col">이름 (아이디)</th><th scope="col">역할</th><th scope="col">팀</th><th scope="col">활성</th><th scope="col">만료</th><th scope="col">2단계</th><th scope="col">만든 시각</th><th scope="col">작업</th></tr></thead><tbody id="users-body"></tbody></table></div>
@@ -628,8 +680,10 @@ pub fn render_users_page(
 <dialog id="user-edit" class="modal modal--form" aria-labelledby="ue-title"><form id="user-edit-form" class="form" autocomplete="off"><div class="modal__head"><h2 class="modal__title" id="ue-title">계정 변경</h2><button id="ue-x" class="btn btn--icon" type="button" aria-label="닫기"><span class="icon" data-icon="x"></span></button></div><div class="modal__body"><label class="field" for="ue-name"><span class="field__label">이름</span><input id="ue-name" type="text" maxlength="40"></label><label class="field" for="ue-role"><span class="field__label">역할</span><select id="ue-role"><option value="Admin">Admin</option><option value="Manager">Manager</option><option value="Employee">Employee</option><option value="Guest">Guest</option></select></label><label class="field" for="ue-team"><span class="field__label">팀</span><select id="ue-team"><option value="">— 팀 없음 —</option></select></label><label class="field" for="ue-expires"><span class="field__label">만료일</span><input id="ue-expires" type="date"></label><label class="field" for="ue-reason"><span class="field__label">사유</span><textarea id="ue-reason" rows="3" maxlength="500"></textarea></label><p id="ue-msg" class="msg" role="alert"></p></div><div class="modal__foot"><button id="ue-cancel" class="btn btn--quiet" type="button">닫기</button><button id="ue-submit" class="btn" type="submit">저장</button></div></form></dialog>
 <dialog id="user-rename" class="modal modal--form" aria-labelledby="ur-title"><form id="user-rename-form" class="form" autocomplete="off"><div class="modal__head"><h2 class="modal__title" id="ur-title">로그인 아이디 바꾸기</h2><button id="ur-x" class="btn btn--icon" type="button" aria-label="닫기"><span class="icon" data-icon="x"></span></button></div><div class="modal__body"><label class="field" for="ur-username"><span class="field__label">새 아이디</span><input id="ur-username" type="text" maxlength="64"></label><label class="field" for="ur-reason"><span class="field__label">사유</span><textarea id="ur-reason" rows="3" maxlength="500"></textarea></label><p id="ur-msg" class="msg" role="alert"></p></div><div class="modal__foot"><button id="ur-cancel" class="btn btn--quiet" type="button">닫기</button><button id="ur-submit" class="btn" type="submit">아이디 바꾸기</button></div></form></dialog>
 <dialog id="reason-dialog" class="modal modal--form" aria-labelledby="rd-title"><form id="reason-form" class="form" autocomplete="off"><div class="modal__head"><h2 class="modal__title" id="rd-title">사유</h2><button id="rd-x" class="btn btn--icon" type="button" aria-label="닫기"><span class="icon" data-icon="x"></span></button></div><div class="modal__body"><p id="rd-lead" class="muted"></p><label class="field" for="rd-reason"><span class="field__label">사유</span><textarea id="rd-reason" rows="3" maxlength="500"></textarea></label><p id="rd-msg" class="msg" role="alert"></p></div><div class="modal__foot"><button id="rd-cancel" class="btn btn--quiet" type="button">닫기</button><button id="rd-submit" class="btn" type="submit">진행하기</button></div></form></dialog>
-<dialog id="temp-pw-dialog" class="modal modal--form" aria-labelledby="tp-title"><div class="modal__head"><h2 class="modal__title" id="tp-title">임시 비밀번호 발급됨</h2><button id="tp-x" class="btn btn--icon" type="button" aria-label="닫기"><span class="icon" data-icon="x"></span></button></div><div class="modal__body"><p id="tp-desc" class="muted">이 임시 비밀번호는 한 번만 표시됩니다.</p><code id="tp-value"></code> <button id="tp-copy" class="btn btn--quiet btn--small" type="button">복사</button></div><div class="modal__foot"><button id="tp-close" class="btn" type="button">확인</button></div></dialog>"##;
-    render_canonical_shell(assets_dir, repo_root, prefs, user, opts, body)
+<dialog id="temp-pw-dialog" class="modal modal--form" aria-labelledby="tp-title"><div class="modal__head"><h2 class="modal__title" id="tp-title">임시 비밀번호 발급됨</h2><button id="tp-x" class="btn btn--icon" type="button" aria-label="닫기"><span class="icon" data-icon="x"></span></button></div><div class="modal__body"><p id="tp-desc" class="muted">이 임시 비밀번호는 한 번만 표시됩니다.</p><code id="tp-value"></code> <button id="tp-copy" class="btn btn--quiet btn--small" type="button">복사</button></div><div class="modal__foot"><button id="tp-close" class="btn" type="button">확인</button></div></dialog>
+<script defer src="{member_js}"></script>"##
+    );
+    render_canonical_shell(assets_dir, repo_root, prefs, user, opts, &body)
 }
 
 pub fn render_org_page(
@@ -758,6 +812,7 @@ pub fn render_consent_page(
 <h2 id="consent-required-title">이용약관 동의 · 개인정보 처리방침 확인</h2>
 <p>모아는 계정(이름·아이디·소속 팀)과 이용하며 만든 글·파일·메시지, 접속 기록을 회원 관리·서비스 제공·보안에 씁니다. 계정 정보는 회원인 동안, 메시지와 AI 대화는 1년, 감사 기록은 3년 보관합니다. 자세한 항목·기간·권리는 개인정보 처리방침에 있어요.</p>
 <form id="consent-form" class="form">
+<label class="field moa-consent-all"><span class="field__label"><input id="consent-all" type="checkbox"> <strong>모두 동의합니다</strong> (이용약관 · 개인정보 처리방침)</span></label>
 <label class="field"><span class="field__label"><input id="consent-terms" type="checkbox" required> 이용약관에 동의합니다 (필수)</span></label>
 <label class="field"><span class="field__label"><input id="consent-privacy" type="checkbox" required> 개인정보 처리방침을 확인했습니다 (필수)</span></label>
 <p class="legal-links"><a href="/tbox/terms" target="_blank" rel="noopener">이용약관 전문 보기</a> · <a href="/tbox/privacy" target="_blank" rel="noopener"><strong>개인정보 처리방침</strong> 전문 보기</a></p>
@@ -1303,5 +1358,47 @@ mod tests {
         assert!(gate_html.contains(r##"id="forced-gate""##));
         assert!(gate_html.contains(r##"id="forced-mfa-slot""##));
         assert!(gate_html.contains(r##"<canvas id="mfa-qr" class="mfa-qr""##));
+    }
+
+    #[test]
+    fn users_page_includes_invite_requests_invites_and_ai_settings() {
+        let missing = PathBuf::from("__nonexistent_assets__");
+        let prefs = DesignPrefs::default();
+        let user = sample_user();
+        let mut opts = sample_opts();
+        opts.title = "계정 관리";
+        opts.active_nav = "users";
+        opts.page_key = "users";
+        opts.help_key = Some("users");
+
+        let html = render_users_page(&missing, &missing, &prefs, &user, &opts);
+        assert!(html.contains(r##"id="invite-requests""##));
+        assert!(html.contains(r##"id="invite-requests-body""##));
+        assert!(html.contains(r##"id="invite-approve-dialog""##));
+        assert!(html.contains(r##"id="invite-reject-dialog""##));
+        assert!(html.contains(r##"id="member-invites""##));
+        assert!(html.contains(r##"id="member-ai-settings""##));
+        assert!(html.contains("/tbox/assets/member.js"));
+        assert!(!html.contains("<script>"));
+        assert!(!html.contains("style=\""));
+    }
+
+    #[test]
+    fn consent_and_join_pages_include_agree_all_checkboxes() {
+        let missing = PathBuf::from("__nonexistent_assets__");
+        let prefs = DesignPrefs::default();
+        let user = sample_user();
+        let consents = HashMap::new();
+
+        let consent_html = render_consent_page(&missing, &prefs, &user, true, false, &consents, Some("/tbox/"));
+        assert!(consent_html.contains(r##"id="consent-all""##));
+        assert!(consent_html.contains(r##"id="consent-terms""##));
+        assert!(consent_html.contains(r##"id="consent-privacy""##));
+        assert!(consent_html.contains("모두 동의합니다"));
+
+        let join_html = crate::p3_pages::render_member_join_page(&missing, &prefs, "csrf-token");
+        assert!(join_html.contains(r##"id="join-agree-all""##));
+        assert!(join_html.contains(r##"id="join-terms""##));
+        assert!(join_html.contains(r##"id="join-age14""##));
     }
 }
