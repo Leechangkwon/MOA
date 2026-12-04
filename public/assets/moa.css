@@ -709,3 +709,8 @@ details.moa-purpose > summary::-webkit-details-marker { display: none; }
 details.moa-purpose > summary:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 details.moa-purpose > .moa-purpose-heading { margin: 20px 20px 16px; }
 details.moa-purpose > .moa-purpose-grid, details.moa-purpose > .moa-use-recipes { margin: 0 20px 20px; }
+
+/* Agree-all checkbox row on consent and join forms. */
+.moa-consent-all { padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); margin-bottom: 4px; }
+.moa-consent-all .field__label { cursor: pointer; }
+.moa-consent-all strong { font-weight: 700; color: var(--fg); }

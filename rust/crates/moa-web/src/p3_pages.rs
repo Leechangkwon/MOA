@@ -659,6 +659,7 @@ pub fn render_member_join_page(assets_dir: &Path, prefs: &DesignPrefs, join_csrf
 <label class="field"><span>비밀번호</span><input id="join-password" type="password" autocomplete="new-password" minlength="10" maxlength="1024" placeholder="10자 이상" required></label>
 <label class="field"><span>비밀번호 확인</span><input id="join-confirm" type="password" autocomplete="new-password" minlength="10" maxlength="1024" required></label>
 <p class="moa-muted" id="join-privacy-summary">모아는 가입과 이용을 위해 이름·아이디·비밀번호(되돌릴 수 없게 변환해 저장)·소속 팀을 받고, 이용하며 만든 글·파일·메시지와 접속 기록을 회원 관리·서비스 제공·보안에 씁니다. 계정 정보는 회원인 동안, 메시지와 AI 대화는 1년, 감사 기록은 3년 보관합니다. AI 기능은 처음 쓸 때 국외 전송 동의를 따로 묻습니다. 자세한 내용은 <a href="/tbox/privacy" target="_blank" rel="noopener"><strong>개인정보 처리방침</strong></a>에서 확인하세요.</p>
+<label class="field moa-consent-all"><span class="field__label"><input id="join-agree-all" type="checkbox"> <strong>모두 동의합니다</strong> (이용약관 · 만 14세 이상)</span></label>
 <label class="field"><span class="field__label"><input id="join-terms" type="checkbox" required aria-describedby="join-terms-help"> 이용약관에 동의합니다 (필수)</span></label>
 <p class="legal-links" id="join-terms-help"><a href="/tbox/terms" target="_blank" rel="noopener">이용약관 전문 보기</a></p>
 <label class="field"><span class="field__label"><input id="join-age14" type="checkbox" required> 만 14세 이상입니다 (필수)</span></label>

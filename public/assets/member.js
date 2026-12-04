@@ -31,11 +31,19 @@
   async function copy(input){try{await navigator.clipboard.writeText(input.value);say('복사했습니다.');}catch(_){input.type='text';input.select();say('자동 복사가 제한되었습니다. 선택된 값을 직접 복사해 주세요.');}}
   const node=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;};
   const label=p=>p.display_name||p.username;
+  function wireAgreeAll(all,items){
+    if(!all||!items.length||items.some(cb=>!cb))return;
+    const syncAll=()=>{const checked=items.filter(cb=>cb.checked).length;all.checked=checked===items.length;all.indeterminate=checked>0&&checked<items.length;};
+    all.addEventListener('change',()=>{const on=all.checked;all.indeterminate=false;items.forEach(cb=>{cb.checked=on;});});
+    items.forEach(cb=>cb.addEventListener('change',syncAll));
+    syncAll();
+  }
   const date=s=>new Date(s).toLocaleString('ko-KR',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
   const scopes={'read':'파일 읽기','read+upload':'파일 읽기·업로드 (비서 파일 기능)','read+upload+delete':'파일 읽기·업로드·삭제','community.read':'업무 문서 읽기','community.write':'업무 문서 읽기·쓰기','travel.read':'여행 계획 읽기','travel.write':'여행 계획 읽기·쓰기','assistant.run':'비서 실행','session.open':'이 PC에서 바로 로그인'};
   if(page==='join'){
     // 사이트 H2 — 초대 요청 · 요청 확인 화면도 가입 화면과 같은 머리(memberPage 'join')를 쓴다. 그 두 화면의 일은 invite-request.js 몫이라 가입 폼이 없으면 여기서 끝난다.
     if(!$('join-form'))return;
+    wireAgreeAll($('join-agree-all'),[$('join-terms'),$('join-age14')]);
     const fragment=new URLSearchParams(location.hash.slice(1)), invite=fragment.get('invite');
     if(invite&&/^[a-f0-9]{64}$/.test(invite)){$('join-invite').value=invite;history.replaceState(null,'',location.pathname);}
     $('join-form').addEventListener('submit',e=>{e.preventDefault();busy(e.currentTarget,async()=>{
@@ -106,6 +114,7 @@
     const next=/^\/(?:tbox|community)\//.test(to)&&!to.includes('//')?to:'/';
     const form=$('consent-form');
     if(form){
+      wireAgreeAll($('consent-all'),[$('consent-terms'),$('consent-privacy')]);
       form.addEventListener('submit',e=>{e.preventDefault();busy(form,async()=>{
         if(!$('consent-terms').checked||!$('consent-privacy').checked)throw Error('두 항목을 모두 확인해 주세요.');
         say('동의를 저장하고 있어요…');
