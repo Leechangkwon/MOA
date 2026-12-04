@@ -123,6 +123,7 @@
     var pwOpen = document.getElementById('passkey-password-open');
     var msg = document.getElementById('msg');
     var submit = document.getElementById('login-submit');
+    var rememberInput = document.getElementById('login-remember');
     var user = document.getElementById('username');
     var pass = document.getElementById('password');
     var recovery = document.getElementById('passkey-recovery');
@@ -155,7 +156,9 @@
       pwOpen.addEventListener('click', showPassword);
 
       function finish(cred) {
-        return postJson('/api/login/passkey', assertionJson(cred), null).then(function (res) {
+        var payload = assertionJson(cred);
+        payload.remember = !!(rememberInput && rememberInput.checked);
+        return postJson('/api/login/passkey', payload, null).then(function (res) {
           if (res.status === 200 && res.data && res.data.ok === true) {
             markHere();
             if (typeof window.qarediLoginGo === 'function') {

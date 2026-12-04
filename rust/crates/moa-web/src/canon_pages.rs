@@ -119,6 +119,12 @@ pub fn render_login_page(assets_dir: &Path, prefs: &DesignPrefs, data_to: &str) 
           <span class="field__label"><span class="icon" data-icon="lock"></span>인증 앱의 6자리 코드</span>
           <input id="otp" name="otp" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{{6}}" maxlength="6" spellcheck="false">
         </label>
+        <div class="field">
+          <label class="field__label" for="login-remember">
+            <input id="login-remember" name="remember" type="checkbox" checked>
+            <span>로그인 상태 유지 (공용 PC에서는 해제하세요)</span>
+          </label>
+        </div>
         <button id="login-submit" class="btn btn--block" type="submit">로그인</button>
         <p id="msg" class="msg" role="alert" aria-live="polite"></p>
       </form>

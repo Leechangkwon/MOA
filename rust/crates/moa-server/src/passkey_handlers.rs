@@ -3,7 +3,10 @@ use axum::http::header::{COOKIE, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
 use chrono::Utc;
-use moa_core::security::{sha256_hex, verify_argon2id_password, REAUTH_MINUTES};
+use moa_core::security::{
+    effective_session_max_hours, session_cookie_max_age_secs, sha256_hex,
+    verify_argon2id_password, REAUTH_MINUTES,
+};
 use moa_core::totp;
 use moa_core::webauthn::{
     self, b64u_decode, b64u_encode, clean_passkey_name, parse_auth_data, parse_client_data,
@@ -167,6 +170,8 @@ pub struct AssertionRequest {
     pub user_handle: Option<String>,
     #[serde(rename = "authenticatorAttachment", default)]
     pub authenticator_attachment: Option<String>,
+    #[serde(default)]
+    pub remember: bool,
 }
 
 fn bad_login(msg: &'static str, passkey_off: bool) -> Response {
@@ -224,6 +229,7 @@ pub async fn post_passkey_login(
         auth_data_raw,
         sig_raw,
         payload.user_handle,
+        payload.remember,
     )
     .await
 }
@@ -239,6 +245,7 @@ async fn post_passkey_login_verify(
     auth_data_raw: Vec<u8>,
     sig_raw: Vec<u8>,
     user_handle: Option<String>,
+    remember: bool,
 ) -> Response {
     let Ok(cd_json) = serde_json::from_slice::<webauthn::ClientData>(&client_data_raw) else {
         return bad_login("지문·얼굴 로그인에 실패했습니다.", false);
@@ -326,6 +333,9 @@ async fn post_passkey_login_verify(
     let _ = state.db.touch_passkey_sign_count(cred.id, new_sc).await;
     let _ = state.db.record_login_success(cred.user_id, None).await;
 
+    let max_hours = effective_session_max_hours(&cred.role, state.config.session_max_hours);
+    let cookie_max_age = session_cookie_max_age_secs(&cred.role, remember, max_hours);
+
     let raw_session = hex::encode(random_32());
     let session_hash = sha256_hex(raw_session.as_bytes());
     if let Err(e) = state
@@ -333,7 +343,7 @@ async fn post_passkey_login_verify(
         .create_session(
             &session_hash,
             cred.user_id,
-            state.config.session_max_hours,
+            max_hours,
             ctx.client_ip.as_deref(),
             ctx.user_agent.as_deref(),
         )
@@ -373,7 +383,12 @@ async fn post_passkey_login_verify(
         .await;
 
     let mut res = (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
-    append_session_cookies(res.headers_mut(), &raw_session, state.config.is_https());
+    append_session_cookies(
+        res.headers_mut(),
+        &raw_session,
+        state.config.is_https(),
+        cookie_max_age,
+    );
     res
 }
 

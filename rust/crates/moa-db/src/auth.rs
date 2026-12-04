@@ -104,7 +104,11 @@ impl Database {
                     (s.reauth_at IS NOT NULL \
                      AND s.reauth_at > now() - make_interval(mins => $3::int)) AS reauth_fresh, \
                     (s.expires_at <= now() \
-                     OR s.last_seen_at + make_interval(mins => CASE WHEN s.origin = 'token' THEN 10 ELSE $2::int END) <= now() \
+                     OR s.last_seen_at + make_interval(mins => CASE \
+                         WHEN s.origin = 'token' THEN $5::int \
+                         WHEN u.role = 'Guest' THEN LEAST($2::int, $6::int) \
+                         ELSE $2::int \
+                     END) <= now() \
                      OR NOT u.is_active \
                      OR (u.expires_at IS NOT NULL AND u.expires_at <= now()) \
                      OR (s.origin = 'token' AND (tok.id IS NULL OR tok.revoked_at IS NOT NULL OR tok.expires_at <= now() \
@@ -122,6 +126,8 @@ impl Database {
         .bind(idle_min as i32)
         .bind(moa_core::security::REAUTH_MINUTES as i32)
         .bind(client_ip)
+        .bind(moa_core::security::TOKEN_SESSION_IDLE_MIN as i32)
+        .bind(moa_core::security::GUEST_SESSION_IDLE_MIN as i32)
         .fetch_optional(&self.pool)
         .await?;
 
@@ -208,6 +214,31 @@ impl Database {
         }))
     }
 
+    async fn prune_excess_user_sessions(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        user_id: i64,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM sessions WHERE expires_at <= now()")
+            .execute(&mut **tx)
+            .await?;
+        let keep_before_insert = (moa_core::security::MAX_SESSIONS_PER_USER - 1).max(0);
+        sqlx::query(
+            "DELETE FROM sessions \
+             WHERE user_id = $1 \
+               AND id NOT IN ( \
+                   SELECT id FROM sessions \
+                   WHERE user_id = $1 \
+                   ORDER BY last_seen_at DESC, created_at DESC, id DESC \
+                   LIMIT $2 \
+               )",
+        )
+        .bind(user_id)
+        .bind(keep_before_insert)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+
     pub async fn create_session(
         &self,
         session_hash: &str,
@@ -217,13 +248,7 @@ impl Database {
         ua: Option<&str>,
     ) -> Result<(), sqlx::Error> {
         let mut tx = self.pool.begin().await?;
-        sqlx::query("DELETE FROM sessions WHERE expires_at <= now()")
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("DELETE FROM sessions WHERE user_id = $1")
-            .bind(user_id)
-            .execute(&mut *tx)
-            .await?;
+        Self::prune_excess_user_sessions(&mut tx, user_id).await?;
         sqlx::query(
             "INSERT INTO sessions (id, user_id, expires_at, ip, user_agent) \
              VALUES ($1, $2, now() + make_interval(hours => $3::int), $4::inet, $5)",
@@ -697,13 +722,7 @@ impl Database {
             return Ok(false);
         }
 
-        sqlx::query("DELETE FROM sessions WHERE expires_at <= now()")
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("DELETE FROM sessions WHERE user_id = $1")
-            .bind(user_id)
-            .execute(&mut *tx)
-            .await?;
+        Self::prune_excess_user_sessions(&mut tx, user_id).await?;
         sqlx::query(
             "INSERT INTO sessions (id, user_id, expires_at, ip, user_agent, origin, token_id) \
              VALUES ($1, $2, now() + make_interval(hours => $3::int), $4::inet, $5, 'token', $6)",

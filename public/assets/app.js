@@ -1408,6 +1408,7 @@ function initLogin(form) {
   var submit = document.getElementById('login-submit');
   var otpField = document.getElementById('otp-field');
   var otpInput = document.getElementById('otp');
+  var rememberInput = document.getElementById('login-remember');
   var passwordInput = form.elements.password;
 
   /** 1단계에서 받은 비밀번호를 2단계 요청까지만 들고 있는 자리 (저장소에 쓰지 않는다) */
@@ -1494,7 +1495,8 @@ function initLogin(form) {
       username: form.elements.username.value,
       // 2단계에서는 비밀번호 칸이 비어 있다 — 들고 있던 값을 다시 쓴다.
       // 사용자가 2단계에서 비밀번호를 다시 적었다면 적은 쪽이 이긴다.
-      password: typed !== '' ? typed : (pendingPassword === null ? '' : pendingPassword)
+      password: typed !== '' ? typed : (pendingPassword === null ? '' : pendingPassword),
+      remember: !!(rememberInput && rememberInput.checked)
     };
     // 코드는 2단계에서 값이 있을 때만 싣는다. 비어 있으면 키 자체를 넣지 않는다 —
     // 2단계 인증을 켜지 않은 계정의 요청은 예전과 한 글자도 달라지지 않는다.

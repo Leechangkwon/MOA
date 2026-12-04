@@ -20,6 +20,37 @@ pub const MAX_FAILED_LOGINS: i32 = 5;
 pub const LOCKOUT_MINUTES: i64 = 10;
 pub const TEMP_PASSWORD_HOURS: i64 = 72;
 pub const REAUTH_MINUTES: i64 = 15;
+pub const DEFAULT_SESSION_IDLE_MIN: i64 = 1440;
+pub const DEFAULT_SESSION_MAX_HOURS: i64 = 168;
+pub const GUEST_SESSION_IDLE_MIN: i64 = 30;
+pub const GUEST_SESSION_MAX_HOURS: i64 = 8;
+pub const TOKEN_SESSION_IDLE_MIN: i64 = 10;
+pub const TOKEN_SESSION_MAX_HOURS: i64 = 8;
+pub const MAX_SESSIONS_PER_USER: i64 = 5;
+
+/// Computes the effective maximum session lifetime (in hours) bounded by role rules.
+/// `Guest` accounts are capped at `GUEST_SESSION_MAX_HOURS` (8h).
+pub fn effective_session_max_hours(role: &str, configured_max_hours: i64) -> i64 {
+    let base = configured_max_hours.max(1);
+    if role == "Guest" {
+        base.min(GUEST_SESSION_MAX_HOURS)
+    } else {
+        base
+    }
+}
+
+/// Computes the persistent cookie `Max-Age` in seconds when `remember` is enabled.
+/// Returns `None` for session-only cookies (`remember == false`, `Guest`, or non-positive hours).
+pub fn session_cookie_max_age_secs(
+    role: &str,
+    remember: bool,
+    effective_max_hours: i64,
+) -> Option<i64> {
+    if !remember || role == "Guest" || effective_max_hours <= 0 {
+        return None;
+    }
+    effective_max_hours.checked_mul(3600)
+}
 
 /// Valid dummy Argon2id PHC hash used to equalize timing when a username does not exist.
 const DUMMY_ARGON2ID_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHRzYWx0c2FsdA$K5xR2w/oO8xZ2yK1S9H+2w1v4xY2zA3bC4dE5fG6hI8";
@@ -299,5 +330,22 @@ mod tests {
             classify_audit_origin(Some("qa_01"), Some("Mozilla/5.0"), "auth.login", Some("allow"), Some("qa_01")),
             ("human", Some("partial"))
         );
+    }
+
+    #[test]
+    fn enforces_role_aware_session_limits_and_cookie_max_age() {
+        assert_eq!(effective_session_max_hours("Employee", 168), 168);
+        assert_eq!(effective_session_max_hours("Admin", 168), 168);
+        assert_eq!(effective_session_max_hours("Guest", 168), 8);
+        assert_eq!(effective_session_max_hours("Guest", 4), 4);
+        assert_eq!(effective_session_max_hours("Employee", 0), 1);
+
+        assert_eq!(
+            session_cookie_max_age_secs("Employee", true, 168),
+            Some(604_800)
+        );
+        assert_eq!(session_cookie_max_age_secs("Employee", false, 168), None);
+        assert_eq!(session_cookie_max_age_secs("Guest", true, 8), None);
+        assert_eq!(session_cookie_max_age_secs("Admin", true, 0), None);
     }
 }

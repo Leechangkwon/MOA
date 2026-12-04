@@ -6,7 +6,8 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Json, Response};
 use moa_core::authz::next_forced_step;
 use moa_core::security::{
-    constant_time_eq, hash_argon2id_password, sha256_hex, validate_username, MAX_PASSWORD_BYTES,
+    constant_time_eq, effective_session_max_hours, hash_argon2id_password,
+    session_cookie_max_age_secs, sha256_hex, validate_username, MAX_PASSWORD_BYTES,
     MIN_PASSWORD_CHARS,
 };
 use moa_db::audit::AuditInput;
@@ -372,6 +373,9 @@ pub async fn post_register(
         )
         .await;
 
+    let max_hours = effective_session_max_hours("Employee", state.config.session_max_hours);
+    let cookie_max_age = session_cookie_max_age_secs("Employee", true, max_hours);
+
     let raw_token = random_hex_32();
     let sess_hash = sha256_hex(raw_token.as_bytes());
     if state
@@ -379,7 +383,7 @@ pub async fn post_register(
         .create_session(
             &sess_hash,
             uid,
-            state.config.session_max_hours,
+            max_hours,
             ctx.client_ip.as_deref(),
             ctx.user_agent.as_deref(),
         )
@@ -400,7 +404,12 @@ pub async fn post_register(
         Json(json!({ "ok": true, "next": next_step, "redirect": redirect })),
     )
         .into_response();
-    append_session_cookies(res.headers_mut(), &raw_token, state.config.is_https());
+    append_session_cookies(
+        res.headers_mut(),
+        &raw_token,
+        state.config.is_https(),
+        cookie_max_age,
+    );
     res
 }
 

@@ -138,12 +138,12 @@ impl AppConfig {
 
         let session_idle_min = parse_positive_i64(
             get_optional(&vars, "SESSION_IDLE_MIN").as_deref(),
-            30,
+            crate::security::DEFAULT_SESSION_IDLE_MIN,
             "SESSION_IDLE_MIN",
         )?;
         let session_max_hours = parse_positive_i64(
             get_optional(&vars, "SESSION_MAX_HOURS").as_deref(),
-            8,
+            crate::security::DEFAULT_SESSION_MAX_HOURS,
             "SESSION_MAX_HOURS",
         )?;
 
@@ -380,6 +380,20 @@ TRUSTED_PROXY_IPS=127.0.0.1,::1
         assert!(!dbg.contains("super-secret-db-pass"));
         assert!(!dbg.contains("0123456789abcdef"));
         assert!(dbg.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn uses_security_balanced_session_defaults_when_omitted() {
+        let env: String = sample_env()
+            .lines()
+            .filter(|line| {
+                !line.starts_with("SESSION_IDLE_MIN=") && !line.starts_with("SESSION_MAX_HOURS=")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let cfg = AppConfig::parse_str(&env).expect("env without session keys must use defaults");
+        assert_eq!(cfg.session_idle_min, 1440);
+        assert_eq!(cfg.session_max_hours, 168);
     }
 
     #[test]

@@ -270,9 +270,20 @@ pub fn verify_csrf_header(headers: &HeaderMap, session_hash: &str, app_secret: &
     constant_time_eq(provided.trim(), &expected)
 }
 
-pub fn append_session_cookies(headers: &mut HeaderMap, raw_token: &str, is_https: bool) {
+pub fn append_session_cookies(
+    headers: &mut HeaderMap,
+    raw_token: &str,
+    is_https: bool,
+    max_age_secs: Option<i64>,
+) {
+    let max_age_attr = match max_age_secs {
+        Some(secs) if secs > 0 => format!("; Max-Age={secs}"),
+        _ => String::new(),
+    };
     if is_https {
-        let val = format!("{SESSION_COOKIE_NAME}={raw_token}; Path=/; HttpOnly; SameSite=Lax; Secure");
+        let val = format!(
+            "{SESSION_COOKIE_NAME}={raw_token}; Path=/; HttpOnly; SameSite=Lax; Secure{max_age_attr}"
+        );
         if let Ok(hv) = HeaderValue::from_str(&val) {
             headers.append(SET_COOKIE, hv);
         }
@@ -283,7 +294,9 @@ pub fn append_session_cookies(headers: &mut HeaderMap, raw_token: &str, is_https
             headers.append(SET_COOKIE, hv);
         }
     } else {
-        let val = format!("{LEGACY_COOKIE_NAME}={raw_token}; Path=/; HttpOnly; SameSite=Lax");
+        let val = format!(
+            "{LEGACY_COOKIE_NAME}={raw_token}; Path=/; HttpOnly; SameSite=Lax{max_age_attr}"
+        );
         if let Ok(hv) = HeaderValue::from_str(&val) {
             headers.append(SET_COOKIE, hv);
         }
@@ -722,5 +735,40 @@ mod tests {
         assert!(!is_blocked_dot_path("/.well-known/oauth-protected-resource/mcp"));
         assert!(!is_blocked_dot_path("/tbox/assets/app.css"));
         assert!(!is_blocked_dot_path("/community/"));
+    }
+
+    #[test]
+    fn append_session_cookies_respects_remember_max_age_and_https() {
+        let mut https_persistent = HeaderMap::new();
+        append_session_cookies(&mut https_persistent, "tok123", true, Some(604_800));
+        let vals: Vec<&str> = https_persistent
+            .get_all(SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect();
+        assert_eq!(vals.len(), 2);
+        assert!(vals[0].contains("__Host-tbox_session=tok123"));
+        assert!(vals[0].contains("Max-Age=604800"));
+        assert!(vals[0].contains("Secure"));
+        assert!(vals[1].contains("tbox_session=;"));
+
+        let mut https_session_only = HeaderMap::new();
+        append_session_cookies(&mut https_session_only, "tok123", true, None);
+        let session_cookie = https_session_only
+            .get(SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .expect("cookie header");
+        assert!(session_cookie.contains("__Host-tbox_session=tok123"));
+        assert!(!session_cookie.contains("Max-Age="));
+
+        let mut http_persistent = HeaderMap::new();
+        append_session_cookies(&mut http_persistent, "tok123", false, Some(28_800));
+        let http_cookie = http_persistent
+            .get(SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .expect("http cookie header");
+        assert!(http_cookie.contains("tbox_session=tok123"));
+        assert!(http_cookie.contains("Max-Age=28800"));
+        assert!(!http_cookie.contains("Secure"));
     }
 }

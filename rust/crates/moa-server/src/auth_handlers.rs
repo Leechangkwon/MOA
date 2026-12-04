@@ -7,9 +7,9 @@ use moa_core::authz::{
     token_scopes_for, uploadable_levels, PermissionSpec, ROLE_ADMIN, ROLE_GUEST,
 };
 use moa_core::security::{
-    csrf_token, hash_argon2id_password, random_hex_token, sha256_hex, validate_new_password,
-    validate_username, verify_argon2id_or_dummy, verify_argon2id_password, MAX_PASSWORD_BYTES,
-    TEMP_PASSWORD_HOURS,
+    csrf_token, effective_session_max_hours, hash_argon2id_password, random_hex_token,
+    session_cookie_max_age_secs, sha256_hex, validate_new_password, validate_username,
+    verify_argon2id_or_dummy, verify_argon2id_password, MAX_PASSWORD_BYTES, TEMP_PASSWORD_HOURS,
 };
 use moa_core::totp;
 use moa_db::audit::AuditInput;
@@ -28,6 +28,8 @@ pub struct LoginRequest {
     pub password: String,
     #[serde(default)]
     pub otp: Option<String>,
+    #[serde(default)]
+    pub remember: bool,
 }
 
 #[derive(Deserialize)]
@@ -352,6 +354,9 @@ pub async fn post_login(
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
     }
 
+    let max_hours = effective_session_max_hours(&user.role, state.config.session_max_hours);
+    let cookie_max_age = session_cookie_max_age_secs(&user.role, payload.remember, max_hours);
+
     let raw_token = random_hex_token(32);
     let session_hash = sha256_hex(raw_token.as_bytes());
     if let Err(err) = state
@@ -359,7 +364,7 @@ pub async fn post_login(
         .create_session(
             &session_hash,
             user.id,
-            state.config.session_max_hours,
+            max_hours,
             ctx.client_ip.as_deref(),
             ctx.user_agent.as_deref(),
         )
@@ -410,7 +415,12 @@ pub async fn post_login(
         })),
     )
         .into_response();
-    append_session_cookies(res.headers_mut(), &raw_token, state.config.is_https());
+    append_session_cookies(
+        res.headers_mut(),
+        &raw_token,
+        state.config.is_https(),
+        cookie_max_age,
+    );
     res
 }
 

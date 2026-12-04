@@ -346,6 +346,12 @@ pub fn render_login_page(prefs: &DesignPrefs, next_path: Option<&str>) -> String
           >
           <span id="otp-error" class="moa-field-err" aria-live="polite"></span>
         </label>
+        <div class="field">
+          <label class="field__label" for="login-remember">
+            <input id="login-remember" name="remember" type="checkbox" checked>
+            <span>로그인 상태 유지 (공용 PC에서는 해제하세요)</span>
+          </label>
+        </div>
         <button id="login-submit" class="btn btn--block" type="submit">로그인</button>
         <p id="msg" class="msg" role="alert" aria-live="polite"></p>
       </form>
@@ -1652,6 +1658,8 @@ mod tests {
         assert!(html.contains(r#"autocomplete="username webauthn""#));
         assert!(html.contains(r#"autocomplete="current-password""#));
         assert!(html.contains(r#"id="otp-field""#));
+        assert!(html.contains(r#"id="login-remember""#));
+        assert!(html.contains(r#"name="remember""#));
         assert!(!html.contains(r#"onclick="alert(1)"#));
     }
 

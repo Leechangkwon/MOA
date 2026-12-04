@@ -7,7 +7,9 @@ use moa_core::authz::{
     scope_has_session_open, token_scope_allows, token_scopes_for, uploadable_levels,
     PermissionSpec, ROLE_GUEST,
 };
-use moa_core::security::{sha256_hex, verify_argon2id_password, MAX_PASSWORD_BYTES};
+use moa_core::security::{
+    sha256_hex, verify_argon2id_password, MAX_PASSWORD_BYTES, TOKEN_SESSION_MAX_HOURS,
+};
 use moa_core::totp;
 use moa_core::webauthn::b64u_encode;
 use moa_db::audit::AuditInput;
@@ -1070,6 +1072,10 @@ pub async fn get_session_open(
     let raw_sess_hex = hex::encode(raw_sess);
     let sess_hash = sha256_hex(raw_sess_hex.as_bytes());
 
+    let token_max_hours = state
+        .config
+        .session_max_hours
+        .clamp(1, TOKEN_SESSION_MAX_HOURS);
     match state
         .db
         .consume_session_link_and_create_session(
@@ -1077,7 +1083,7 @@ pub async fn get_session_open(
             link.user_id,
             link.token_id,
             &sess_hash,
-            state.config.session_max_hours,
+            token_max_hours,
             ctx.client_ip.as_deref(),
             ctx.user_agent.as_deref(),
         )
@@ -1112,7 +1118,7 @@ pub async fn get_session_open(
                 )
                 .await;
             let mut res = redirect_found(&dest);
-            append_session_cookies(res.headers_mut(), &raw_sess_hex, state.config.is_https());
+            append_session_cookies(res.headers_mut(), &raw_sess_hex, state.config.is_https(), None);
             res
         }
         Ok(false) => {
