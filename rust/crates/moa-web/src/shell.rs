@@ -481,7 +481,7 @@ fn help_content(key: &str) -> Option<(&'static str, Vec<(&'static str, Vec<&'sta
                 (
                     "무엇을 보나요",
                     vec![
-                        "사업장별 병원·MSO 손익, 자금수지, 퍼널(매출·마케팅·DB), 목표 달성률을 한곳에서 봅니다. 관리자와 팀장만 열 수 있습니다.",
+                        "사업장별 병원·MSO 손익, 자금수지, 퍼널(매출·마케팅·DB), 목표 달성률을 한곳에서 봅니다. 「6개월 추정손익」에서는 Index 가정(현금 하한·보수율·인력·신규 차입·월별 목표)을 바꿔 보고월 이후 6개월 손익·자금을 다시 계산합니다. 관리자와 팀장만 열 수 있습니다.",
                         "숫자는 부서가 올린 엑셀 값을 그대로 읽은 것이며 AI가 만들지 않습니다. 알림도 고정 기준(이익률 3%p 이상 하락, 목표 90% 미만 등)으로만 표시합니다.",
                     ],
                 ),
@@ -495,7 +495,7 @@ fn help_content(key: &str) -> Option<(&'static str, Vec<(&'static str, Vec<&'sta
                 (
                     "개인정보",
                     vec![
-                        "급여대장은 부서별 인원 합계만 집계합니다. 성명·사번·개인 급여는 읽지도, 화면에 보내지도 않습니다.",
+                        "급여대장은 서버가 합계 행(금액)과 재직 인원만 뽑아 보냅니다. 성명·사번·주민등록번호·개인 급여는 화면으로 나가지 않습니다. 차입금 명세의 개인 이름도 「개인/기타」로 가립니다.",
                     ],
                 ),
                 (
@@ -1368,10 +1368,10 @@ pub fn render_module_shell(
     <p class="nav-title">경영통계</p>
     <nav class="nav" aria-label="경영통계 보기" data-fpa-sidebar>
       <a class="nav__item is-active" href="#overview" data-fpa-nav="overview" data-tip="전사 경영 요약"><span class="icon" data-icon="home"></span><span>전사 경영 요약</span></a>
+      <a class="nav__item" href="#sim" data-fpa-nav="sim" data-tip="6개월 추정손익"><span class="icon" data-icon="edit"></span><span>6개월 추정손익</span></a>
       <a class="nav__item" href="#pl" data-fpa-nav="pl" data-tip="손익 · 수익성"><span class="icon" data-icon="log"></span><span>손익 · 수익성</span></a>
       <a class="nav__item" href="#cash" data-fpa-nav="cash" data-tip="자금 · 현금흐름"><span class="icon" data-icon="files"></span><span>자금 · 현금흐름</span></a>
       <a class="nav__item" href="#funnel" data-fpa-nav="funnel" data-tip="퍼널 · 마케팅"><span class="icon" data-icon="users"></span><span>퍼널 · 마케팅</span></a>
-      <a class="nav__item" href="#sim" data-fpa-nav="sim" data-tip="6개월 추정 시뮬레이션"><span class="icon" data-icon="edit"></span><span>6개월 추정 시뮬레이션</span></a>
       <a class="nav__item" href="#health" data-fpa-nav="health" data-tip="자료 수집 현황"><span class="icon" data-icon="check"></span><span>자료 수집 현황</span></a>
     </nav>"##
             .to_string(),

@@ -459,6 +459,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/fpa/", get(fpa_handlers::fpa_page))
         .route("/fpa/api/summary", get(fpa_handlers::get_fpa_summary))
         .route("/fpa/api/refresh", post(fpa_handlers::post_fpa_refresh))
+        .route("/fpa/api/bundle/{site}", get(fpa_handlers::get_fpa_bundle))
         .route("/assets", any(legacy_assets_redirect))
         .route("/assets/", any(legacy_assets_redirect))
         .route("/assets/{*path}", any(legacy_assets_redirect))

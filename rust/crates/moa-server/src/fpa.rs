@@ -10,7 +10,7 @@
 //! - 실제 자료 폴더(`FPA_DATA_DIR`)가 없거나 비어 있으면 합성 데이터로 동작한다(`data_mode = "synthetic"`).
 //! - 폴더 밖으로 나가는 경로(심볼릭 링크 등)와 16 MiB 초과 파일은 읽지 않는다.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -1334,6 +1334,969 @@ pub fn build_synthetic_snapshot() -> FpaSnapshot {
     assemble("synthetic", sites)
 }
 
+// ------------------------------------------------------------------ 6개월 추정손익용 정제 배포본
+//
+// 브라우저에서 6개월 추정(`fpa-calc.js`)을 돌리려면 손익·자금·채권채무·퍼널·보수표 시트가 필요하다.
+// 하지만 급여대장의 개인 정보(성명·사번·주민등록번호·개인 급여)와 차입금 명세의 보증인·사업자번호는
+// 절대 브라우저로 나가면 안 된다. 그래서 서버가 먼저
+//   - 급여대장은 합계 행의 금액과 재직 인원만 뽑아 `payroll_aggregate` 로 바꾸고 시트 행은 버리며
+//   - 외상매출금·미지급금·차입금 명세는 필요한 5칸(과목·거래처·만기일·감소·잔액)만 남기고 개인 이름은 가리고
+//   - 구매 사용량 같은 계산에 안 쓰는 시트는 비운다.
+
+/// 급여대장 합계. 개인 정보 없이 합계 행의 금액(백만원)과 재직 인원만 담는다.
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+pub struct PayrollTotals {
+    pub ok: bool,
+    pub total: f64,
+    pub counsel: f64,
+    pub doctor: f64,
+    pub bonus: f64,
+    pub ot: f64,
+    pub fixed: f64,
+    pub heads: usize,
+}
+
+const COUNSEL_PREFIX: [&str; 9] = [
+    "신규매출",
+    "재방문",
+    "실장기여",
+    "워크인",
+    "제품판매",
+    "매출",
+    "소개",
+    "소개매출",
+    "목표달성",
+];
+const OT_KEYS: [&str; 11] = [
+    "OT",
+    "OT수당",
+    "특근수당",
+    "숙직수당",
+    "응급수당",
+    "응급수술수당",
+    "목표달성포상",
+    "우수사원포상",
+    "특별포상",
+    "연차수당",
+    "기타수당",
+];
+const CORP_KEYWORDS: [&str; 60] = [
+    "은행", "캐피탈", "신협", "새마을", "약품", "주식회사", "(주)", "㈜", "테크랩스", "다이트", "리팅",
+    "카드", "메타", "하나", "신한", "국민", "우리", "기업", "농협", "수협", "보증", "금융", "리스",
+    "클라우드", "플란", "푸드", "위펀", "약국", "의원", "병원", "한의원", "허브", "메디카", "센타",
+    "센터", "소프트", "솔루션", "바이오", "울쎄라", "슈링크", "버츄", "LMD", "RF", "법인", "세무",
+    "회계", "노무", "공사", "공단", "본점", "지점", "상사", "산업", "물산", "유통",
+    "제약", "의료", "랩", "코리아", "그룹",
+];
+
+fn strict_num(v: &Value) -> Option<f64> {
+    match v {
+        Value::Number(n) => n.as_f64().filter(|x| x.is_finite()),
+        _ => None,
+    }
+}
+
+fn norm_str(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// 급여대장 한 시트에서 합계 행의 금액과 재직 인원만 뽑는다. 개인 행은 읽어도 어디에도 담지 않는다.
+/// 리팅: 머리글 아래 `합계` 행 · 다이트: 머리글 바로 위의 이름 없는 합계 행 · 둘 다 없으면 번호 있는 행의 합.
+pub fn extract_payroll_totals(rows: &[Value]) -> PayrollTotals {
+    let scan = rows.len().min(20);
+    let mut hr: Option<usize> = None;
+    for r in 0..scan {
+        let hit = (0..row_len(rows, r)).any(|c| {
+            let n = norm(cell(rows, r, c));
+            n == "지급합계" || n == "급여합계"
+        });
+        if hit {
+            hr = Some(r);
+            break;
+        }
+    }
+    let Some(hr) = hr else {
+        return PayrollTotals::default();
+    };
+    // 같은 이름이 둘이면 뒤쪽 칸이 이긴다(원본 calc.js 와 같다).
+    let mut cols: HashMap<String, usize> = HashMap::new();
+    for c in 0..row_len(rows, hr) {
+        let k = norm(cell(rows, hr, c));
+        if !k.is_empty() {
+            cols.insert(k, c);
+        }
+    }
+    let Some(pay_col) = cols
+        .get("지급합계")
+        .or_else(|| cols.get("급여합계"))
+        .copied()
+    else {
+        return PayrollTotals::default();
+    };
+    let no_col = cols.get("NO").copied().unwrap_or(1);
+    let is_total_label = |r: usize| {
+        (0..row_len(rows, r).min(15)).any(|c| {
+            let n = norm(cell(rows, r, c));
+            n == "합계" || n == "총계"
+        })
+    };
+    let mut tot_row = (0..rows.len()).find(|&i| i < hr + 3 && is_total_label(i));
+    if tot_row.is_none() && hr > 0 {
+        let r = hr - 1;
+        if strict_num(cell(rows, r, pay_col)).is_some_and(|v| v > 0.0)
+            && strict_num(cell(rows, r, no_col)).is_none()
+        {
+            tot_row = Some(r);
+        }
+    }
+    let emp_rows: Vec<usize> = (hr + 1..rows.len())
+        .filter(|&r| {
+            strict_num(cell(rows, r, no_col)).is_some()
+                && strict_num(cell(rows, r, pay_col)).is_some()
+        })
+        .collect();
+    let val = |col: usize| -> f64 {
+        match tot_row {
+            Some(t) => strict_num(cell(rows, t, col)).unwrap_or(0.0) / 1.0e6,
+            None => {
+                emp_rows
+                    .iter()
+                    .map(|&r| strict_num(cell(rows, r, col)).unwrap_or(0.0))
+                    .sum::<f64>()
+                    / 1.0e6
+            }
+        }
+    };
+    let by_name = |k: &str| cols.get(k).map(|&c| val(c)).unwrap_or(0.0);
+    let pick = |pred: &dyn Fn(&str) -> bool| -> f64 {
+        cols.iter()
+            .filter(|(k, _)| pred(k.as_str()))
+            .map(|(_, &c)| val(c))
+            .sum()
+    };
+    let total = val(pay_col);
+    let counsel = pick(&|k| {
+        k.strip_suffix("인센티브")
+            .is_some_and(|p| COUNSEL_PREFIX.contains(&p))
+    });
+    let doctor = pick(&|k| k.starts_with("의료진") && k.ends_with("인센티브"));
+    let bonus = by_name("상여") + by_name("PS상여");
+    let ot = pick(&|k| OT_KEYS.contains(&k));
+    let fixed = total - counsel - doctor - bonus - ot;
+    let out_col = cols
+        .get("퇴사일")
+        .or_else(|| cols.get("퇴사일자"))
+        .copied();
+    let heads = emp_rows
+        .iter()
+        .filter(|&&r| {
+            out_col.is_none_or(|oc| match cell(rows, r, oc) {
+                Value::Null => true,
+                Value::String(s) => s.trim().is_empty(),
+                _ => false,
+            })
+        })
+        .count();
+    PayrollTotals {
+        ok: total > 0.0,
+        total,
+        counsel,
+        doctor,
+        bonus,
+        ot,
+        fixed,
+        heads,
+    }
+}
+
+fn is_hangul_syllable(c: char) -> bool {
+    ('\u{AC00}'..='\u{D7A3}').contains(&c)
+}
+
+/// 괄호 안 내용을 정리한다. `(주)` 와 숫자만 든 괄호는 두고, 한글이 든 괄호(사람 이름 · 메모)는 통째로 버린다.
+fn scrub_parens(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '(' || c == '（' {
+            if let Some(rel) = chars[i + 1..].iter().position(|&x| x == ')' || x == '）') {
+                let inner: String = chars[i + 1..i + 1 + rel].iter().collect();
+                let keep = inner.trim() == "주" || !inner.chars().any(is_hangul_syllable);
+                if keep {
+                    out.push('(');
+                    out.push_str(&inner);
+                    out.push(')');
+                }
+                i += rel + 2;
+                continue;
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+/// `국민카드 1234_홍길동` 처럼 `_` 뒤에 붙은 이름을 떼고, 한글이 든 괄호를 버린다.
+fn scrub_counterparty(s: &str) -> String {
+    let mut t = s.trim().to_string();
+    if let Some(i) = t.rfind('_') {
+        if t[i + 1..].chars().any(is_hangul_syllable) {
+            t.truncate(i);
+        }
+    }
+    scrub_parens(&t).trim().to_string()
+}
+
+/// 공백 · 숫자 없이 한글 2~4글자만으로 된 말.
+fn is_pure_hangul_word(s: &str) -> bool {
+    let n = s.chars().count();
+    (2..=4).contains(&n) && s.chars().all(is_hangul_syllable)
+}
+
+const PERSON_TITLES: [&str; 11] = [
+    "대표", "전무", "상무", "이사", "원장", "부장", "팀장", "실장", "과장", "차장", "본부장",
+];
+/// 짧은 한글 낱말이 사람 이름이 아니라 법인 · 금융기관으로 보이게 하는 끝말.
+const ORG_SUFFIXES: [&str; 24] = [
+    "은행", "캐피탈", "카드", "금융", "증권", "보험", "약품", "약국", "의원", "병원", "센터", "센타", "공사", "공단", "랩", "랩스", "푸드",
+    "제약", "상사", "물산", "유통", "솔루션", "소프트", "클라우드",
+];
+
+/// 거래처 이름 정리. 사람 이름 꼴(2~4글자 한글 · 직함이 붙은 글)은 `개인/기타` 로 가린다.
+/// `deny_default` 이면 법인·금융기관 낱말이 없는 이름도 `기타 거래처` 로 바꾼다(거래처 칸). 과목 칸은 `false`.
+fn mask_counterparty(s: &str, deny_default: bool) -> String {
+    let t = s.trim();
+    if t.is_empty() || t.contains("합계") {
+        return t.to_string();
+    }
+    let scrubbed = scrub_counterparty(t);
+    if scrubbed.is_empty() || PERSON_TITLES.iter().any(|k| scrubbed.contains(k)) {
+        return "개인/기타".to_string();
+    }
+    let parts: Vec<&str> = scrubbed.split(',').map(str::trim).collect();
+    if parts.iter().all(|p| is_pure_hangul_word(p)) {
+        let org = parts.len() == 1 && ORG_SUFFIXES.iter().any(|k| parts[0].ends_with(k));
+        return if org { scrubbed } else { "개인/기타".to_string() };
+    }
+    if !deny_default || CORP_KEYWORDS.iter().any(|k| scrubbed.contains(k)) {
+        return scrubbed;
+    }
+    "기타 거래처".to_string()
+}
+
+fn mask_cell(v: &Value, deny_default: bool) -> Value {
+    match v {
+        Value::String(s) => Value::String(mask_counterparty(s, deny_default)),
+        other => other.clone(),
+    }
+}
+
+/// 외상매출금·미지급금·차입금 명세에서 과목·거래처·만기일·감소·잔액 5칸만 남긴다.
+/// 사업자번호·담보/지급보증·비고는 버리고, 합계 행에서 멈춘다.
+pub fn sanitize_ledger_rows(rows: &[Value]) -> Vec<Value> {
+    let scan = rows.len().min(12);
+    let mut hdr: Option<usize> = None;
+    for r in 0..scan {
+        if (0..row_len(rows, r)).any(|c| norm(cell(rows, r, c)) == "잔액") {
+            hdr = Some(r);
+            break;
+        }
+    }
+    let Some(h) = hdr else {
+        return Vec::new();
+    };
+    let find = |names: &[&str]| -> Option<usize> {
+        (0..row_len(rows, h)).find(|&c| names.contains(&norm(cell(rows, h, c)).as_str()))
+    };
+    let c_sub = find(&["과목"]);
+    let c_name = find(&["거래처", "거래처명"]);
+    let c_due = find(&["만기일"]);
+    let c_dec = find(&["감소"]);
+    let c_bal = find(&["잔액"]);
+    let get = |r: usize, c: Option<usize>| -> Value {
+        c.map(|c| cell(rows, r, c).clone()).unwrap_or(Value::Null)
+    };
+    let label_span = c_name.unwrap_or(1).max(c_sub.unwrap_or(0)) + 1;
+    let mut out: Vec<Value> = vec![json!(["과목", "거래처", "만기일", "감소", "잔액"])];
+    for r in h + 1..rows.len() {
+        let is_total = (0..label_span.min(row_len(rows, r)))
+            .any(|c| norm(cell(rows, r, c)).contains("합계"));
+        if is_total {
+            out.push(json!([Value::Null, "합계", Value::Null, Value::Null, get(r, c_bal)]));
+            break;
+        }
+        let bal = get(r, c_bal);
+        if strict_num(&bal).is_none() {
+            continue;
+        }
+        out.push(Value::Array(vec![
+            mask_cell(&get(r, c_sub), false),
+            mask_cell(&get(r, c_name), true),
+            get(r, c_due),
+            get(r, c_dec),
+            bal,
+        ]));
+    }
+    out
+}
+
+fn is_ledger_sheet(name: &str) -> bool {
+    let n = norm_str(name);
+    ["외상매출금", "미지급금", "차입금"]
+        .iter()
+        .any(|k| n.contains(k))
+}
+
+fn is_payroll_like_sheet(name: &str) -> bool {
+    let n = norm_str(name);
+    n.contains("급여") || n.contains("인센티브") || n.contains("상여")
+}
+
+/// 손익·자금·퍼널·보수표 같은 시트 행 정리. 월별 숫자 오른쪽(7번째 칸부터)에 있는 한글 메모(비고 · 담당자 이름 등)는 버린다.
+/// 윗 4줄(제목 · 머리글)과 앞 6칸(계정 이름)은 그대로 둔다. 월 머리글(`2026_10`)과 짧은 영문 표시(`(%)` · `#REF!`)는 남긴다.
+fn scrub_sheet_rows(rows: &[Value]) -> Vec<Value> {
+    rows.iter()
+        .enumerate()
+        .map(|(i, row)| match row {
+            Value::Array(a) => {
+                let mut v: Vec<Value> = a
+                    .iter()
+                    .enumerate()
+                    .map(|(j, c)| match c {
+                        Value::String(t) if i >= 4 && j >= 6 && !keep_far_text(t) => Value::Null,
+                        other => other.clone(),
+                    })
+                    .collect();
+                while matches!(v.last(), Some(Value::Null)) {
+                    v.pop();
+                }
+                Value::Array(v)
+            }
+            other => other.clone(),
+        })
+        .collect()
+}
+
+fn keep_far_text(s: &str) -> bool {
+    parse_ym_str(s).is_some() || (s.len() <= 12 && s.chars().all(|c| c.is_ascii()))
+}
+
+fn text_field(v: &Value, k: &str) -> Value {
+    match v.get(k) {
+        Some(Value::String(s)) => Value::String(s.clone()),
+        _ => Value::Null,
+    }
+}
+
+/// 원본 배포본에서 6개월 추정에 필요한 것만 남긴 사본을 만든다. 허용 목록 방식이라 모르는 필드는 모두 버린다.
+pub fn sanitize_bundle_for_projection(site: &str, raw: &Value) -> Value {
+    let raw_files = raw.get("files").and_then(|f| f.as_object());
+    let mut slots_out: Vec<Value> = Vec::new();
+    let mut payroll_names: HashSet<String> = HashSet::new();
+    let mut other_names: HashSet<String> = HashSet::new();
+    let mut purchase_names: HashSet<String> = HashSet::new();
+    let mut order: Vec<String> = Vec::new();
+    for slot in raw
+        .get("slots")
+        .and_then(|s| s.as_array())
+        .into_iter()
+        .flatten()
+    {
+        let id = slot.get("id").and_then(|v| v.as_str()).unwrap_or_default();
+        let mut files_meta: Vec<Value> = Vec::new();
+        for f in slot
+            .get("files")
+            .and_then(|f| f.as_array())
+            .into_iter()
+            .flatten()
+        {
+            let Some(out_name) = f.get("output_name").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if id == "RAW_급여대장" {
+                payroll_names.insert(out_name.to_string());
+            } else if id.starts_with("RAW_구매") || id == "RAW_목표설정" {
+                purchase_names.insert(out_name.to_string());
+            } else {
+                other_names.insert(out_name.to_string());
+            }
+            if !order.iter().any(|n| n == out_name) {
+                order.push(out_name.to_string());
+            }
+            let sheets: Vec<Value> = f
+                .get("sheets")
+                .and_then(|s| s.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter(|x| x.is_string())
+                        .filter(|x| {
+                            x.as_str()
+                                .is_some_and(|n| id != "RAW_급여대장" || !is_payroll_like_sheet(n) || n == "급여대장")
+                        })
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            files_meta.push(json!({
+                "output_name": out_name,
+                "source_name": text_field(f, "source_name"),
+                "pattern": text_field(f, "pattern"),
+                "sheets": sheets,
+            }));
+        }
+        slots_out.push(json!({
+            "id": id,
+            "label": text_field(slot, "label"),
+            "dept": text_field(slot, "dept"),
+            "period": text_field(slot, "period"),
+            "status": text_field(slot, "status"),
+            "files": files_meta,
+        }));
+    }
+
+    let mut files_out = serde_json::Map::new();
+    for name in &order {
+        let Some(file) = raw_files.and_then(|m| m.get(name)) else {
+            continue;
+        };
+        let sheets = file.get("sheets").and_then(|s| s.as_object());
+        let is_payroll = payroll_names.contains(name);
+        let purchase_only = purchase_names.contains(name) && !other_names.contains(name);
+        let mut entry = serde_json::Map::new();
+        if is_payroll {
+            let mut best = PayrollTotals::default();
+            for (sn, sh) in sheets.into_iter().flatten() {
+                if !norm_str(sn).contains("급여대장") {
+                    continue;
+                }
+                if let Some(rows) = sh.get("rows").and_then(|r| r.as_array()) {
+                    let t = extract_payroll_totals(rows);
+                    if t.ok {
+                        best = t;
+                        break;
+                    }
+                }
+            }
+            entry.insert(
+                "payroll_aggregate".to_string(),
+                serde_json::to_value(best).unwrap_or(Value::Null),
+            );
+            entry.insert("sheets".to_string(), json!({}));
+        } else {
+            let mut sheets_map = serde_json::Map::new();
+            if !purchase_only {
+                for (sn, sh) in sheets.into_iter().flatten() {
+                    if is_payroll_like_sheet(sn) {
+                        continue;
+                    }
+                    let Some(rows) = sh.get("rows").and_then(|r| r.as_array()) else {
+                        continue;
+                    };
+                    let rows_out: Vec<Value> = if is_ledger_sheet(sn) {
+                        sanitize_ledger_rows(rows)
+                    } else {
+                        scrub_sheet_rows(rows)
+                    };
+                    sheets_map.insert(sn.clone(), json!({ "rows": rows_out }));
+                }
+            }
+            entry.insert("sheets".to_string(), Value::Object(sheets_map));
+        }
+        files_out.insert(name.clone(), Value::Object(entry));
+    }
+    json!({
+        "site": site,
+        "generated_at": text_field(raw, "generated_at"),
+        "slots": slots_out,
+        "files": Value::Object(files_out),
+    })
+}
+
+fn valid_site_name(site: &str) -> bool {
+    !site.is_empty()
+        && site.chars().count() <= 64
+        && !site.contains(['/', '\\', '\0'])
+        && !site.contains("..")
+}
+
+/// `GET /fpa/api/bundle/{site}` 가 돌려줄 정제 배포본. 실제 자료가 없으면 합성 배포본,
+/// 실제 자료가 있는데 그 사업장이 없으면 `None`(404).
+pub fn load_sanitized_bundle(fpa_data_dir: Option<&Path>, site: &str) -> Option<Value> {
+    if !valid_site_name(site) {
+        return None;
+    }
+    if let Some(root) = fpa_data_dir {
+        if let Ok(canon) = root.canonicalize() {
+            let mut candidates = bundle_dirs_layout_b(&canon);
+            if candidates.is_empty() {
+                candidates = bundle_files_layout_a(&canon);
+            }
+            if !candidates.is_empty() {
+                let (_, path) = candidates.into_iter().find(|(n, _)| n == site)?;
+                let bundle = read_bundle(&canon, &path)?;
+                let mut out = sanitize_bundle_for_projection(site, &bundle);
+                out["data_mode"] = json!("live");
+                return Some(out);
+            }
+        }
+    }
+    synth_projection_bundle(site)
+}
+
+// ------------------------------------------------------------------ 합성 6개월 추정 배포본
+
+struct ProjSpec {
+    name: &'static str,
+    scale: f64,
+}
+
+const PROJ_SPECS: [ProjSpec; 8] = [
+    ProjSpec { name: "대구", scale: 7.0e8 },
+    ProjSpec { name: "부산", scale: 2.8e8 },
+    ProjSpec { name: "다이트강남", scale: 1.1e9 },
+    ProjSpec { name: "다이트창원", scale: 3.6e8 },
+    ProjSpec { name: "샘플메디컬강남", scale: 1.0e9 },
+    ProjSpec { name: "샘플메디컬대구", scale: 6.0e8 },
+    ProjSpec { name: "샘플웰니스서울", scale: 7.5e8 },
+    ProjSpec { name: "샘플웰니스부산", scale: 3.3e8 },
+];
+const PROJ_HIST: usize = 24;
+const PROJ_COLS: usize = 27;
+
+fn proj_ym(i: usize) -> (i32, u32) {
+    let t = 2024 * 12 + 9 + i as i32;
+    (t / 12, (t % 12 + 1) as u32)
+}
+
+fn proj_dash(i: usize) -> String {
+    let (y, m) = proj_ym(i);
+    format!("{y:04}-{m:02}")
+}
+
+fn mrow(cat: Option<&str>, label: &str, vals: &[f64]) -> Value {
+    let mut r: Vec<Value> = vec![cat.map_or(Value::Null, |c| json!(c)), json!(label)];
+    r.extend(vals.iter().map(|v| json!(v.round())));
+    Value::Array(r)
+}
+
+fn month_header(first: &str, second: &str, n: usize, korean: bool) -> Value {
+    let mut r: Vec<Value> = vec![Value::Null, json!(first)];
+    if !second.is_empty() {
+        r.push(json!(second));
+    }
+    for i in 0..n {
+        if korean {
+            let (y, m) = proj_ym(i);
+            r.push(json!(format!("{y}년 {m}월")));
+        } else {
+            r.push(json!(proj_dash(i)));
+        }
+    }
+    Value::Array(r)
+}
+
+fn synth_payroll_raw(heads: usize, scale: f64, with_bonus: bool) -> Value {
+    let depts = ["상담실", "간호실", "진료실", "경영지원"];
+    let header = json!([
+        "NO", "사번", "성명", "실", "계약연봉", "신규매출인센티브", "재방문인센티브",
+        "의료진매출인센티브", "상여", "OT", "지급합계", "퇴사일"
+    ]);
+    let mut emp: Vec<Vec<f64>> = Vec::new();
+    for i in 0..heads {
+        let base = 3.4e6 + (i as f64) * 4.0e4;
+        let inc1 = if i % 4 == 0 { scale * 0.012 } else { 0.0 };
+        let inc2 = if i % 4 == 0 { scale * 0.004 } else { 0.0 };
+        let doc = if i % 9 == 0 { scale * 0.01 } else { 0.0 };
+        let bonus = if with_bonus { 8.0e5 } else { 0.0 };
+        let ot = 2.5e5;
+        let pay = base + inc1 + inc2 + doc + bonus + ot;
+        emp.push(vec![base, inc1, inc2, doc, bonus, ot, pay]);
+    }
+    let sum = |k: usize| emp.iter().map(|e| e[k]).sum::<f64>();
+    let mut rows: Vec<Value> = vec![
+        Value::Null,
+        header,
+        json!([
+            "합계", Value::Null, Value::Null, Value::Null, Value::Null,
+            sum(1).round(), sum(2).round(), sum(3).round(), sum(4).round(), sum(5).round(), sum(6).round()
+        ]),
+    ];
+    for (i, e) in emp.iter().enumerate() {
+        rows.push(json!([
+            i + 1,
+            format!("SYN{:04}", i + 1),
+            format!("합성직원{:02}", i + 1),
+            depts[i % depts.len()],
+            36_000_000 + (i as i64) * 500_000,
+            e[1].round(), e[2].round(), e[3].round(), e[4].round(), e[5].round(), e[6].round(),
+            Value::Null
+        ]));
+    }
+    json!({ "rows": rows })
+}
+
+fn synth_projection_raw(spec: &ProjSpec) -> Value {
+    let n = PROJ_HIST;
+    let sc = spec.scale / 7.0e8;
+    let mk = |f: &dyn Fn(usize) -> f64| -> Vec<f64> { (0..n).map(|i| f(i).round()).collect() };
+    let med = mk(&|i| {
+        let (_, m) = proj_ym(i);
+        let season = 1.0 + 0.07 * ((m as f64 - 3.0) / 12.0 * std::f64::consts::TAU).sin();
+        spec.scale * (1.0 + 0.011 * i as f64) * season
+    });
+    let prod = mk(&|i| med[i] * 0.045);
+    let rev = mk(&|i| med[i] + prod[i]);
+    let cogs_m = mk(&|i| med[i] * 0.074);
+    let cogs_p = mk(&|i| prod[i] * 0.62);
+    let cogs = mk(&|i| cogs_m[i] + cogs_p[i]);
+    let labor = mk(&|i| rev[i] * 0.285);
+    let welfare = mk(&|i| rev[i] * 0.0097);
+    let welfare_core = mk(&|i| welfare[i] * 0.6);
+    let bldg = mk(&|i| rev[i] * 0.032);
+    let mso_fee = mk(&|i| med[i] * 0.405);
+    let card = mk(&|i| rev[i] * 0.021);
+    let fees = mk(&|i| rev[i] * 0.052);
+    let dep = mk(&|i| rev[i] * 0.018);
+    let intr = mk(&|i| rev[i] * 0.004);
+    let sga = mk(&|i| labor[i] + welfare[i] + bldg[i] + mso_fee[i] + card[i] + fees[i] + dep[i]);
+    let op = mk(&|i| rev[i] - cogs[i] - sga[i]);
+
+    // 퍼널 (월 27칸: 이력 24 + 목표만 있는 미래 3)
+    let price = 1.9e6;
+    let consult = mk(&|i| med[i] / price);
+    let visits = mk(&|i| consult[i] / 0.62);
+    let out_visits = mk(&|i| visits[i] * 0.58);
+    let db = mk(&|i| out_visits[i] / 0.22);
+    let gather = mk(&|i| db[i] * 58_000.0);
+    let other_mk = 2.2e7 * sc;
+    let marketing = mk(&|i| gather[i] + other_mk);
+    let m_ad = mk(&|i| marketing[i] * 0.88);
+
+    // MSO 손익
+    let m_other = 4.0e6 * sc;
+    let m_labor = mk(&|i| mso_fee[i] * 0.10);
+    let m_roy = mk(&|i| mso_fee[i] * 0.30);
+    let m_fees = mk(&|i| mso_fee[i] * 0.05);
+    let m_bldg = mk(&|i| mso_fee[i] * 0.03);
+    let m_dep = mk(&|i| mso_fee[i] * 0.01);
+    let m_rev = mk(&|i| mso_fee[i] + m_other);
+    let m_sga = mk(&|i| m_labor[i] + m_roy[i] + m_fees[i] + m_bldg[i] + m_dep[i] + m_ad[i]);
+    let m_op = mk(&|i| m_rev[i] - m_sga[i]);
+    let m_other_v: Vec<f64> = vec![m_other.round(); n];
+
+    // 병원 자금
+    let in_sales = mk(&|i| rev[i] * 0.985);
+    let in_other: Vec<f64> = vec![(3.0e6 * sc).round(); n];
+    let promo = mk(&|i| med[i] * 0.010);
+    let refund = mk(&|i| med[i] * 0.004);
+    let rent = mk(&|i| bldg[i] * 0.6);
+    let opex = mk(&|i| bldg[i] * 0.4 + fees[i] * 0.3);
+    let mso_vat = mk(&|i| mso_fee[i] * 1.1);
+    let tax = mk(&|i| {
+        let (_, m) = proj_ym(i);
+        if m % 3 == 1 { rev[i] * 0.06 } else { 0.0 }
+    });
+    let repay: Vec<f64> = vec![(1.8e7 * sc).round(); n];
+    let draw = mk(&|i| med[i] * 0.05);
+    let zeros: Vec<f64> = vec![0.0; n];
+    let h_out = mk(&|i| {
+        labor[i] + cogs_m[i] + cogs_p[i] + promo[i] + refund[i] + rent[i] + opex[i] + mso_vat[i]
+            + tax[i] + repay[i] + intr[i] + draw[i]
+    });
+    let h_in = mk(&|i| in_sales[i] + in_other[i]);
+    let mut h_open = vec![0.0; n];
+    let mut h_close = vec![0.0; n];
+    let mut bal = spec.scale * 0.7;
+    for i in 0..n {
+        h_open[i] = bal;
+        bal += h_in[i] - h_out[i];
+        h_close[i] = bal;
+    }
+
+    // MSO 자금
+    let m_in_fee = mso_vat.clone();
+    let m_int_in: Vec<f64> = vec![(1.0e6 * sc).round(); n];
+    let m_in_etc: Vec<f64> = vec![(2.0e6 * sc).round(); n];
+    let m_c_labor = m_labor.clone();
+    let m_c_ins = mk(&|i| m_labor[i] * 0.10);
+    let m_c_card: Vec<f64> = vec![(1.5e6 * sc).round(); n];
+    let m_c_welf: Vec<f64> = vec![(1.0e6 * sc).round(); n];
+    let m_c_rent = mk(&|i| m_bldg[i] * 0.5);
+    let m_c_ad = mk(&|i| m_ad[i] * 1.1);
+    let m_c_fees = m_fees.clone();
+    let m_c_tel: Vec<f64> = vec![(5.0e5 * sc).round(); n];
+    let m_c_taxf: Vec<f64> = vec![(3.0e5 * sc).round(); n];
+    let m_c_supply: Vec<f64> = vec![(4.0e5 * sc).round(); n];
+    let m_c_vat = mk(&|i| {
+        let (_, m) = proj_ym(i);
+        if m % 3 == 1 { ((mso_fee[i] - m_ad[i] - m_fees[i]) * 0.3).max(0.0) } else { 0.0 }
+    });
+    let m_c_cit = mk(&|i| {
+        let (_, m) = proj_ym(i);
+        if m == 4 { 2.0e7 * sc } else { 0.0 }
+    });
+    let m_in_tot = mk(&|i| m_in_fee[i] + m_int_in[i] + m_in_etc[i]);
+    let m_out_tot = mk(&|i| {
+        m_c_labor[i] + m_c_ins[i] + m_c_card[i] + m_c_welf[i] + m_c_rent[i] + m_c_ad[i]
+            + m_c_fees[i] + m_c_tel[i] + m_c_taxf[i] + m_c_supply[i] + m_c_vat[i] + m_c_cit[i]
+    });
+    let mut m_open = vec![0.0; n];
+    let mut m_close = vec![0.0; n];
+    let mut mbal = spec.scale * 0.25;
+    for i in 0..n {
+        m_open[i] = mbal;
+        mbal += m_in_tot[i] - m_out_tot[i];
+        m_close[i] = mbal;
+    }
+
+    // 시트 조립
+    let hosp_pl = json!({ "rows": [
+        [Value::Null, format!("합성병원 {}", spec.name)],
+        month_header("과목", "", n, true),
+        mrow(None, "Ⅰ.매출액", &rev),
+        mrow(Some("매출"), "상품매출", &prod),
+        mrow(Some("매출"), "의료매출", &med),
+        mrow(None, "Ⅱ.매출원가", &cogs),
+        mrow(None, "의약품 매출원가", &cogs_m),
+        mrow(None, "상품매출원가", &cogs_p),
+        mrow(None, "Ⅳ.판매비와관리비", &sga),
+        mrow(None, "인건비", &labor),
+        mrow(None, "복리후생성 비용", &welfare),
+        mrow(Some("복리후생성 비용"), "복리후생비", &welfare_core),
+        mrow(None, "건물관리비 등", &bldg),
+        mrow(None, "MSO수수료", &mso_fee),
+        mrow(None, "카드수수료", &card),
+        mrow(None, "지급수수료", &fees),
+        mrow(None, "감가상각비", &dep),
+        mrow(None, "Ⅴ.영업이익", &op),
+        mrow(None, "이자비용", &intr),
+    ]});
+    let mso_pl = json!({ "rows": [
+        [Value::Null, format!("합성MSO {}", spec.name)],
+        month_header("과목", "", n, true),
+        mrow(None, "Ⅰ.매출액", &m_rev),
+        mrow(None, "수수료매출", &mso_fee),
+        mrow(None, "기타매출", &m_other_v),
+        mrow(None, "Ⅳ.판매비와관리비", &m_sga),
+        mrow(None, "인건비", &m_labor),
+        mrow(None, "MSO수수료", &m_roy),
+        mrow(None, "지급수수료", &m_fees),
+        mrow(None, "건물관리비 등", &m_bldg),
+        mrow(None, "감가상각비", &m_dep),
+        mrow(None, "광고선전비", &m_ad),
+        mrow(None, "Ⅴ.영업이익", &m_op),
+    ]});
+    let hosp_cash = json!({ "rows": [
+        [Value::Null, format!("합성병원 {}", spec.name)],
+        Value::Null,
+        month_header("구분", "", n, false),
+        mrow(None, "기초잔액", &h_open),
+        mrow(None, "기말잔액", &h_close),
+        mrow(Some("매출대금입금"), "매출대금입금", &in_sales),
+        mrow(Some("기타입금"), "기타입금", &in_other),
+        mrow(Some("인건비"), "인건비", &labor),
+        mrow(Some("의약품"), "의약품", &cogs_m),
+        mrow(Some("상품"), "상품", &cogs_p),
+        mrow(Some("판촉비"), "판촉비", &promo),
+        mrow(Some("환불"), "환불", &refund),
+        mrow(Some("지급임차료"), "지급임차료", &rent),
+        mrow(Some("운영비"), "운영비", &opex),
+        mrow(Some("MSO수수료"), "MSO수수료", &mso_vat),
+        mrow(Some("세금"), "세금", &tax),
+        mrow(Some("차입금상환"), "차입금상환", &repay),
+        mrow(Some("이자비용"), "이자비용", &intr),
+        mrow(Some("보증금"), "보증금", &zeros),
+        mrow(Some("인출금"), "인출금", &draw),
+    ]});
+    let mso_cash = json!({ "rows": [
+        [Value::Null, format!("합성MSO {}", spec.name)],
+        Value::Null,
+        month_header("구분", "", n, false),
+        mrow(None, "기초잔액", &m_open),
+        mrow(None, "기말잔액", &m_close),
+        mrow(None, "입금", &m_in_tot),
+        mrow(None, "MSO수수료", &m_in_fee),
+        mrow(None, "이자수익", &m_int_in),
+        mrow(None, "기타", &m_in_etc),
+        mrow(None, "출금", &m_out_tot),
+        mrow(None, "인건비", &m_c_labor),
+        mrow(None, "4대보험", &m_c_ins),
+        mrow(None, "법인카드", &m_c_card),
+        mrow(None, "복리후생비", &m_c_welf),
+        mrow(None, "지급임차료", &m_c_rent),
+        mrow(None, "광고선전비", &m_c_ad),
+        mrow(None, "지급수수료", &m_c_fees),
+        mrow(None, "통신비", &m_c_tel),
+        mrow(None, "세금과공과", &m_c_taxf),
+        mrow(None, "소모품비", &m_c_supply),
+        mrow(None, "이자비용", &zeros),
+        mrow(None, "부가세", &m_c_vat),
+        mrow(None, "법인세", &m_c_cit),
+    ]});
+
+    // 채권·채무·차입금 (실제 명세서와 같은 모양: 1열이 비고 2열부터 이름)
+    let ar_total = (mso_fee[n - 1] * 1.1 * 1.5).round();
+    let tech_bal = (m_ad[n - 1] * 1.1 * 0.6).round();
+    let ar = json!({ "rows": [
+        [Value::Null, "외 상 매 출 금 명 세 서"],
+        [Value::Null],
+        [Value::Null, "합성MSO"],
+        [Value::Null, "거래처명", "기  초", "증  가", "감  소", "잔  액", "비  고", "사업자번호"],
+        [Value::Null, "합성병원 본점", 0, 0, 0, ar_total, "MSO수수료", "000-00-00000"],
+        [Value::Null, "합  계", 0, 0, 0, ar_total],
+    ]});
+    let ap = json!({ "rows": [
+        [Value::Null, "미 지 급 금 명 세 서"],
+        [Value::Null],
+        [Value::Null, "합성MSO"],
+        [Value::Null, "거래처", "사업자번호", "기  초", "증  가", "감  소", "잔  액", "비  고"],
+        [Value::Null, "주식회사 테크랩스", "000-00-00000", 0, 0, 0, tech_bal, "광고비정산"],
+        [Value::Null, "합성클라우드 주식회사", "000-00-00001", 0, 0, 0, 5_000_000, "서비스"],
+        [Value::Null, "합  계", Value::Null, 0, 0, 0, tech_bal + 5_000_000.0],
+    ]});
+    let short_loan = json!({ "rows": [
+        [Value::Null, "단 기 차 입 금 명 세 서"],
+        [Value::Null],
+        [Value::Null, "합성병원"],
+        [Value::Null, "과   목", "거래처", "원금", "차입일", "만기일", "이율", "기  초", "증  가", "감  소", "잔  액", "담보/지급보증 유무"],
+        [Value::Null, "단기차입금", "합성은행 (11111)", 1_000_000_000i64, 45824, 46568, 0.042, 1_000_000_000i64, 0, 0, 1_000_000_000i64, "합성보증기금"],
+        [Value::Null, Value::Null, "가나다", 300_000_000i64, 45900, 46568, 0.05, 300_000_000i64, 0, 45_000_000, 255_000_000i64, "합성인 보증"],
+        [Value::Null, "합  계", Value::Null, Value::Null, Value::Null, Value::Null, Value::Null, 1_300_000_000i64, 0, 45_000_000, 1_255_000_000i64],
+    ]});
+    let long_loan = json!({ "rows": [
+        [Value::Null, "장 기 차 입 금 명 세 서"],
+        [Value::Null],
+        [Value::Null, "합성병원"],
+        [Value::Null, "거래처", "원금", "차입일", "만기일", "이율", "기  초", "증  가", "감  소", "잔  액", "담보/지급보증 유무"],
+        [Value::Null, "합성캐피탈 주식회사", 650_000_000i64, 45432, 47117, 0.0596, 650_000_000i64, 0, 24_000_000, 626_000_000i64, "토지담보"],
+        [Value::Null, "합  계", Value::Null, Value::Null, Value::Null, Value::Null, 650_000_000i64, 0, 24_000_000, 626_000_000i64],
+    ]});
+
+    // 퍼널: 라벨은 5번째 칸, 월은 6번째 칸부터
+    let fcols = PROJ_COLS;
+    let fhead = {
+        let mut r: Vec<Value> = vec![Value::Null, json!("카테고리"), json!("병원"), json!("지점"), json!("지표")];
+        for i in 0..fcols {
+            r.push(json!(proj_dash(i)));
+        }
+        Value::Array(r)
+    };
+    let ext = |v: &[f64], tail: f64| -> Vec<f64> {
+        let mut o = v.to_vec();
+        o.resize(fcols, tail);
+        o
+    };
+    let target = (0..fcols)
+        .map(|i| {
+            let base = if i < n { rev[i] } else { rev[n - 1] * (1.0 + 0.01 * (i - n + 1) as f64) };
+            (base * 1.06).round()
+        })
+        .collect::<Vec<f64>>();
+    let gather_target: Vec<f64> = (0..fcols)
+        .map(|i| if i >= n { (gather[n - 1] * 1.05).round() } else { 0.0 })
+        .collect();
+    let frow = |label: &str, vals: &[f64]| -> Value {
+        let mut r: Vec<Value> = vec![Value::Null, json!("지표"), json!("합성"), json!("합성"), json!(label)];
+        r.extend(vals.iter().map(|v| json!(v.round())));
+        Value::Array(r)
+    };
+    let funnel = json!({ "rows": [
+        Value::Null,
+        Value::Null,
+        Value::Null,
+        Value::Null,
+        fhead,
+        frow("영업일", &ext(&vec![25.0; n], 0.0)),
+        frow("총매출", &ext(&rev, 0.0)),
+        frow("총매출 목표", &target),
+        frow("수시술 매출", &ext(&med, 0.0)),
+        frow("총 상담수", &ext(&consult, 0.0)),
+        frow("전체 원내 내원수", &ext(&visits, 0.0)),
+        frow("원내_아웃_내원수", &ext(&out_visits, 0.0)),
+        frow("총 아웃 DB", &ext(&db, 0.0)),
+        frow("DB게더링비", &ext(&gather, 0.0)),
+        frow("총마케팅비", &ext(&marketing, 0.0)),
+        frow("DB게더링비 목표", &gather_target),
+    ]});
+
+    // 보수표
+    let mut tier_rows: Vec<Value> = vec![json!(["from", "to", "변경후보수료", "요율"]), json!([0, 0, "-", 0])];
+    let mut a = 1.0f64;
+    while a < 3.6e9 {
+        let z = if a < 2.0 { 49_999_999.0 } else { a + 49_999_999.0 };
+        let lo = if a < 2.0 { 1.0 } else { a };
+        let mid = (lo + z) / 2.0;
+        let fee = ((mid * 0.40) / 1.0e6).round() * 1.0e6;
+        tier_rows.push(json!([lo, z, fee, 0.40]));
+        a = if a < 2.0 { 50_000_000.0 } else { a + 50_000_000.0 };
+    }
+    let tier = json!({ "rows": tier_rows });
+
+    let hosp_file = format!("합성병원_{}_명세서.xlsx", spec.name);
+    let mso_file = format!("합성MSO_{}_명세서.xlsx", spec.name);
+    let hosp_cash_file = format!("합성병원_{}_통합자금.xlsx", spec.name);
+    let mso_cash_file = format!("합성MSO_{}_통합자금.xlsx", spec.name);
+    let funnel_file = format!("합성_{}_퍼널.xlsx", spec.name);
+    let goal_file = "합성_목표설정.xlsx".to_string();
+    let drug_file = format!("합성_{}_의약품.xlsx", spec.name);
+    let goods_file = format!("합성_{}_상품.xlsx", spec.name);
+    let pay_a = format!("2610_합성{}_급여대장.xlsx", spec.name);
+    let pay_b = format!("2609_합성{}_급여대장.xlsx", spec.name);
+    let tier_file = format!("합성_{}_보수표.xlsx", spec.name);
+    let heads = ((spec.scale / 2.0e7) as usize).clamp(12, 40);
+    let stub = json!({ "rows": [[Value::Null, "합성"]] });
+
+    let fe = |name: &str, sheets: &[&str]| -> Value {
+        json!({ "output_name": name, "source_name": name, "pattern": "합성", "sheets": sheets })
+    };
+    let slot = |id: &str, label: &str, dept: &str, period: &str, files: Vec<Value>| -> Value {
+        json!({ "id": id, "label": label, "dept": dept, "period": period, "status": "ok", "files": files })
+    };
+    let slots = vec![
+        slot("RAW_병원PL", "병원 손익", "재무실", "전전월", vec![fe(&hosp_file, &["기간별손익", "단기차입금", "장기차입금"])]),
+        slot("RAW_MSOPL", "MSO 손익", "재무실", "전전월", vec![fe(&mso_file, &["기간별손익", "외상매출금", "미지급금"])]),
+        slot("RAW_자금_병원", "병원 자금수지표", "재무실", "전월", vec![fe(&hosp_cash_file, &["자금수지표-2026"])]),
+        slot("RAW_자금_MSO", "MSO 자금수지표", "재무실", "전월", vec![fe(&mso_cash_file, &["2026자금수지표"])]),
+        slot("RAW_채권채무", "채권·채무", "재무실", "전전월", vec![fe(&mso_file, &["외상매출금", "미지급금"]), fe(&hosp_file, &["단기차입금", "장기차입금"])]),
+        slot("RAW_퍼널", "퍼널", "데이터분석실", "전월", vec![fe(&funnel_file, &["대시보드"])]),
+        slot("RAW_목표설정", "목표설정안", "데이터분석실", "전월", vec![fe(&goal_file, &["조정결과"])]),
+        slot("RAW_구매_의약품", "의약품", "구매실", "전월", vec![fe(&drug_file, &["SUMMARY"])]),
+        slot("RAW_구매_상품", "상품", "구매실", "전월", vec![fe(&goods_file, &["SUMMARY"])]),
+        slot("RAW_급여대장", "급여대장", "인사실", "전월", vec![fe(&pay_a, &["급여대장"]), fe(&pay_b, &["급여대장"])]),
+        slot("RAW_보수표", "보수표", "기획실", "전월", vec![fe(&tier_file, &["보수표"])]),
+    ];
+    let mut files = serde_json::Map::new();
+    files.insert(hosp_file, json!({ "sheets": { "기간별손익": hosp_pl, "단기차입금": short_loan, "장기차입금": long_loan }}));
+    files.insert(mso_file, json!({ "sheets": { "기간별손익": mso_pl, "외상매출금": ar, "미지급금": ap }}));
+    files.insert(hosp_cash_file, json!({ "sheets": { "자금수지표-2026": hosp_cash }}));
+    files.insert(mso_cash_file, json!({ "sheets": { "2026자금수지표": mso_cash }}));
+    files.insert(funnel_file, json!({ "sheets": { "대시보드": funnel }}));
+    files.insert(goal_file, json!({ "sheets": { "조정결과": stub.clone() }}));
+    files.insert(drug_file, json!({ "sheets": { "SUMMARY": stub.clone() }}));
+    files.insert(goods_file, json!({ "sheets": { "SUMMARY": stub }}));
+    files.insert(pay_a, json!({ "sheets": { "급여대장": synth_payroll_raw(heads, spec.scale, false) }}));
+    files.insert(pay_b, json!({ "sheets": { "급여대장": synth_payroll_raw(heads, spec.scale, true) }}));
+    files.insert(tier_file, json!({ "sheets": { "보수표": tier }}));
+    json!({
+        "schema": 1,
+        "kind": "synthetic-projection-bundle",
+        "generated_at": "2026-11-05T09:00:00+09:00",
+        "slots": slots,
+        "files": Value::Object(files),
+    })
+}
+
+fn synth_projection_bundle(site: &str) -> Option<Value> {
+    let spec = PROJ_SPECS.iter().find(|s| s.name == site)?;
+    let raw = synth_projection_raw(spec);
+    let mut out = sanitize_bundle_for_projection(site, &raw);
+    out["data_mode"] = json!("synthetic");
+    Some(out)
+}
+
 // ------------------------------------------------------------------ 테스트
 
 #[cfg(test)]
@@ -1662,5 +2625,182 @@ mod tests {
     fn dump_synthetic_snapshot_for_ui_check() {
         let path = std::env::var("FPA_DUMP_SYNTH").expect("FPA_DUMP_SYNTH 경로가 필요합니다");
         fs::write(path, serde_json::to_vec(&build_synthetic_snapshot()).unwrap()).unwrap();
+    }
+
+    // ---------------------------------------------------------- 6개월 추정용 정제 배포본
+
+    fn raw_with_payrolls() -> Value {
+        let riting_pay = json!({ "rows": [
+            Value::Null,
+            ["NO", "사번", "성명", "계약연봉", "신규매출인센티브", "재방문인센티브", "의료진매출인센티브", "상여", "OT", "지급합계", "퇴사일"],
+            ["합계", Value::Null, Value::Null, Value::Null, 3_000_000, 1_000_000, 2_000_000, 500_000, 400_000, 30_000_000, Value::Null],
+            [1, "SYN-ID-0001", "SYN-NAME-A", "SYN-RRN-0001", 3_000_000, 1_000_000, 2_000_000, 500_000, 400_000, 20_000_000, Value::Null],
+            [2, "SYN-ID-0002", "SYN-NAME-B", "SYN-RRN-0002", 0, 0, 0, 0, 0, 10_000_000, Value::Null],
+        ]});
+        let dite_pay = json!({ "rows": [
+            Value::Null, Value::Null, Value::Null, Value::Null,
+            [Value::Null, Value::Null, Value::Null, Value::Null, Value::Null, 9_000_000, 600_000, 100_000, 0, 30_000_000],
+            ["NO", "사번", "성명", "퇴사일자", "연봉", "매출인센티브", "PS상여", "OT수당", "기타", "지급합계"],
+            [1, "SYN-ID-0003", "SYN-NAME-C", Value::Null, 0, 0, 0, 0, 0, 12_000_000],
+            [2, "SYN-ID-0004", "SYN-NAME-D", "2026-09-30", 0, 0, 0, 0, 0, 5_000_000],
+        ]});
+        let slot_file = |n: &str| json!({ "output_name": n, "source_name": n, "pattern": "p", "sheets": ["급여대장"], "sha256": "SYN-HASH", "source_size": 1 });
+        json!({
+            "host": "SYN-HOST", "summary": {"secret": "SYN-SUMMARY"},
+            "generated_at": "2026-11-05T09:00:00+09:00",
+            "slots": [
+                { "id": "RAW_급여대장", "label": "급여대장", "dept": "인사실", "period": "전월", "status": "ok",
+                  "files": [slot_file("2610_a.xlsx"), slot_file("2610_b.xlsx")] },
+            ],
+            "files": {
+                "2610_a.xlsx": { "sheets": { "급여대장": riting_pay, "인센티브_의료진": { "rows": [["SYN-NAME-A"]] } } },
+                "2610_b.xlsx": { "sheets": { "급여대장": dite_pay } },
+            }
+        })
+    }
+
+    #[test]
+    fn sanitize_bundle_strips_all_payroll_sheets_and_preserves_totals() {
+        let raw = raw_with_payrolls();
+        let out = sanitize_bundle_for_projection("대구", &raw);
+        let text = serde_json::to_string(&out).unwrap();
+        for sentinel in [
+            "SYN-ID-", "SYN-NAME-", "SYN-RRN-", "SYN-HOST", "SYN-SUMMARY", "SYN-HASH", "인센티브_의료진",
+        ] {
+            assert!(!text.contains(sentinel), "leaked {sentinel}");
+        }
+        let a = &out["files"]["2610_a.xlsx"]["payroll_aggregate"];
+        assert_eq!(a["ok"], json!(true));
+        assert_eq!(a["total"].as_f64().unwrap(), 30.0);
+        assert_eq!(a["counsel"].as_f64().unwrap(), 4.0);
+        assert_eq!(a["doctor"].as_f64().unwrap(), 2.0);
+        assert_eq!(a["bonus"].as_f64().unwrap(), 0.5);
+        assert_eq!(a["ot"].as_f64().unwrap(), 0.4);
+        assert_eq!(a["heads"].as_u64().unwrap(), 2);
+        assert!(out["files"]["2610_a.xlsx"]["sheets"].as_object().unwrap().is_empty());
+        // 다이트 꼴: 합계 행이 머리글 위, 퇴사일자 칸
+        let b = &out["files"]["2610_b.xlsx"]["payroll_aggregate"];
+        assert_eq!(b["total"].as_f64().unwrap(), 30.0);
+        assert_eq!(b["counsel"].as_f64().unwrap(), 9.0);
+        assert_eq!(b["bonus"].as_f64().unwrap(), 0.6);
+        assert_eq!(b["heads"].as_u64().unwrap(), 1, "퇴사자는 재직 인원에서 뺀다");
+    }
+
+    #[test]
+    fn sanitize_bundle_masks_personal_loan_names_and_drops_guarantor_col() {
+        let rows = vec![
+            Value::Null,
+            json!([Value::Null, "과   목", "거래처", "원금", "차입일", "만기일", "이율", "기  초", "증  가", "감  소", "잔  액", "담보/지급보증 유무"]),
+            json!([Value::Null, "단기차입금", "하나은행 00001", 100, 1, 46000, 0.05, 100, 0, 10, 90, "SYN-GUARANTOR"]),
+            json!([Value::Null, Value::Null, "가나다", 100, 1, 46100, 0.05, 100, 0, 0, 100, "SYN-GUARANTOR"]),
+            json!([Value::Null, Value::Null, "마바사(대표)", 100, 1, 46100, 0.05, 100, 0, 0, 50, Value::Null]),
+            json!([Value::Null, "합계", Value::Null, Value::Null, Value::Null, Value::Null, Value::Null, 300, 0, 10, 240, 1000]),
+            json!([Value::Null, "SYN-FOOTER", 5, 5, 5, 5, 5, 5, 5, 5, 5]),
+        ];
+        let out = sanitize_ledger_rows(&rows);
+        let text = serde_json::to_string(&out).unwrap();
+        assert!(!text.contains("SYN-GUARANTOR"));
+        assert!(!text.contains("SYN-FOOTER"));
+        assert!(!text.contains("가나다"));
+        assert!(!text.contains("마바사"));
+        assert!(text.contains("하나은행 00001"));
+        assert!(text.contains("개인/기타"));
+        assert_eq!(out.len(), 5, "머리글 + 3행 + 합계에서 멈춤");
+        assert_eq!(out[0], json!(["과목", "거래처", "만기일", "감소", "잔액"]));
+        assert_eq!(out[1][3], json!(10));
+        assert_eq!(out[1][4], json!(90));
+        assert_eq!(out[4][1], json!("합계"));
+        assert_eq!(out[4][4], json!(240));
+    }
+
+    #[test]
+    fn load_sanitized_bundle_rejects_traversal_and_unknown_site() {
+        for bad in ["", "..", "a/b", "a\\b", "..\\x", "대구/..", "x\0y"] {
+            assert!(load_sanitized_bundle(None, bad).is_none(), "{bad:?}");
+        }
+        assert!(load_sanitized_bundle(None, "없는곳").is_none());
+        let base = std::env::temp_dir().join(format!("moa-fpa-test-b-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let dir = base.join("state/out/사업장/대구/최신");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("배포본.json"), serde_json::to_vec(&raw_with_payrolls()).unwrap()).unwrap();
+        let live = load_sanitized_bundle(Some(&base), "대구").expect("live site");
+        assert_eq!(live["data_mode"], json!("live"));
+        assert!(!serde_json::to_string(&live).unwrap().contains("SYN-NAME-"));
+        assert!(load_sanitized_bundle(Some(&base), "부산").is_none(), "자료가 있는 폴더에 없는 사업장은 404");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn synthetic_projection_bundle_serves_all_sites_without_pii() {
+        for spec in PROJ_SPECS.iter() {
+            let b = load_sanitized_bundle(None, spec.name).expect(spec.name);
+            assert_eq!(b["data_mode"], json!("synthetic"));
+            let text = serde_json::to_string(&b).unwrap();
+            for bad in ["합성직원", "SYN0", "가나다", "합성보증기금", "합성인 보증", "000-00-0"] {
+                assert!(!text.contains(bad), "{} leaked {bad}", spec.name);
+            }
+            assert!(text.contains("개인/기타"), "{} personal loan must be masked", spec.name);
+            assert_eq!(b["slots"].as_array().unwrap().len(), 11);
+            let pay = b["files"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .filter(|(k, _)| k.contains("급여대장"))
+                .count();
+            assert_eq!(pay, 2);
+            let hosp = b["files"].as_object().unwrap().iter().find(|(k, _)| k.starts_with("합성병원_") && k.contains("명세서")).unwrap().1;
+            assert!(hosp["sheets"]["기간별손익"]["rows"].as_array().unwrap().len() > 10);
+        }
+    }
+
+    /// 화면 점검용(평소엔 건너뜀): `FPA_DATA_DIR=<자료> FPA_DUMP_BUNDLES=<출력폴더> cargo test dump_sanitized -- --ignored`
+    #[test]
+    #[ignore]
+    fn dump_sanitized_bundles_for_ui_check() {
+        let out = std::path::PathBuf::from(std::env::var("FPA_DUMP_BUNDLES").expect("FPA_DUMP_BUNDLES"));
+        let dir = std::env::var("FPA_DATA_DIR").ok().map(std::path::PathBuf::from);
+        fs::create_dir_all(&out).unwrap();
+        fs::write(out.join("_summary.json"), serde_json::to_vec(&load_executive_snapshot(dir.as_deref())).unwrap()).unwrap();
+        for spec in PROJ_SPECS.iter() {
+            if let Some(b) = load_sanitized_bundle(dir.as_deref(), spec.name) {
+                fs::write(out.join(format!("{}.json", spec.name)), serde_json::to_vec(&b).unwrap()).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn counterparty_masking_removes_names_hidden_in_card_and_memo_text() {
+        assert_eq!(mask_counterparty("국민카드 0001(기명식)_가나다", true), "국민카드 0001");
+        assert_eq!(mask_counterparty("임직원신한카드 0002_마바사", true), "임직원신한카드 0002");
+        assert_eq!(mask_counterparty("메타타워 12층(가나다)", true), "메타타워 12층");
+        assert_eq!(mask_counterparty("메타타워(가나다)", true), "개인/기타");
+        assert_eq!(mask_counterparty("가나다 전무 차량 리스", true), "개인/기타");
+        assert_eq!(mask_counterparty("마바사대표", true), "개인/기타");
+        assert_eq!(mask_counterparty("ABC Mart 12", true), "기타 거래처");
+        assert_eq!(mask_counterparty("하나은행", true), "하나은행");
+        assert_eq!(mask_counterparty("이하나", true), "개인/기타");
+        assert_eq!(mask_counterparty("단기차입금", false), "단기차입금");
+        assert_eq!(mask_counterparty("(주)사람인", true), "(주)사람인");
+        assert_eq!(mask_counterparty("하나은행 00001(마이너스)", true), "하나은행 00001");
+        assert_eq!(mask_counterparty("합계", true), "합계");
+    }
+
+    #[test]
+    fn sheet_scrub_drops_far_right_korean_memos_but_keeps_months_and_labels() {
+        let rows = vec![
+            json!([Value::Null, "다이트한의원(강남)"]),
+            json!([Value::Null, "과 목", "2026_10", "(%)", Value::Null, Value::Null, Value::Null, "2026 합계"]),
+            Value::Null,
+            Value::Null,
+            json!(["복리후생성 비용", "리스료", 10, 20, Value::Null, Value::Null, Value::Null, Value::Null, "SYN가나다 전무 차량 심사중"]),
+            json!([Value::Null, "인건비", 1, 2, 3, 4, 5, "#REF!", "2026_10"]),
+        ];
+        let out = scrub_sheet_rows(&rows);
+        let text = serde_json::to_string(&out).unwrap();
+        assert!(!text.contains("SYN가나다"));
+        assert!(text.contains("리스료") && text.contains("2026_10") && text.contains("#REF!"));
+        assert!(text.contains("다이트한의원(강남)"), "제목 줄은 그대로");
+        assert_eq!(out[1][7], json!("2026 합계"), "윗 4줄은 손대지 않는다");
     }
 }

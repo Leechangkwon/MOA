@@ -3,11 +3,12 @@
 //! - `GET /fpa/`              화면(모아 공통 셸 + fpa.js)
 //! - `GET /fpa/api/summary`   사업장별 손익·자금·퍼널 집계(JSON, 캐시 안 함)
 //! - `POST /fpa/api/refresh`  자료 폴더를 다시 읽어 최신 집계를 돌려줌(CSRF 필요)
+//! - `GET /fpa/api/bundle/{site}` 6개월 추정손익 계산용 정제 배포본(급여 개인정보 제거, 합계만)
 //!
 //! 권한은 화면 숨김이 아니라 여기서 서버가 다시 검사한다. 급여대장의 개인 정보는
 //! `fpa` 모듈이 읽는 즉시 버리므로 이 API 응답에도 들어가지 않는다.
 
-use axum::extract::{Extension, State};
+use axum::extract::{Extension, Path, State};
 use axum::http::header::CACHE_CONTROL;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
@@ -105,7 +106,11 @@ fn render_page(
         acting_team_name: None,
         sidebar_collapsed: sidebar_collapsed_from_headers(headers),
     };
-    let scripts: &[&str] = if with_script { &["fpa.js"] } else { &[] };
+    let scripts: &[&str] = if with_script {
+        &["fpa-calc.js", "fpa-sim.js", "fpa.js"]
+    } else {
+        &[]
+    };
     let extra = ModuleShellExtra {
         module: ShellModule::Fpa,
         cafe_area: false,
@@ -252,6 +257,37 @@ pub async fn post_fpa_refresh(
         Err(res) => return res,
     };
     snapshot_response(&state, &ctx, &sess, "fpa.refresh", "경영통계 자료 새로 읽기").await
+}
+
+pub async fn get_fpa_bundle(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(site): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let sess = match api_gate(&state, &ctx, &headers, "GET /fpa/api/bundle", false).await {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    let dir = state.config.fpa_data_dir.clone();
+    let site_for_load = site.clone();
+    let Ok(loaded) = tokio::task::spawn_blocking(move || {
+        fpa::load_sanitized_bundle(dir.as_deref(), &site_for_load)
+    })
+    .await
+    else {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
+    };
+    let Some(bundle) = loaded else {
+        return json_error(StatusCode::NOT_FOUND, "사업장을 찾을 수 없습니다");
+    };
+    if bundle.get("data_mode").and_then(|v| v.as_str()) == Some("live") {
+        audit_fpa(&state, &ctx, &sess, "fpa.bundle", "allow", None, "6개월 추정손익 자료 열람").await;
+    }
+    let mut res = Json(bundle).into_response();
+    res.headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
 }
 
 #[cfg(test)]

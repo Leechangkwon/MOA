@@ -1,5 +1,6 @@
 /* 경영통계(FP&A) 화면.
  * - /fpa/api/summary 한 번으로 받은 집계를 브라우저에서 보여 준다. 숫자는 서버가 엑셀에서 읽은 값 그대로다.
+ *   6개월 추정손익 화면은 fpa-sim.js · fpa-calc.js 가 맡는다.
  * - CSP(script-src 'self')를 지키기 위해 DOM API(createElement·textContent·SVG createElementNS)만 쓴다.
  *   문자열을 HTML 로 해석하는 API 와 inline style 은 쓰지 않는다. */
 (function () {
@@ -17,7 +18,7 @@
     pl: '손익 · 수익성',
     cash: '자금 · 현금흐름',
     funnel: '퍼널 · 마케팅',
-    sim: '6개월 추정 시뮬레이션',
+    sim: '6개월 추정손익',
     health: '자료 수집 현황'
   };
 
@@ -29,7 +30,6 @@
     view: 'overview',
     plEntity: 'hospital',
     simSite: '',
-    sim: { growth: 0, cogs: 0, marketing: 0, sga: 0 },
     busy: false,
     error: ''
   };
@@ -390,7 +390,7 @@
       rows.length ? table(['사업장', '병원 매출', '병원 영업이익', '영업이익률', 'MSO 매출', '목표 달성률', '광고비 비중', '기말 자금', '자료 수집'],
         rows, '사업장별 기준월 비교') : emptyNote('선택한 조건에 맞는 사업장이 없습니다.')
     ]);
-    return [cards, alertPanel, trend, cmp];
+    return [cards, launchStrip(), alertPanel, trend, cmp];
   }
 
   // ---------------------------------------------------------------- 보기 2: 손익
@@ -512,123 +512,42 @@
     ];
   }
 
-  // ---------------------------------------------------------------- 보기 5: 6개월 추정 시뮬레이션
+  // ---------------------------------------------------------------- 보기 5: 6개월 추정손익 (fpa-sim.js)
 
-  function simBase() {
-    var sites = state.simSite
-      ? state.data.sites.filter(function (s) { return s.id === state.simSite; })
-      : sitesFiltered();
-    var withRev = state.data.months.filter(function (m) {
-      var r = sumField(sites, 'pl_hospital', m, 'revenue');
-      return r !== null && r > 0;
-    });
-    var last = withRev.slice(-3);
-    if (!last.length) { return null; }
-    function avg(key, field) {
-      var t = 0;
-      last.forEach(function (m) { t += sumField(sites, key, m, field) || 0; });
-      return t / last.length;
-    }
-    return {
-      rev: avg('pl_hospital', 'revenue'), cogs: avg('pl_hospital', 'cogs'), sga: avg('pl_hospital', 'sga'),
-      mkt: avg('funnel', 'marketing_cost'), lastMonth: last[last.length - 1], months: last.length
-    };
-  }
-
-  function simRows(base) {
-    var g = state.sim.growth / 100;
-    var rows = [];
-    for (var k = 1; k <= 6; k += 1) {
-      var rev = base.rev * Math.pow(1 + g, k);
-      var cogsRatio = (base.rev ? base.cogs / base.rev : 0) + state.sim.cogs / 100;
-      var cogs = rev * cogsRatio;
-      var sga = base.sga * (1 + state.sim.sga / 100);
-      var mktExtra = base.mkt * (state.sim.marketing / 100);
-      var op = rev - cogs - sga - mktExtra;
-      var baseOp = base.rev - base.cogs - base.sga;
-      rows.push({ m: addMonths(base.lastMonth, k), rev: rev, cogs: cogs, sga: sga, mkt: mktExtra, op: op, baseOp: baseOp });
-    }
-    return rows;
-  }
-
-  function downloadCsv(rows) {
-    var lines = [['월', '매출', '매출원가', '판관비', '마케팅 조정', '영업이익', '기준 영업이익', '차이'].join(',')];
-    rows.forEach(function (r) {
-      lines.push([r.m, Math.round(r.rev), Math.round(r.cogs), Math.round(r.sga), Math.round(r.mkt),
-        Math.round(r.op), Math.round(r.baseOp), Math.round(r.op - r.baseOp)].join(','));
-    });
-    if (typeof Blob === 'undefined' || !window.URL || !window.URL.createObjectURL) { return; }
-    var blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
-    var url = window.URL.createObjectURL(blob);
-    var a = el('a', { href: url, download: 'fpa-simulation.csv' });
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    window.setTimeout(function () { window.URL.revokeObjectURL(url); }, 1000);
-  }
-
-  function renderSimOutput(box) {
-    var base = simBase();
-    box.replaceChildren();
-    if (!base) { box.appendChild(emptyNote('이 조건에서는 최근 병원 손익 자료가 없어 추정할 수 없습니다.')); return; }
-    var rows = simRows(base);
-    var total = rows.reduce(function (t, r) { return t + r.op; }, 0);
-    var baseTotal = rows.reduce(function (t, r) { return t + r.baseOp; }, 0);
-    box.appendChild(el('div', { class: 'fpa-kpis' }, [
-      kpi('6개월 누적 영업이익(시나리오)', won(total), '기준 ' + base.lastMonth + ' 이후 6개월', null),
-      kpi('기준 누적(현 수준 유지)', won(baseTotal), '최근 ' + base.months + '개월 평균 유지', null),
-      kpi('차이', won(total - baseTotal), total - baseTotal >= 0 ? '개선' : '악화',
-        pill(total - baseTotal >= 0 ? '+' + won(total - baseTotal) : won(total - baseTotal), total - baseTotal >= 0 ? 'is-up' : 'is-down'))
-    ]));
-    box.appendChild(chart({
-      labels: rows.map(function (r) { return r.m; }), bars: rows.map(function (r) { return r.op; }), barName: '시나리오 영업이익',
-      lines: [{ name: '기준 영업이익', values: rows.map(function (r) { return r.baseOp; }), cls: 'is-b' }],
-      ariaLabel: '6개월 추정 영업이익'
-    }));
-    box.appendChild(table(['월', '매출', '매출원가', '판관비', '마케팅 조정', '영업이익', '기준 영업이익', '차이'],
-      rows.map(function (r) {
-        return [r.m, won(r.rev), won(r.cogs), won(r.sga), won(r.mkt),
-          { t: won(r.op), cls: r.op < 0 ? 'is-down' : '' }, won(r.baseOp), won(r.op - r.baseOp)];
-      }), '6개월 추정 표'));
-    box.appendChild(el('p', null, [el('button', {
-      type: 'button', class: 'btn btn--quiet', 'data-fpa-csv': '', text: 'CSV로 내려받기', onclick: function () { downloadCsv(rows); }
-    })]));
-  }
-
-  function slider(label, key, min, max, step, unit) {
-    var out = el('output', { class: 'fpa-slider__out', text: state.sim[key] + unit });
-    var input = el('input', { type: 'range', min: min, max: max, step: step, value: state.sim[key], 'aria-label': label });
-    input.addEventListener('input', function () {
-      state.sim[key] = parseFloat(input.value);
-      out.textContent = state.sim[key] + unit;
-      var box = document.getElementById('fpa-sim-out');
-      if (box) { renderSimOutput(box); }
-    });
-    return el('label', { class: 'fpa-slider' }, [el('span', { class: 'fpa-slider__label', text: label }), input, out]);
+  function siteChoices() {
+    return state.data.sites.map(function (s) { return { id: s.id, label: s.brand + ' ' + s.branch, ready: s.ready_slots }; });
   }
 
   function viewSim() {
-    var siteOpts = [['', '현재 필터의 합계']].concat(state.data.sites.map(function (s) { return [s.id, s.brand + ' ' + s.branch]; }));
-    var box = el('div', { id: 'fpa-sim-out', class: 'fpa-simout' });
-    var controls = el('div', { class: 'fpa-simcontrols' }, [
-      selectField('추정 대상', siteOpts, state.simSite, function (v) {
-        state.simSite = v;
-        renderSimOutput(box);
-      }),
-      slider('매출 성장률(월)', 'growth', -10, 10, 0.5, '%'),
-      slider('원가율 변화', 'cogs', -5, 5, 0.5, '%p'),
-      slider('마케팅비 증감', 'marketing', -50, 50, 5, '%'),
-      slider('판관비 증감', 'sga', -20, 20, 1, '%'),
-      el('button', {
-        type: 'button', class: 'btn btn--quiet', text: '값 초기화', onclick: function () {
-          state.sim = { growth: 0, cogs: 0, marketing: 0, sga: 0 };
-          render();
-        }
-      })
-    ]);
-    renderSimOutput(box);
-    return [panel('6개월 추정 시뮬레이션', [controls, box],
-      '최근 3개월 병원 손익 평균을 출발점으로 가늠해 보는 참고용 계산입니다. 보고용 확정 숫자가 아니며 저장되지 않습니다. 마케팅비는 판관비에 이미 포함되어 있다고 보고 변화분만 더합니다.')];
+    if (!window.FPASim || !window.FPACalc) {
+      return [emptyNote('6개월 추정손익 화면을 불러오지 못했습니다. 페이지를 새로 고쳐 주세요.')];
+    }
+    return window.FPASim.view({
+      api: API,
+      sites: siteChoices(),
+      site: state.simSite,
+      setSite: function (id) { state.simSite = id; },
+      rerender: render,
+      refresh: refresh,
+      current: function () { return state.view; }
+    });
+  }
+
+  /* 전사 요약 위에 지점별 6개월 추정손익 바로가기 */
+  function launchStrip() {
+    var cards = state.data.sites.map(function (s) {
+      var full = s.total_slots > 0 && s.ready_slots === s.total_slots;
+      return el('button', {
+        type: 'button', class: 'fpa-s-launch__card', 'data-launch': s.id,
+        onclick: function () { state.simSite = s.id; window.location.hash = '#sim'; }
+      }, [
+        el('strong', { text: s.brand + ' ' + s.branch }),
+        el('span', { class: 'help', text: '자료 ' + s.ready_slots + '/' + s.total_slots + '칸' + (full ? ' · 계산 가능' : ' · 일부 자료 없음') }),
+        el('span', { class: 'fpa-s-launch__go', text: '6개월 추정손익 열기 →' })
+      ]);
+    });
+    return panel('지점별 6개월 추정손익 바로 열기', [el('div', { class: 'fpa-s-launch' }, cards)],
+      '박종신 팀장 시안 4 · v16.1 화면과 같은 구성(KPI · 돈의 흐름 · 8개월 표 · Index 가정)을 지점별로 엽니다.');
   }
 
   // ---------------------------------------------------------------- 보기 6: 자료 수집 현황
@@ -681,7 +600,7 @@
       root.appendChild(el('p', { class: 'notice', role: 'alert', text: state.error }));
     }
     if (!state.data) { return; }
-    root.appendChild(renderToolbar());
+    if (state.view !== 'sim') { root.appendChild(renderToolbar()); }
     root.appendChild(el('h2', { class: 'fpa-viewtitle', text: VIEW_TITLES[state.view] }));
     RENDERERS[state.view]().forEach(function (n) { root.appendChild(n); });
   }
@@ -693,6 +612,7 @@
   }
 
   function adopt(data) {
+    if (window.FPASim) { window.FPASim.reset(); }
     state.data = data;
     state.error = '';
     if (!data.months || data.months.indexOf(state.month) < 0) {
