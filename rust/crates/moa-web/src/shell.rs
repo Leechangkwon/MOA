@@ -314,6 +314,31 @@ fn help_content(key: &str) -> Option<(&'static str, Vec<(&'static str, Vec<&'sta
                 ],
             )],
         )),
+        "admin-servers" => Some((
+            "서버 · 워치독",
+            vec![
+                (
+                    "무엇을 보나요?",
+                    vec![
+                        "MOA와 연결 노드의 자원(CPU·메모리·디스크·스왑), 도커 컨테이너, systemd 서비스, 외부 노출(Cloudflare 터널·Tailscale), 보안 점검 결과를 한곳에서 확인합니다.",
+                        "운영 자료 폴더(OPS_DATA_DIR)가 연결되지 않은 환경에서는 합성 데모 데이터로 동작하며, 화면 위에 「합성 데모」 배지가 표시됩니다.",
+                    ],
+                ),
+                (
+                    "허용 목록 조치와 보안",
+                    vec![
+                        "임의 셸 명령은 실행할 수 없으며 미리 등록된 허용 목록 작업만 실행할 수 있습니다. 모든 작업에는 사유 입력과 감사 로그 기록이 남습니다.",
+                        "컨테이너 중지·인터넷 입구 닫기·보안 업데이트·서버 재부팅 같은 고위험 작업에는 인증 앱의 6자리 코드(OTP)가 추가로 필요합니다.",
+                    ],
+                ),
+                (
+                    "외부 워치독 연동",
+                    vec![
+                        "모아 밖에서 독립 실행되는 워치독(moa-watchdog)이 장애·복구를 감지하면 자동 복구 후 경보(AL-30·AL-31)와 메신저 알림으로 전달합니다.",
+                    ],
+                ),
+            ],
+        )),
         "audit" => Some((
             "감사 로그",
             vec![(
@@ -863,6 +888,7 @@ fn is_allowed_page_css(rel: &str) -> bool {
             | "community/overview.css"
             | "community/travel-plans.css"
             | "fpa.css"
+            | "ops.css"
     )
 }
 
@@ -1382,6 +1408,7 @@ pub fn render_module_shell(
             let cls_settings = nav_cls("settings");
             let cls_activity = nav_cls("activity");
             let cls_admin = nav_cls("admin");
+            let cls_servers = nav_cls("admin-servers");
             let cls_users = nav_cls("users");
             let cls_org = nav_cls("org");
             let cls_audit = nav_cls("audit");
@@ -1405,6 +1432,7 @@ pub fn render_module_shell(
       <p class="nav-title">관리</p>
       <nav class="nav" aria-label="관리">
         <a id="nav-admin" class="{cls_admin}" href="/tbox/admin" hidden><span class="icon" data-icon="lock"></span><span>관리자 페이지</span></a>
+        <a id="nav-admin-servers" class="{cls_servers}" href="/tbox/admin/servers" hidden><span class="icon" data-icon="shield"></span><span>서버 · 워치독</span></a>
         <a id="nav-users" class="{cls_users}" href="/tbox/users" hidden><span class="icon" data-icon="users"></span><span>계정 관리</span></a>
         <a id="nav-org" class="{cls_org}" href="/tbox/org" hidden><span class="icon" data-icon="org"></span><span>조직 · 권한</span></a>
         <a id="nav-admin-permissions" class="nav__item" href="/tbox/admin/permissions" hidden><span class="icon" data-icon="lock"></span><span>권한 매트릭스</span></a>
@@ -1789,5 +1817,45 @@ mod tests {
             assert!(!tools.contains("/fpa/"), "{role} must not see 경영통계");
             assert!(tools.contains(r#"href="/erp/""#), "other apps stay visible");
         }
+    }
+
+    #[test]
+    fn admin_servers_shell_renders_canonical_layout_and_sidebar_link() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let assets_dir = repo_root.join("public/assets");
+        let html = render_module_shell(
+            &assets_dir,
+            &repo_root,
+            &DesignPrefs::default(),
+            &test_user("Admin"),
+            &ShellOptions {
+                title: "서버 · 워치독",
+                active_nav: "admin-servers",
+                page_key: "admin-servers",
+                msg_top: false,
+                help_key: Some("admin-servers"),
+                alerts_pwa: false,
+                acting: false,
+                real_role: "",
+                acting_team_name: None,
+                sidebar_collapsed: false,
+            },
+            &ModuleShellExtra {
+                module: ShellModule::Tbox,
+                cafe_area: false,
+                palette_ver: None,
+                page_css: &["ops.css"],
+                extra_defer_scripts: &["ops.js"],
+                page_kind: None,
+                sidebar_projects: &[],
+                sidebar_projects_more: false,
+            },
+            r#"<section id="ops-app"></section>"#,
+        );
+        assert_canonical_shell_contract(&html);
+        assert!(html.contains("ops.css"));
+        assert!(html.contains("ops.js"));
+        assert!(html.contains(r#"id="nav-admin-servers""#));
+        assert!(html.contains(r#"href="/tbox/admin/servers""#));
     }
 }

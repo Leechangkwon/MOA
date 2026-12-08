@@ -1,0 +1,8 @@
+[Unit]
+Description=MOA Server Ops Collector and Allowlisted Job Runner
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/moa-watchdog/moa-ops-collector.py --config /etc/tbox-v2/moa-watchdog.json --once
+PrivateTmp=true

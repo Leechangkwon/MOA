@@ -30,6 +30,8 @@ use crate::fpa_handlers;
 use crate::legal_handlers;
 use crate::member_handlers;
 use crate::messenger_handlers;
+use crate::ops::OpsStore;
+use crate::ops_handlers;
 use crate::middleware::{
     check_consent_gate, check_forced_gate, parse_design_prefs, redirect_found, resolve_session,
     resolve_session_with_ip, security_headers, sidebar_collapsed_from_headers, RequestContext,
@@ -49,6 +51,7 @@ pub struct AppState {
     pub db: Database,
     pub relay_hub: Arc<RelayHub>,
     pub erp_http: reqwest::Client,
+    pub ops_store: Arc<OpsStore>,
 }
 
 impl AppState {
@@ -58,6 +61,7 @@ impl AppState {
             db,
             relay_hub: Arc::new(RelayHub::new()),
             erp_http: erp_proxy::build_erp_http_client(),
+            ops_store: Arc::new(OpsStore::new()),
         }
     }
 }
@@ -123,6 +127,30 @@ pub fn build_router(state: AppState) -> Router {
         .route("/org", get(admin_handlers::org_page))
         .route("/tbox/admin/permissions", get(admin_handlers::admin_permissions_page))
         .route("/admin/permissions", get(admin_handlers::admin_permissions_page))
+        .route("/tbox/admin/servers", get(ops_handlers::admin_servers_page))
+        .route("/admin/servers", get(ops_handlers::admin_servers_page))
+        .route("/tbox/api/admin/ops/overview", get(ops_handlers::get_ops_overview))
+        .route("/api/admin/ops/overview", get(ops_handlers::get_ops_overview))
+        .route("/tbox/api/admin/ops/servers/{id}", get(ops_handlers::get_ops_server_detail))
+        .route("/api/admin/ops/servers/{id}", get(ops_handlers::get_ops_server_detail))
+        .route("/tbox/api/admin/ops/security", get(ops_handlers::get_ops_security))
+        .route("/api/admin/ops/security", get(ops_handlers::get_ops_security))
+        .route("/tbox/api/admin/ops/security/ack", post(ops_handlers::post_ops_security_ack))
+        .route("/api/admin/ops/security/ack", post(ops_handlers::post_ops_security_ack))
+        .route("/tbox/api/admin/ops/jobs", get(ops_handlers::get_ops_jobs))
+        .route("/api/admin/ops/jobs", get(ops_handlers::get_ops_jobs))
+        .route("/tbox/api/admin/ops/jobs/{id}", get(ops_handlers::get_ops_job_detail))
+        .route("/api/admin/ops/jobs/{id}", get(ops_handlers::get_ops_job_detail))
+        .route("/tbox/api/admin/ops/actions", post(ops_handlers::post_ops_action))
+        .route("/api/admin/ops/actions", post(ops_handlers::post_ops_action))
+        .route("/tbox/api/admin/ops/watchdog", get(ops_handlers::get_ops_watchdog))
+        .route("/api/admin/ops/watchdog", get(ops_handlers::get_ops_watchdog))
+        .route("/tbox/api/admin/ops/watchdog/read", post(ops_handlers::post_ops_watchdog_read))
+        .route("/api/admin/ops/watchdog/read", post(ops_handlers::post_ops_watchdog_read))
+        .route("/tbox/api/admin/ops/watchdog/test", post(ops_handlers::post_ops_watchdog_test))
+        .route("/api/admin/ops/watchdog/test", post(ops_handlers::post_ops_watchdog_test))
+        .route("/tbox/api/ops/watchdog/events", post(ops_handlers::post_watchdog_event))
+        .route("/api/ops/watchdog/events", post(ops_handlers::post_watchdog_event))
         .route("/tbox/audit", get(admin_handlers::audit_page))
         .route("/audit", get(admin_handlers::audit_page))
         .route("/tbox/api/me/reauth", post(admin_handlers::post_reauth))
@@ -744,6 +772,8 @@ async fn not_found_fallback(headers: HeaderMap, uri: Uri) -> Response {
         || p.starts_with("/tbox/api/")
         || p.starts_with("/community/api/")
         || p.starts_with("/fpa/api/")
+        || p.starts_with("/tbox/api/ops/")
+        || p.starts_with("/api/ops/")
     {
         return (
             StatusCode::NOT_FOUND,

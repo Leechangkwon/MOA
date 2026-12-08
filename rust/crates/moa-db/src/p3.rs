@@ -2772,4 +2772,66 @@ impl Database {
         .fetch_optional(&self.pool)
         .await
     }
+
+    pub async fn deliver_watchdog_messenger_alerts(
+        &self,
+        sender_username: &str,
+        body_text: &str,
+        event_id: Uuid,
+    ) -> Result<usize, sqlx::Error> {
+        let trimmed: String = body_text.trim().chars().take(4000).collect();
+        if trimmed.is_empty() {
+            return Ok(0);
+        }
+
+        let sender_id: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM users \
+             WHERE username = $1 AND is_active AND (expires_at IS NULL OR expires_at > now())",
+        )
+        .bind(sender_username)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        let Some(sender_id) = sender_id else {
+            return Ok(0);
+        };
+
+        let admin_ids: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM users \
+             WHERE role = 'Admin' AND is_active AND (expires_at IS NULL OR expires_at > now()) \
+               AND id <> $1 AND username NOT LIKE 'claude\\_%' AND username NOT LIKE 'qa\\_%'",
+        )
+        .bind(sender_id)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut sent = 0usize;
+        for recipient_id in admin_ids {
+            let digest = sha256_str(&format!("{event_id}:{recipient_id}"));
+            let Ok(raw_u128) = u128::from_str_radix(&digest[..32], 16) else {
+                continue;
+            };
+            let mut bytes = raw_u128.to_be_bytes();
+            bytes[6] = (bytes[6] & 0x0f) | 0x40;
+            bytes[8] = (bytes[8] & 0x3f) | 0x80;
+            let req_id = Uuid::from_bytes(bytes);
+
+            let res = sqlx::query(
+                "INSERT INTO member_messages (sender_id, recipient_id, body, request_id) \
+                 VALUES ($1, $2, $3, $4) \
+                 ON CONFLICT (sender_id, request_id) WHERE request_id IS NOT NULL DO NOTHING",
+            )
+            .bind(sender_id)
+            .bind(recipient_id)
+            .bind(&trimmed)
+            .bind(req_id)
+            .execute(&self.pool)
+            .await?;
+
+            if res.rows_affected() > 0 {
+                sent += 1;
+            }
+        }
+        Ok(sent)
+    }
 }

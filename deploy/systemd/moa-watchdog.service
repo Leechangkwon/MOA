@@ -1,0 +1,10 @@
+[Unit]
+Description=MOA Out-of-Band Watchdog Check
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/tbox-v2/moa-watchdog.env
+ExecStart=/usr/bin/python3 /opt/moa-watchdog/moa-watchdog.py --config /etc/tbox-v2/moa-watchdog.json --once
+PrivateTmp=true
+NoNewPrivileges=false

@@ -35,6 +35,9 @@ pub struct AppConfig {
     pub erp_upstream_url: Option<String>,
     pub erp_sso_secret: Option<String>,
     pub fpa_data_dir: Option<PathBuf>,
+    pub ops_data_dir: Option<PathBuf>,
+    pub ops_watchdog_token: Option<String>,
+    pub ops_watchdog_sender_user: Option<String>,
 }
 
 impl fmt::Debug for AppConfig {
@@ -72,6 +75,12 @@ impl fmt::Debug for AppConfig {
                 &self.erp_sso_secret.as_ref().map(|_| "[REDACTED]"),
             )
             .field("fpa_data_dir", &self.fpa_data_dir)
+            .field("ops_data_dir", &self.ops_data_dir)
+            .field(
+                "ops_watchdog_token",
+                &self.ops_watchdog_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("ops_watchdog_sender_user", &self.ops_watchdog_sender_user)
             .finish()
     }
 }
@@ -189,6 +198,34 @@ impl AppConfig {
             }
         }
 
+        let ops_data_dir = get_optional(&vars, "OPS_DATA_DIR").map(PathBuf::from);
+        if let Some(dir) = ops_data_dir.as_ref() {
+            if !dir.is_absolute() {
+                return Err(ConfigError::InvalidValue(
+                    "OPS_DATA_DIR은 절대 경로여야 합니다".to_string(),
+                ));
+            }
+        }
+
+        let ops_watchdog_token = get_optional(&vars, "OPS_WATCHDOG_TOKEN");
+        if let Some(ref tok) = ops_watchdog_token {
+            if tok.len() < 32 {
+                return Err(ConfigError::InvalidValue(
+                    "OPS_WATCHDOG_TOKEN은 최소 32바이트 이상이어야 합니다".to_string(),
+                ));
+            }
+        }
+
+        let ops_watchdog_sender_user = get_optional(&vars, "OPS_WATCHDOG_SENDER_USER");
+        if let Some(ref username) = ops_watchdog_sender_user {
+            if !crate::security::validate_username(username) {
+                return Err(ConfigError::InvalidValue(
+                    "OPS_WATCHDOG_SENDER_USER는 유효한 사용자 아이디 형식이어야 합니다"
+                        .to_string(),
+                ));
+            }
+        }
+
         Ok(Self {
             bind_addr,
             app_url: app_url.trim_end_matches('/').to_string(),
@@ -213,6 +250,9 @@ impl AppConfig {
             erp_upstream_url,
             erp_sso_secret,
             fpa_data_dir,
+            ops_data_dir,
+            ops_watchdog_token,
+            ops_watchdog_sender_user,
         })
     }
 
@@ -498,6 +538,46 @@ TRUSTED_PROXY_IPS=127.0.0.1,::1
         let relative = format!("{}\nFPA_DATA_DIR=fpa-data\n", sample_env());
         assert!(matches!(
             AppConfig::parse_str(&relative),
+            Err(ConfigError::InvalidValue(_))
+        ));
+    }
+
+    #[test]
+    fn parses_and_validates_ops_settings_and_redacts_token() {
+        let cfg = AppConfig::parse_str(&sample_env()).expect("sample env must parse");
+        assert!(cfg.ops_data_dir.is_none());
+        assert!(cfg.ops_watchdog_token.is_none());
+        assert!(cfg.ops_watchdog_sender_user.is_none());
+
+        let valid = format!(
+            "{}\nOPS_DATA_DIR=/var/lib/tbox-v2/ops-data\nOPS_WATCHDOG_TOKEN=watchdog-secret-token-value-123456\nOPS_WATCHDOG_SENDER_USER=moa.watchdog\n",
+            sample_env()
+        );
+        let cfg = AppConfig::parse_str(&valid).expect("valid ops config must parse");
+        assert_eq!(
+            cfg.ops_data_dir,
+            Some(PathBuf::from("/var/lib/tbox-v2/ops-data"))
+        );
+        assert_eq!(cfg.ops_watchdog_sender_user.as_deref(), Some("moa.watchdog"));
+        let dbg = format!("{cfg:?}");
+        assert!(!dbg.contains("watchdog-secret-token-value-123456"));
+        assert!(dbg.contains("[REDACTED]"));
+
+        let rel_dir = format!("{}\nOPS_DATA_DIR=ops-data\n", sample_env());
+        assert!(matches!(
+            AppConfig::parse_str(&rel_dir),
+            Err(ConfigError::InvalidValue(_))
+        ));
+
+        let short_tok = format!("{}\nOPS_WATCHDOG_TOKEN=too-short\n", sample_env());
+        assert!(matches!(
+            AppConfig::parse_str(&short_tok),
+            Err(ConfigError::InvalidValue(_))
+        ));
+
+        let bad_user = format!("{}\nOPS_WATCHDOG_SENDER_USER=Bad/User\n", sample_env());
+        assert!(matches!(
+            AppConfig::parse_str(&bad_user),
             Err(ConfigError::InvalidValue(_))
         ));
     }

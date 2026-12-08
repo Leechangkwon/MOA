@@ -740,7 +740,7 @@ async function mount(options) {
     throw error;
   });
 
-  let peer = null, generation = 0, oldest = null, latest = 0, loading = false, peopleSeq = 0, lastPeople = null;
+  let peer = null, generation = 0, oldest = null, latest = 0, loading = false, peopleSeq = 0, lastPeople = null, opsUnread = 0;
   const currentMessages = new Map();
   /** 상대를 고르기 전 대화 머리(서버가 그린 글자) — 이어 열 상대가 없어졌을 때 되돌린다(forgetPeer) */
   const idleHead = { name: $('message-peer-name').textContent, meta: $('message-peer-meta').textContent };
@@ -824,10 +824,18 @@ async function mount(options) {
     }
     if (!list.length) { $('message-people').append(node('p', '찾는 구성원이 없습니다.', 'moa-muted')); }
   }
+  function paintOpsAlerts(n) {
+    const row = $('message-ops-alerts'), badgeEl = $('message-ops-unread');
+    if (row === null || badgeEl === null) { return; }
+    const count = Number.isInteger(n) && n >= 0 && n <= MAX_COUNT ? n : 0;
+    badgeEl.textContent = count > 99 ? '99+' : String(count);
+    badgeEl.hidden = count === 0;
+    row.hidden = false;
+  }
   /** 검색어 없는 사람 목록 = 안 읽은 수의 근거. 배지를 그리고 다른 탭에 나눈다 */
   function shareUnread(list) {
     lastPeople = list; freshAt = Date.now();
-    const count = Math.min(MAX_COUNT, list.reduce((sum, p) => sum + p.unread, 0));
+    const count = Math.min(MAX_COUNT, list.reduce((sum, p) => sum + p.unread, 0) + opsUnread);
     paintBadge(count);
     share.post('people', null, { people: list });
     share.post('unread', null, { count });
@@ -836,6 +844,10 @@ async function mount(options) {
     const ticket = ++peopleSeq, q = $('message-search').value;
     const data = await call('/api/messages?q=' + encodeURIComponent(q), 'GET', undefined, false, true);
     if (ticket !== peopleSeq) { return; }
+    if (Number.isInteger(data.ops_alerts_unread) && data.ops_alerts_unread >= 0) {
+      opsUnread = Math.min(MAX_COUNT, data.ops_alerts_unread);
+      paintOpsAlerts(opsUnread);
+    }
     const list = (Array.isArray(data.people) ? data.people : []).map(normPerson).filter((p) => p !== null).slice(0, MAX_PEOPLE);
     paintPeople(list);
     if (q === '') { shareUnread(list); }
@@ -843,6 +855,10 @@ async function mount(options) {
   /** 창이 닫혀 있을 때 — 안 읽은 수만(기존 목록 창구, 새 창구 0) */
   async function unread() {
     const data = await call('/api/messages?q=', 'GET', undefined, false, true);
+    if (Number.isInteger(data.ops_alerts_unread) && data.ops_alerts_unread >= 0) {
+      opsUnread = Math.min(MAX_COUNT, data.ops_alerts_unread);
+      paintOpsAlerts(opsUnread);
+    }
     shareUnread((Array.isArray(data.people) ? data.people : []).map(normPerson).filter((p) => p !== null).slice(0, MAX_PEOPLE));
   }
   function render(scroll) {
@@ -951,7 +967,7 @@ async function mount(options) {
     let touched = false;
     lastPeople = lastPeople.map((p) => { if (p.id === id && p.unread !== 0) { touched = true; return Object.assign({}, p, { unread: 0 }); } return p; });
     if (!touched) { return; }
-    paintBadge(Math.min(MAX_COUNT, lastPeople.reduce((sum, p) => sum + p.unread, 0)));
+    paintBadge(Math.min(MAX_COUNT, lastPeople.reduce((sum, p) => sum + p.unread, 0) + opsUnread));
     if ((!isWindow || dialog.open) && $('message-search').value === '') { paintPeople(lastPeople); }
   }
   /** 다른 탭이 이 상대에게 보냈다 — 같은 글(요약이 같다)이 여기 쓰던 글로 남아 있으면 지운다(M-4: 보낸 글이 다른 탭 초안으로 남지 않게) */
@@ -968,7 +984,7 @@ async function mount(options) {
     if (msg.kind === 'unread') { paintBadge(msg.data.count); return; }
     if (msg.kind === 'people') {
       lastPeople = msg.data.people;
-      paintBadge(Math.min(MAX_COUNT, lastPeople.reduce((sum, p) => sum + p.unread, 0)));
+      paintBadge(Math.min(MAX_COUNT, lastPeople.reduce((sum, p) => sum + p.unread, 0) + opsUnread));
       if ((!isWindow || dialog.open) && $('message-search').value === '') { paintPeople(lastPeople); }
       return;
     }

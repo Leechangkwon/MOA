@@ -125,6 +125,11 @@ pub fn render_messenger_window(assets_dir: &Path, user_id: i64, can_manage_users
     } else {
         ""
     };
+    let ops_alert_link = if can_manage_users {
+        r##"<a id="message-ops-alerts" class="moa-person moa-person--ops" href="/tbox/admin/servers#watchdog" hidden><span class="moa-avatar" aria-hidden="true">!</span><span>서버 · 워치독 알림</span><small>장애·복구 경보 확인</small><span id="message-ops-unread" class="moa-unread" hidden></span></a>"##
+    } else {
+        ""
+    };
     let mut resize_handles = String::new();
     for (edge, edge_name) in [
         ("n", "위쪽"),
@@ -164,6 +169,7 @@ pub fn render_messenger_window(assets_dir: &Path, user_id: i64, can_manage_users
       <button id="message-ai" class="moa-person moa-person--ai" type="button" aria-pressed="false">
         <span class="moa-avatar moa-ai-spark" aria-hidden="true">✦</span><span>모아 AI <b class="moa-ai-badge">AI</b></span><small>회사 공용 AI · 내 대화는 나만 봐요</small>
       </button>
+      {ops_alert_link}
       <label class="field"><span>동료 · 1:1 대화</span><input type="search" id="message-search" placeholder="이름 또는 아이디" maxlength="64"></label>
       <div id="message-people"></div>
     </aside>
@@ -924,6 +930,11 @@ pub fn render_member_messages_page(
     } else {
         ""
     };
+    let ops_alert_link = if user.can_admin {
+        r##"<a id="message-ops-alerts" class="moa-person moa-person--ops" href="/tbox/admin/servers#watchdog" hidden><span class="moa-avatar" aria-hidden="true">!</span><span>서버 · 워치독 알림</span><small>장애·복구 경보 확인</small><span id="message-ops-unread" class="moa-unread" hidden></span></a>"##
+    } else {
+        ""
+    };
     let assist_dlg = render_member_assist_dialog(user_id, user.can_admin);
     let html = format!(
         r##"{top}
@@ -938,6 +949,7 @@ pub fn render_member_messages_page(
 <button id="message-ai" class="moa-person moa-person--ai" type="button" aria-pressed="false">
   <span class="moa-avatar moa-ai-spark" aria-hidden="true">✦</span><span>모아 AI <b class="moa-ai-badge">AI</b></span><small>회사 공용 AI · 내 대화는 나만 봐요</small>
 </button>
+{ops_alert_link}
 <a class="moa-assist-settings" href="/tbox/welcome?section=pc-assistant">내 PC의 개인 ChatGPT 사용 안내 ↗</a>
 <label class="field"><span>동료 · 1:1 대화</span><input type="search" id="message-search" placeholder="이름 또는 아이디" maxlength="64"></label><div id="message-people"></div>
 </aside><section class="moa-conversation" aria-label="대화"><header>

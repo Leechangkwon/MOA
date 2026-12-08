@@ -1,0 +1,63 @@
+{
+  "ops_data_dir": "/var/lib/tbox-v2/ops-data",
+  "alerts_log_path": "/var/log/tbox-v2/alerts.log",
+  "source_name": "moa-watchdog-main",
+  "webhook_url": "http://127.0.0.1:8080/tbox/api/ops/watchdog/events",
+  "webhook_token_env": "MOA_WATCHDOG_TOKEN",
+  "uptime_guard_sec": 180,
+  "fail_threshold": 2,
+  "recovery_cooldown_sec": 900,
+  "watchdog_interval_sec": 60,
+  "servers": [
+    {
+      "id": "moa-app",
+      "name": "MOA 앱 서버",
+      "host": "192.0.2.10",
+      "role": "app",
+      "memo": "MOA 본체 · ERP · PostgreSQL",
+      "mode": "local",
+      "units": [
+        "moa-rust.service",
+        "postgresql.service",
+        "rea-erp.service",
+        "cloudflared.service"
+      ],
+      "exposure": [
+        {
+          "via": "Cloudflare Tunnel",
+          "public_url": "https://moa.example.invalid",
+          "target": "http://127.0.0.1:8080",
+          "running": true
+        }
+      ]
+    }
+  ],
+  "targets": [
+    {
+      "id": "moa-server",
+      "name": "MOA 웹 서버",
+      "kind": "http",
+      "url": "http://127.0.0.1:8080/tbox/api/health",
+      "unit": "moa-rust.service",
+      "timeout_sec": 5,
+      "recovery": {
+        "type": "systemd_restart",
+        "unit": "moa-rust.service",
+        "label": "moa-rust 재시작"
+      }
+    },
+    {
+      "id": "rea-erp",
+      "name": "ERP 백엔드",
+      "kind": "http",
+      "url": "http://127.0.0.1:8781/__rea/health",
+      "unit": "rea-erp.service",
+      "timeout_sec": 5,
+      "recovery": {
+        "type": "systemd_restart",
+        "unit": "rea-erp.service",
+        "label": "rea-erp 재시작"
+      }
+    }
+  ]
+}

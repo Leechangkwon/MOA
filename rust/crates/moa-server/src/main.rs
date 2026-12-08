@@ -13,6 +13,8 @@ mod legal_handlers;
 mod member_handlers;
 mod messenger_handlers;
 mod middleware;
+mod ops;
+mod ops_handlers;
 mod passkey_handlers;
 mod product_spaces_handlers;
 mod programs_handlers;

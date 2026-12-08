@@ -129,6 +129,7 @@ var REAUTH_PATHS = {
   // 17-1 관리자 허브 (PRD F-24). `/admin`·`/admin/permissions` 둘 다 이 키 하나를 쓰고,
   // 확인이 끝나면 허브로 돌아온다 (서버 TBOX_REAUTH_RETURN 과 같은 내용).
   'admin': APP_BASE + '/admin',
+  'admin_servers': APP_BASE + '/admin/servers',
   // F-70 — 휴대폰 경보 화면(설치한 앱의 시작 화면)은 확인 뒤 그 화면으로 돌아온다.
   'alerts': APP_BASE + '/alerts-app'
 };
@@ -7528,7 +7529,7 @@ function initShell(me, csrfToken) {
      화면이 역할별로 더 감추기 시작하면 그것이 곧 화면에 심은 권한 판단이 된다. 항목을 개발자도구로 되살려도
      각 경로의 라우트 정책(user.manage·org.manage·audit.read·role:Admin)과 재인증 관문이
      서버에서 다시 막는다 (PRD S-01, T-38·T-53). */
-  ['nav-admin', 'nav-users', 'nav-org', 'nav-admin-permissions', 'nav-admin-fetch-hosts',
+  ['nav-admin', 'nav-admin-servers', 'nav-users', 'nav-org', 'nav-admin-permissions', 'nav-admin-fetch-hosts',
    'nav-audit', 'nav-trash', 'nav-wiki', 'menu-admin'].forEach(function (id) {
     showNav(id, canAdmin);
   });

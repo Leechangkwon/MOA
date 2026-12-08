@@ -11,7 +11,7 @@ use axum::response::{IntoResponse, Json, Response};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use chrono::Utc;
-use moa_core::authz::can_community_write;
+use moa_core::authz::{can_admin, can_community_write};
 use moa_core::gemini::{gemini_generate, gemini_image, valid_gemini_key};
 use moa_core::security::sha256_hex;
 use moa_core::storage::{new_stored_name, storage_path_for, tmp_dir_for};
@@ -28,6 +28,7 @@ use crate::middleware::{
     check_consent_gate, check_forced_gate, parse_design_prefs, redirect_found, require_admin_sudo,
     require_gated_api_session, resolve_session_with_ip, RequestContext,
 };
+use crate::ops;
 use crate::router::{no_store_html, to_page_user, AppState};
 use moa_web::assets::load_legal_docs_config;
 use moa_web::p3_pages::render_member_messages_page;
@@ -364,7 +365,21 @@ pub async fn get_messages_people(
         .list_messenger_people(sess.user.id, &like)
         .await
         .unwrap_or_default();
-    (StatusCode::OK, Json(json!({ "people": people }))).into_response()
+    let ops_alerts_unread = if can_admin(&sess.user.role) && !sess.acting {
+        let dir = state.config.ops_data_dir.clone();
+        let store = state.ops_store.clone();
+        let uid = sess.user.id;
+        tokio::task::spawn_blocking(move || ops::unread_watchdog_count(dir.as_deref(), &store, uid))
+            .await
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    (
+        StatusCode::OK,
+        Json(json!({ "people": people, "ops_alerts_unread": ops_alerts_unread })),
+    )
+        .into_response()
 }
 
 pub async fn get_peer_messages(

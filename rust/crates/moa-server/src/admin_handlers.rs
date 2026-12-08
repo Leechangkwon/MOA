@@ -49,6 +49,7 @@ fn allowlist_reauth_to(raw: Option<&str>) -> &'static str {
         Some("alerts") => "alerts",
         Some("settings") => "settings",
         Some("admin_permissions") => "admin_permissions",
+        Some("admin_servers") => "admin_servers",
         Some("fetch_hosts") => "fetch_hosts",
         _ => "",
     }
