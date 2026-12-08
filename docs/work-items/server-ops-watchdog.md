@@ -1,10 +1,10 @@
 # 관리자 서버·워치독 콘솔 및 독립 워치독 연동 (Phase 3.5)
 
-- 상태: 클라우드 검증 완료·서버 검증 대기
+- 상태: 서버 검증 완료·배포 대기
 - 작업 브랜치: `cloud/server-ops-watchdog`
 - 기준 브랜치·커밋: `cloud/erp-module` `3d1766b4e0fb` (fetch 기준 `origin/main` `64cc21c3c1d1`)
-- 후보 커밋: 인계 시 기록 (`deploy/production-state.json` 미수정)
-- 담당 환경: 클라우드
+- 후보 커밋: `6fd7633e` (`deploy/production-state.json` 미수정 · `main` 병합 전)
+- 담당 환경: 클라우드 · 서버 (WSL2 `Ubuntu-24.04` 반영 완료)
 
 ## 목적과 범위
 
@@ -69,4 +69,22 @@
 
 ## 배포 결과 (서버에서만 작성)
 
-서버 통합 및 실제 HTTPS·디바이스 검증 후 작성한다. (`deploy/production-state.json` 갱신 전)
+- **반영 대상·시각**: WSL2 `Ubuntu-24.04` (`/srv/moa`, `https://moa.qaredi.com`), `2026-12-08T12:40+09:00`
+- **적용 커밋·바이너리**: 후보 커밋 `6fd7633e` 의 Phase 3.5 파일 28개 반영 (기존 ERP·FP&A·`NoNewPrivileges=true` · `.env` 기존 키 보존), `/usr/local/bin/moa-server` 릴리스 빌드 (`43,021,112` 바이트) 원자적 교체
+- **배포 전 백업 확인**:
+  - 바이너리·설정·원본 백업: `/var/backups/moa-ops-pre-20261208/` (`moa-server.bin`, `rust.env`, 기존 수정 파일 12개; `docs/MOA-ROADMAP-2026.md`는 기존 서버에 미존재)
+  - DB 암호화 백업: `/var/backups/tbox-v2/db/db-20261208-1235.dump.gpg` (`6,706,444` 바이트), `sha256sum` 일치, 파이프 GPG 복호화 평문 `7,208,281` 바이트 및 `pg_restore -l` TOC `1,401`개 확인
+- **서비스·수집기·워치독 실행 결과**:
+  - `postgresql`, `moa-rust`, `rea-erp`, `cloudflared`, `moa-ops-collector.timer`, `moa-watchdog.timer` 모두 `active`
+  - `/var/lib/tbox-v2/ops-data` (`tbox-php:tbox-php 0750`), `moa-watchdog` 서비스 `UMask=0022` 로 `tbox-php` 읽기 확인 (`TBOX_PHP_READ_OK`)
+  - 수집 스냅샷: `moa-wsl2` `status=ok`, `units=4`, `security_checks=1`, `watchdog_targets=[moa-server:ok, rea-erp:ok, postgresql:ok, cloudflared:ok]`
+  - `/usr/local/bin/moa-health check`: `moa_unit=active`, `moa_health=ok`, `erp_health=ok`, `pg_unit=active`, `cf_unit=active`, `end=1` (`tailscaled` 미설치로 `ts_unit=inactive`)
+- **공개 HTTPS · 웹훅 · DB 보존 검증**:
+  - `https://moa.qaredi.com/tbox/api/health` -> `200`, `/` -> `200`, `/fpa/` -> `302`, `/tbox/admin/servers` -> `302` (`location=/tbox/login?to=/tbox/admin/servers`), `/tbox/api/admin/ops/overview` -> `401`, `/tbox/assets/ops.js` · `ops.css` -> `200`
+  - 웹훅 `POST http://127.0.0.1:8080/tbox/api/ops/watchdog/events`: 잘못된 토큰 `401`, 정상 Bearer + `heartbeat` `200` (`{"alerts_log_written": false, "deduplicated": false, "dm_sent": 0, "ok": true}`)
+  - `tbox_re` 데이터 보존: 배포 전 `users=11, files=156, member_messages=12, audit_logs=52833` → 배포 후 `users=11, files=156, member_messages=12, audit_logs=52836` (+3건: DB 백업 1건 + 웹훅 인증 거부/수락 2건)
+- **롤백 경로**: `systemctl stop moa-watchdog.timer moa-ops-collector.timer` 후 `/var/backups/moa-ops-pre-20261208/moa-server.bin` → `/usr/local/bin/moa-server`, `src/*` · `rust.env` 원복 후 `systemctl restart moa-rust.service`
+- **잔여 항목**:
+  - 브라우저에서 관리자 계정으로 `https://moa.qaredi.com/tbox/admin/servers` 로그인·15분 재인증 및 TOTP 고위험 조치 직접 확인
+  - 메신저 DM 알림(`OPS_WATCHDOG_SENDER_USER`)은 발신 전용 계정 미지정으로 비활성(메신저 상단 배지 연동만 활성)
+  - PR·`main` 병합 후 서버 기준 커밋으로 `deploy/production-state.json` 갱신 (`현재 미수정 유지`)
