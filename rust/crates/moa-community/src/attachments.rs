@@ -1561,3 +1561,35 @@ pub async fn attachments_download(
     h.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     res
 }
+
+/// Resolved community page attachment readable by an authenticated caller for document review import.
+pub struct ReviewAttachmentSource {
+    pub page_id: i64,
+    pub attachment_id: i64,
+    pub original_name: String,
+    pub mime: String,
+    pub size_bytes: i64,
+    pub sha256: String,
+    pub disk_path: PathBuf,
+}
+
+/// Validates that `actor` can read and import `att_uuid` attached to community `page_uuid`.
+pub async fn resolve_readable_attachment_for_review(
+    state: &CommunityState,
+    ctx: &RequestContext,
+    actor: &moa_db::models::UserRow,
+    page_uuid: Uuid,
+    att_uuid: Uuid,
+) -> Result<ReviewAttachmentSource, Response> {
+    let (att, disk_path) =
+        run_attachment_gate(state, ctx, actor, page_uuid, att_uuid, "review_import").await?;
+    Ok(ReviewAttachmentSource {
+        page_id: att.page_id,
+        attachment_id: att.id,
+        original_name: att.original_name,
+        mime: att.mime,
+        size_bytes: att.size_bytes,
+        sha256: att.sha256,
+        disk_path,
+    })
+}

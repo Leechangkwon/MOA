@@ -330,6 +330,7 @@ export function initPage(deps) {
     }
     drawEmptyRead();
     armTodos();
+    armReviewLinks();
   }
 
   /* Q:F-12 W1c (DESIGN 2.35 「읽을 때」) — 빈 문서(블록 0 · 빈 문단 하나)는 빈 자리 대신 한 줄. 고칠 수 있으면 누르면 편집 시작(작업 칸 「설명」과 같은 동작 —
@@ -373,6 +374,37 @@ export function initPage(deps) {
       }
     })(doc && doc.blocks);
     return out;
+  }
+
+  function armReviewLinks() {
+    if (!meCanWrite) { return; }
+    var reviewExtRe = /\.(html?|pdf|pptx?|png|jpe?g|gif|webp)$/i;
+    var attRe = /\/api\/pages\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/attachments\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/download$/;
+    var fileRe = /\/api\/files\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/download$/;
+    docEl.querySelectorAll('.doc-file a.card--link').forEach(function (card) {
+      var wrap = card.parentElement;
+      if (!wrap || wrap.querySelector('.review-launch-btn')) { return; }
+      var titleEl = card.querySelector('.card__title');
+      var fileName = titleEl ? String(titleEl.textContent || '').trim() : '';
+      if (!reviewExtRe.test(fileName)) { return; }
+      var href = card.getAttribute('href') || '';
+      var reviewHref = '';
+      var mAtt = href.match(attRe);
+      if (mAtt) {
+        reviewHref = '/review/?import=community&page_id=' + encodeURIComponent(mAtt[1]) + '&attachment_id=' + encodeURIComponent(mAtt[2]);
+      } else {
+        var mFile = href.match(fileRe);
+        if (mFile) {
+          reviewHref = '/review/?import=tbox&file_id=' + encodeURIComponent(mFile[1]);
+        }
+      }
+      if (!reviewHref) { return; }
+      var btn = document.createElement('a');
+      btn.className = 'btn btn--quiet btn--small review-launch-btn';
+      btn.setAttribute('href', reviewHref);
+      btn.textContent = '리뷰 열기';
+      wrap.appendChild(btn);
+    });
   }
 
   function armTodos() {

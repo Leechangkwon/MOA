@@ -40,6 +40,7 @@ use crate::passkey_handlers;
 use crate::product_spaces_handlers;
 use crate::programs_handlers;
 use crate::push_handlers;
+use crate::review_handlers;
 use crate::token_handlers;
 use crate::whiteboard_relay::{self, RelayHub};
 use crate::wiki_handlers;
@@ -488,6 +489,76 @@ pub fn build_router(state: AppState) -> Router {
         .route("/fpa/api/summary", get(fpa_handlers::get_fpa_summary))
         .route("/fpa/api/refresh", post(fpa_handlers::post_fpa_refresh))
         .route("/fpa/api/bundle/{site}", get(fpa_handlers::get_fpa_bundle))
+        // P4: Document Review & Annotation
+        .route("/review", get(review_handlers::review_root_redirect))
+        .route("/review/", get(review_handlers::review_index_page))
+        .route("/review/{id}", get(review_handlers::review_board_page))
+        .route(
+            "/review/api/docs",
+            get(review_handlers::get_review_docs).post(review_handlers::post_review_doc_upload),
+        )
+        .route(
+            "/review/api/docs/import",
+            post(review_handlers::post_review_doc_import),
+        )
+        .route(
+            "/review/api/docs/{id}",
+            get(review_handlers::get_review_doc_detail)
+                .patch(review_handlers::patch_review_doc)
+                .delete(review_handlers::delete_review_doc),
+        )
+        .route(
+            "/review/api/docs/{id}/versions",
+            post(review_handlers::post_review_version),
+        )
+        .route(
+            "/review/api/docs/{id}/versions/{ver}/raw-html",
+            get(review_handlers::get_review_raw_html),
+        )
+        .route(
+            "/review/api/docs/{id}/versions/{ver}/source",
+            get(review_handlers::get_review_version_source),
+        )
+        .route(
+            "/review/api/docs/{id}/versions/{ver}/download",
+            get(review_handlers::get_review_version_download),
+        )
+        .route(
+            "/review/api/docs/{id}/versions/{ver}/report",
+            get(review_handlers::get_review_version_report),
+        )
+        .route(
+            "/review/api/docs/{id}/versions/{ver}/pages/{num}/image",
+            get(review_handlers::get_review_page_image),
+        )
+        .route(
+            "/review/api/docs/{id}/versions/{ver}/pages/{num}/blocks",
+            get(review_handlers::get_review_page_blocks)
+                .patch(review_handlers::patch_review_page_blocks),
+        )
+        .route(
+            "/review/api/docs/{id}/versions/{ver}/pages/{num}/elements",
+            get(review_handlers::get_review_page_elements)
+                .post(review_handlers::post_review_page_elements),
+        )
+        .route(
+            "/review/api/docs/{id}/versions/{ver}/pages/{num}/relay-ticket",
+            post(review_handlers::post_review_relay_ticket),
+        )
+        .route(
+            "/review/api/docs/{id}/versions/{ver}/pages/{num}/meta",
+            patch(review_handlers::patch_review_page_meta),
+        )
+        .route(
+            "/review/api/docs/{id}/versions/{ver}/pages/{num}/comments",
+            get(review_handlers::get_review_page_comments)
+                .post(review_handlers::post_review_page_comment),
+        )
+        .route(
+            "/review/api/comments/{cid}",
+            patch(review_handlers::patch_review_comment)
+                .delete(review_handlers::delete_review_comment),
+        )
         .route("/assets", any(legacy_assets_redirect))
         .route("/assets/", any(legacy_assets_redirect))
         .route("/assets/{*path}", any(legacy_assets_redirect))
@@ -772,6 +843,7 @@ async fn not_found_fallback(headers: HeaderMap, uri: Uri) -> Response {
         || p.starts_with("/tbox/api/")
         || p.starts_with("/community/api/")
         || p.starts_with("/fpa/api/")
+        || p.starts_with("/review/api/")
         || p.starts_with("/tbox/api/ops/")
         || p.starts_with("/api/ops/")
     {

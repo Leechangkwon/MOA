@@ -8,6 +8,7 @@ pub mod models;
 pub mod p3;
 pub mod passkeys;
 pub mod push;
+pub mod review;
 pub mod tokens;
 
 use std::time::Duration;

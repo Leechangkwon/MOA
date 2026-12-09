@@ -33,12 +33,20 @@
     "min_role": "Manager"
   },
   {
+    "key": "review",
+    "name": "문서 리뷰",
+    "desc": "HTML · PDF · PPT 페이지별 주석 · 피드백",
+    "path": "/review/",
+    "icon": "review",
+    "order": 5
+  },
+  {
     "key": "spaces",
     "name": "우리 공간",
     "desc": "카페 · 게시판 · 익명게시판",
     "path": "/community/cafe",
     "icon": "spaces",
-    "order": 5
+    "order": 6
   },
   {
     "key": "story",
@@ -46,7 +54,7 @@
     "desc": "스레드 · 여행 — 일상 나누기",
     "path": "/community/memories",
     "icon": "community",
-    "order": 6,
+    "order": 7,
     "group": "more"
   }
 ]

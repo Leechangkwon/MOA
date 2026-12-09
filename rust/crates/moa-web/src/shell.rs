@@ -12,6 +12,7 @@ pub enum ShellModule {
     Community,
     Story,
     Fpa,
+    Review,
 }
 
 #[derive(Debug, Clone)]
@@ -75,6 +76,7 @@ pub fn render_moa_icon(key: &str) -> String {
         "erp" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 10h18M9 10v10M15 10v10M7 7h3"/></svg>"##.to_string(),
         "community" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 15H8l-5 4V7a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3zM8 19h7l5 3V11a3 3 0 0 0-1-2M7 8h6M7 11h4"/></svg>"##.to_string(),
         "fpa" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18M6 20v-7M11 20V6M16 20v-10M21 20v-4M4.5 9l5-4 4 3 6-5"/></svg>"##.to_string(),
+        "review" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="14" height="16" rx="2.2"/><path d="M7 9h6M7 13h4M15.5 14.5l4.5-4.5a1.5 1.5 0 0 1 2.1 2.1l-4.5 4.5-2.8.7z"/></svg>"##.to_string(),
         "messages" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-5 3V6a2 2 0 0 1 2-2zM7 9h10M7 13h6"/></svg>"##.to_string(),
         "assistant" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l2.5 6.5L21 11l-6.5 2.5L12 20l-2.5-6.5L3 11l6.5-2.5L12 2zM20 17v5M17.5 19.5h5"/></svg>"##.to_string(),
         "shield" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5z"/></svg>"##.to_string(),
@@ -93,6 +95,7 @@ pub fn render_icon_templates() -> &'static str {
 <template id="tpl-icon-spaces"><svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4.5a3 3 0 1 1 0 6 3 3 0 1 1 0-6zM6.5 20v-.5a5.5 5.5 0 0 1 11 0v.5M5.5 7.5a2 2 0 1 1 0 4 2 2 0 1 1 0-4zM2 18.5a3.5 3.5 0 0 1 4.3-3.4M18.5 7.5a2 2 0 1 1 0 4 2 2 0 1 1 0-4zM22 18.5a3.5 3.5 0 0 0-4.3-3.4"/></svg></template>
 <template id="tpl-icon-erp"><svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 10h18M9 10v10M15 10v10M7 7h3"/></svg></template>
 <template id="tpl-icon-fpa"><svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18M6 20v-7M11 20V6M16 20v-10M21 20v-4M4.5 9l5-4 4 3 6-5"/></svg></template>
+<template id="tpl-icon-review"><svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="14" height="16" rx="2.2"/><path d="M7 9h6M7 13h4M15.5 14.5l4.5-4.5a1.5 1.5 0 0 1 2.1 2.1l-4.5 4.5-2.8.7z"/></svg></template>
 <template id="tpl-icon-trash"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg></template>
 <template id="tpl-icon-settings"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></template>
 <template id="tpl-icon-users"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg></template>
@@ -541,6 +544,25 @@ fn help_content(key: &str) -> Option<(&'static str, Vec<(&'static str, Vec<&'sta
                 ],
             )],
         )),
+        "review" => Some((
+            "문서 리뷰 · 피드백",
+            vec![
+                (
+                    "지원 형식과 화면 구성",
+                    vec![
+                        "HTML 교육자료·PDF·PPT/PPTX·이미지 파일을 올리거나 자료실·업무 문서 첨부에서 바로 열어 페이지별로 검토합니다.",
+                        "HTML 문서는 샌드박스 프레임에서 직접 시연하면서 Excalidraw 드로잉과 문구 직접 수정을 함께 할 수 있습니다.",
+                    ],
+                ),
+                (
+                    "실시간 공동 주석과 리포트",
+                    vec![
+                        "페이지마다 Excalidraw 판서·댓글 스레드·상태(스킵/피드백/수정 요청/승인)·태그를 남기면 같은 문서에 접속한 팀원과 실시간으로 공유됩니다.",
+                        "수정한 HTML 파일은 즉시 내려받거나 v+1 새 버전으로 보관하고, 전체 피드백을 Markdown/HTML 리포트로 내보낼 수 있습니다.",
+                    ],
+                ),
+            ],
+        )),
         _ => None,
     }
 }
@@ -887,8 +909,11 @@ fn is_allowed_page_css(rel: &str) -> bool {
             | "community/memories.css"
             | "community/overview.css"
             | "community/travel-plans.css"
+            | "community/whiteboard.css"
+            | "community/vendor/excalidraw/editor.css"
             | "fpa.css"
             | "ops.css"
+            | "review.css"
     )
 }
 
@@ -934,12 +959,14 @@ pub fn render_module_shell(
         ShellModule::Community => "community",
         ShellModule::Story => "story",
         ShellModule::Fpa => "fpa",
+        ShellModule::Review => "review",
     };
     let (default_here_name, default_icon) = match extra.module {
         ShellModule::Tbox => ("자료실", "library"),
         ShellModule::Community => ("업무", "work"),
         ShellModule::Story => ("이야기", "community"),
         ShellModule::Fpa => ("경영통계", "fpa"),
+        ShellModule::Review => ("문서 리뷰", "review"),
     };
     let mut here_name = default_here_name.to_string();
     let mut brand_icon_key = default_icon.to_string();
@@ -956,7 +983,7 @@ pub fn render_module_shell(
     } else {
         format!("모아 {here_name}")
     };
-    let mark_key = if matches!(extra.module, ShellModule::Tbox | ShellModule::Fpa) {
+    let mark_key = if matches!(extra.module, ShellModule::Tbox | ShellModule::Fpa | ShellModule::Review) {
         "tbox"
     } else {
         "community"
@@ -974,6 +1001,7 @@ pub fn render_module_shell(
             ShellModule::Story => "/community/memories",
             ShellModule::Tbox => "/tbox/",
             ShellModule::Fpa => "/fpa/",
+            ShellModule::Review => "/review/",
         }
     };
     let brand_aria_target = if cafe_area {
@@ -1096,12 +1124,13 @@ pub fn render_module_shell(
         ShellModule::Story => "story",
         ShellModule::Tbox => "library",
         ShellModule::Fpa => "fpa",
+        ShellModule::Review => "review",
     };
     let page_kind_attr = match extra.page_kind {
         Some(k) if matches!(k, "project" | "task" | "doc") => format!(r#" data-page-kind="{k}""#),
         _ => String::new(),
     };
-    let comm_base_attr = if matches!(extra.module, ShellModule::Tbox | ShellModule::Fpa) {
+    let comm_base_attr = if matches!(extra.module, ShellModule::Tbox | ShellModule::Fpa | ShellModule::Review) {
         ""
     } else {
         r#" data-community-base="/community""#
@@ -1401,6 +1430,28 @@ pub fn render_module_shell(
       <a class="nav__item" href="#health" data-fpa-nav="health" data-tip="자료 수집 현황"><span class="icon" data-icon="check"></span><span>자료 수집 현황</span></a>
     </nav>"##
             .to_string(),
+        ShellModule::Review => {
+            let cls_list = nav_cls("review-list");
+            let upload_btn = if can_community_write {
+                r##"    <button id="nav-review-upload" class="btn" type="button" data-review-upload-open data-tip="새 문서 업로드"><span class="icon" data-icon="plus"></span><span>새 문서 올리기</span></button>
+"##
+            } else {
+                ""
+            };
+            format!(
+                r##"{upload_btn}    <nav class="nav" aria-label="문서 리뷰">
+      <a id="nav-review-list" class="{cls_list}" href="/review/" data-tip="전체 목록"><span class="icon" data-icon="review"></span><span>전체 문서</span></a>
+      <a id="nav-review-mine" class="nav__item" href="/review/?scope=mine" data-tip="내가 올린 문서"><span class="icon" data-icon="files"></span><span>내가 올린 문서</span></a>
+      <a id="nav-review-team" class="nav__item" href="/review/?scope=team" data-tip="우리 팀 문서"><span class="icon" data-icon="users"></span><span>우리 팀 문서</span></a>
+      <a id="nav-review-company" class="nav__item" href="/review/?scope=company" data-tip="전사 공유 문서"><span class="icon" data-icon="home"></span><span>전사 공유 문서</span></a>
+    </nav>
+    <p class="nav-title">가져오기</p>
+    <nav class="nav" aria-label="다른 앱에서 가져오기">
+      <a class="nav__item" href="/tbox/" data-tip="자료실"><span class="icon" data-icon="library"></span><span>자료실에서 열기</span></a>
+      <a class="nav__item" href="/community/workspace" data-tip="업무 문서"><span class="icon" data-icon="work"></span><span>업무 첨부에서 열기</span></a>
+    </nav>"##
+            )
+        }
         ShellModule::Tbox => {
             let cls_files = nav_cls("files");
             let cls_programs = nav_cls("programs");
@@ -1857,5 +1908,46 @@ mod tests {
         assert!(html.contains("ops.js"));
         assert!(html.contains(r#"id="nav-admin-servers""#));
         assert!(html.contains(r#"href="/tbox/admin/servers""#));
+    }
+
+    #[test]
+    fn review_shell_renders_canonical_layout_and_sidebar_link() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let assets_dir = repo_root.join("public/assets");
+        let html = render_module_shell(
+            &assets_dir,
+            &repo_root,
+            &DesignPrefs::default(),
+            &test_user("Employee"),
+            &ShellOptions {
+                title: "문서 리뷰 · 피드백",
+                active_nav: "review-list",
+                page_key: "review-index",
+                msg_top: false,
+                help_key: Some("review"),
+                alerts_pwa: false,
+                acting: false,
+                real_role: "",
+                acting_team_name: None,
+                sidebar_collapsed: false,
+            },
+            &ModuleShellExtra {
+                module: ShellModule::Review,
+                cafe_area: false,
+                palette_ver: None,
+                page_css: &["review.css"],
+                extra_defer_scripts: &["review.js"],
+                page_kind: None,
+                sidebar_projects: &[],
+                sidebar_projects_more: false,
+            },
+            r#"<section id="review-index-app"></section>"#,
+        );
+        assert_canonical_shell_contract(&html);
+        assert!(html.contains(r#"data-service="review""#));
+        assert!(html.contains("review.css"));
+        assert!(html.contains("review.js"));
+        assert!(html.contains(r#"id="tpl-icon-review""#));
+        assert!(html.contains(r#"href="/review/""#));
     }
 }

@@ -19,6 +19,8 @@ mod passkey_handlers;
 mod product_spaces_handlers;
 mod programs_handlers;
 mod push_handlers;
+mod review_engine;
+mod review_handlers;
 mod router;
 mod token_handlers;
 mod whiteboard_relay;

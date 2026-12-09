@@ -1221,6 +1221,10 @@ export function initFiles(csrfToken, uploadLevels, canFetch, myTeamId) {
    * 무엇을 만들지는 여전히 서버가 행마다 내려 준 can_delete·can_edit 만 본다 —
    * 화면이 역할·소유자를 따지지 않는다 (PRD S-01, 10장). 규칙은 그대로이고 모양만 바뀌었다.
    */
+  function isReviewableFileName(name) {
+    return typeof name === 'string' && /\.(pdf|pptx|ppt|html|htm|png|jpe?g|gif|webp)$/i.test(name.trim());
+  }
+
   function addActions(row, file) {
     var td = document.createElement('td');
     td.className = 'actions';
@@ -1273,6 +1277,16 @@ export function initFiles(csrfToken, uploadLevels, canFetch, myTeamId) {
         link.setAttribute('aria-label', '받기');
         link.appendChild(makeIcon('download'));
         td.appendChild(link);
+
+        if (UUID_RE.test(file.id) && isReviewableFileName(file.name)) {
+          var reviewLink = document.createElement('a');
+          reviewLink.setAttribute('href', '/review/?import=tbox&file_id=' + encodeURIComponent(file.id));
+          reviewLink.className = 'btn btn--icon';
+          reviewLink.setAttribute('aria-label', '문서 리뷰 열기');
+          reviewLink.setAttribute('title', '문서 리뷰에서 주석·피드백 열기');
+          reviewLink.appendChild(makeIcon('review'));
+          td.appendChild(reviewLink);
+        }
       }
 
       // 수정 버튼은 서버가 그 행에 대해 can_edit 를 참으로 준 경우에만 만든다.
