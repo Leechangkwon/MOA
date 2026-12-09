@@ -1,10 +1,10 @@
 # document-review — 정식 문서 리뷰 · 피드백 앱 (`/review/`)
 
-- 상태: 클라우드 검증 완료·서버 검증 대기
+- 상태: 배포 완료
 - 작업 브랜치: `cloud/document-review`
 - 기준 main 커밋: `a58225c9` (`cloud/server-ops-watchdog`)
-- 후보 커밋: (자기 커밋 해시를 본문에 넣으려고 반복 커밋하지 말고 인계 시 기록)
-- 담당 환경: 클라우드
+- 후보 커밋: `a661646b` (구현/검증)
+- 담당 환경: 클라우드 + 서버(WSL2 `/srv/moa`)
 
 ## 목적과 범위
 
@@ -46,10 +46,8 @@ WSL 격리 사본(`/tmp/moa-review-test`, `CARGO_TARGET_DIR=/tmp/moa-review-targ
   - `cargo test -p moa-db --lib`: 컴파일 통과 (`0 passed; 0 failed`, PostgreSQL 실 DB 통합 테스트는 서버 배포 시 검증)
   - `cargo test -p moa-web`: `18 passed; 0 failed` (`shell::tests::review_shell_renders_canonical_layout_and_sidebar_link` 포함)
   - `cargo test -p moa-server`: `41 passed; 0 failed; 2 ignored` (기존 FPA 덤프 헬퍼 2건 ignored · `review_engine::tests` 4건 포함) 및 `moa_cli` `1 passed; 0 failed`
-- 미검증(서버 통합/운영 단계에서 실행 필요):
-  - 실 PostgreSQL(`tbox_re`) 대상 `db/migrations/2026-12-09_document_review.sql` 적용 및 API 왕복
-  - 실 HTTPS 브라우저에서 Excalidraw 드로잉 + `/community/whiteboard-relay` WebSocket 다중 접속 커서 동기화·HTML 샌드박스 iframe 클릭 시연
-  - 실물 Windows / 모바일 브라우저 검증 및 `pdftoppm`/`libreoffice` 유무별 렌더링 확인
+- 미검증(브라우저 UI/실물 기기):
+  - 실물 Windows/모바일 브라우저 화면에서 Excalidraw 드로잉 인터랙션 및 WebSocket 다중 접속 커서 동기화 체감 확인 (HTTP API·WS 티켓 발급 및 CSP 헤더는 실 HTTPS에서 검증 완료)
 
 ## 서버 적용
 
@@ -57,4 +55,23 @@ WSL 격리 사본(`/tmp/moa-review-test`, `CARGO_TARGET_DIR=/tmp/moa-review-targ
 - 패키지/설정/cron/서비스: 기존 `.env` 및 systemd 서비스 변경 없음 (`STORAGE_DIR/review` 하위 자동 생성). 선택 사항으로 `pdftoppm`/`libreoffice` 설치 가능.
 - 기존 데이터 보존과 충돌 판정: 100% 신규 테이블·신규 경로(`/review/`)로 기존 자료실/커뮤니티/FPA/ERP 데이터와 무충돌.
 - 모의 적용과 실제 HTTPS 확인: 클라우드 단계에서는 Git 커밋·push 및 격리 테스트까지만 수행하며, 운영 DB·서비스 반영은 서버 배포 지시 시 진행.
-- 실패 시 대응: `archived_at` soft-delete 및 버전별 디렉터리 보존; 필요 시 바이너리 롤백 가능(추가 스키마는 무해).
+- 실패 시 대응: `archived_at` soft-delete 및 버전별 디렉터리 보존; 이전 바이너리(`/usr/local/bin/moa-server.bak-pre-review`) 즉시 복귀 가능(추가 스키마·새 데이터 무해).
+
+## 배포 결과 (서버에서만 작성)
+
+- **반영 일시**: 2026-12-09 19:50~19:55 KST
+- **배포 커밋 / 서비스**: `cloud/document-review` `a661646b` → `/srv/moa` 18개 파일 동기화 + `cargo build --release --bin moa-server` + `moa-rust.service` 무중단 원자적 교체 (`active`)
+- **사전 백업 검증**:
+  - DB 백업: `/var/backups/tbox_re_pre_review_20261209_193828.dump` (`7.7M`, `pg_restore --list` 1,699 TOC 항목 검증 통과)
+  - 바이너리 백업: `/usr/local/bin/moa-server.bak-pre-review` (`42M`)
+- **패키지 · DB 적용**:
+  - WSL2 패키지 설치: `poppler-utils` (`pdftoppm 24.02.0`), `libreoffice-impress-nogui` (`LibreOffice 24.2.7.2`), `fonts-nanum`
+  - DB 마이그레이션: `db/migrations/2026-12-09_document_review.sql` 적용 및 멱등 재실행 확인, `tbox_app` 역할 6개 테이블 `SELECT` 권한 확인
+  - 저장소 디렉터리: `/var/lib/tbox-v2/storage/review` (`tbox-php:tbox-php`, `0750`)
+- **실 HTTPS 엔드투엔드 검증 (`https://moa.qaredi.com`)**:
+  - 비인증: `GET /tbox/api/health` → `200`, `GET /review` → `302 /review/`, `GET /review/` → `302 /tbox/login?to=/review/`, `GET /review/api/docs` → `401`, 정적 자산(`review.js`, `review-board.js`, `review.css`, `community/vendor/excalidraw/editor.css`) → 모두 `200`
+  - 합성 인증 계정(`synth_review_e2e`, 종료 시 완전 삭제) 9단계 검증 전부 통과:
+    - `/review/` HTML 셸 (`200`), 2슬라이드 HTML 업로드 (`201`), 보드 CSP (`frame-src 'self'`, `manifest-src 'self'`), `raw-html` 샌드박스 (`sandbox allow-scripts`, `connect-src 'none'`, `X-Frame-Options: SAMEORIGIN`)
+    - HTML 문구 블록 편집 후 `v2` 생성 (`200`), Excalidraw 요소 저장(`last_seq=1`), `/community/whiteboard-relay` 서명 티켓 발급(`available=true`), 댓글 작성/해결/Markdown 리포트(`201/200/200`)
+    - PDF → `pdftoppm` PNG 변환 (`200`, `9,731` bytes) 및 PPTX → `LibreOffice` → `pdftoppm` PNG 변환 (`200`, `13,679` bytes) 모두 systemd 하드닝 환경에서 정상 동작 확인
+  - **데이터 보존 확인**: 테스트 종료 후 `public.users = 11`, `public.files = 156`, `public.review_documents = 0`, `synth_users = 0` (초기 기준선과 동일)
