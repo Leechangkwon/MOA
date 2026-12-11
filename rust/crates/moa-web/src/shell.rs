@@ -13,6 +13,7 @@ pub enum ShellModule {
     Story,
     Fpa,
     Review,
+    Sql,
 }
 
 #[derive(Debug, Clone)]
@@ -77,6 +78,7 @@ pub fn render_moa_icon(key: &str) -> String {
         "community" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 15H8l-5 4V7a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3zM8 19h7l5 3V11a3 3 0 0 0-1-2M7 8h6M7 11h4"/></svg>"##.to_string(),
         "fpa" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18M6 20v-7M11 20V6M16 20v-10M21 20v-4M4.5 9l5-4 4 3 6-5"/></svg>"##.to_string(),
         "review" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="14" height="16" rx="2.2"/><path d="M7 9h6M7 13h4M15.5 14.5l4.5-4.5a1.5 1.5 0 0 1 2.1 2.1l-4.5 4.5-2.8.7z"/></svg>"##.to_string(),
+        "sql" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="7.5" ry="3"/><path d="M4.5 5.5v6.5c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V5.5M4.5 12v6.5c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V12"/></svg>"##.to_string(),
         "messages" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-5 3V6a2 2 0 0 1 2-2zM7 9h10M7 13h6"/></svg>"##.to_string(),
         "assistant" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l2.5 6.5L21 11l-6.5 2.5L12 20l-2.5-6.5L3 11l6.5-2.5L12 2zM20 17v5M17.5 19.5h5"/></svg>"##.to_string(),
         "shield" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5z"/></svg>"##.to_string(),
@@ -96,6 +98,7 @@ pub fn render_icon_templates() -> &'static str {
 <template id="tpl-icon-erp"><svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 10h18M9 10v10M15 10v10M7 7h3"/></svg></template>
 <template id="tpl-icon-fpa"><svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18M6 20v-7M11 20V6M16 20v-10M21 20v-4M4.5 9l5-4 4 3 6-5"/></svg></template>
 <template id="tpl-icon-review"><svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="14" height="16" rx="2.2"/><path d="M7 9h6M7 13h4M15.5 14.5l4.5-4.5a1.5 1.5 0 0 1 2.1 2.1l-4.5 4.5-2.8.7z"/></svg></template>
+<template id="tpl-icon-sql"><svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="7.5" ry="3"/><path d="M4.5 5.5v6.5c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V5.5M4.5 12v6.5c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V12"/></svg></template>
 <template id="tpl-icon-trash"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg></template>
 <template id="tpl-icon-settings"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></template>
 <template id="tpl-icon-users"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg></template>
@@ -563,6 +566,25 @@ fn help_content(key: &str) -> Option<(&'static str, Vec<(&'static str, Vec<&'sta
                 ),
             ],
         )),
+        "sql" => Some((
+            "SQL 워크벤치 · 병원 데이터 오케스트레이션",
+            vec![
+                (
+                    "로컬 격리 실행과 개인정보(PHI) 보호",
+                    vec![
+                        "CSV·TSV·Excel(.xlsx)·JSON·Parquet·Google Sheets 복사 데이터는 MOA 서버로 업로드되지 않고 브라우저 내 DuckDB-Wasm에서만 처리됩니다.",
+                        "적재 시 환자명·주민번호·연락처·차트번호 같은 개인정보(PHI)를 자동 감지해 해시·마스킹하거나 제외할 수 있습니다.",
+                    ],
+                ),
+                (
+                    "형식 무관 SQL 관리 · 방언 변환 · 오케스트레이션",
+                    vec![
+                        "BigQuery·DuckDB·PostgreSQL·MySQL·LookML·Google Sheets 수식·Dataform SQLX를 한곳에서 버전 관리하고, BigQuery 문법을 로컬 DuckDB로 자동 변환해 즉시 검증할 수 있습니다.",
+                        "원천(Source)→정제(Staging)→마트(Mart)→보고서(Report) 4계층 DAG와 합계 대사(DQ) 규칙을 한 번에 실행하고 LookML·BigQuery SQL·HTML 리포트로 내보냅니다.",
+                    ],
+                ),
+            ],
+        )),
         _ => None,
     }
 }
@@ -914,6 +936,7 @@ fn is_allowed_page_css(rel: &str) -> bool {
             | "fpa.css"
             | "ops.css"
             | "review.css"
+            | "sql.css"
     )
 }
 
@@ -960,6 +983,7 @@ pub fn render_module_shell(
         ShellModule::Story => "story",
         ShellModule::Fpa => "fpa",
         ShellModule::Review => "review",
+        ShellModule::Sql => "sql",
     };
     let (default_here_name, default_icon) = match extra.module {
         ShellModule::Tbox => ("자료실", "library"),
@@ -967,6 +991,7 @@ pub fn render_module_shell(
         ShellModule::Story => ("이야기", "community"),
         ShellModule::Fpa => ("경영통계", "fpa"),
         ShellModule::Review => ("문서 리뷰", "review"),
+        ShellModule::Sql => ("SQL 워크벤치", "sql"),
     };
     let mut here_name = default_here_name.to_string();
     let mut brand_icon_key = default_icon.to_string();
@@ -983,7 +1008,10 @@ pub fn render_module_shell(
     } else {
         format!("모아 {here_name}")
     };
-    let mark_key = if matches!(extra.module, ShellModule::Tbox | ShellModule::Fpa | ShellModule::Review) {
+    let mark_key = if matches!(
+        extra.module,
+        ShellModule::Tbox | ShellModule::Fpa | ShellModule::Review | ShellModule::Sql
+    ) {
         "tbox"
     } else {
         "community"
@@ -1002,6 +1030,7 @@ pub fn render_module_shell(
             ShellModule::Tbox => "/tbox/",
             ShellModule::Fpa => "/fpa/",
             ShellModule::Review => "/review/",
+            ShellModule::Sql => "/sql/",
         }
     };
     let brand_aria_target = if cafe_area {
@@ -1125,12 +1154,16 @@ pub fn render_module_shell(
         ShellModule::Tbox => "library",
         ShellModule::Fpa => "fpa",
         ShellModule::Review => "review",
+        ShellModule::Sql => "sql",
     };
     let page_kind_attr = match extra.page_kind {
         Some(k) if matches!(k, "project" | "task" | "doc") => format!(r#" data-page-kind="{k}""#),
         _ => String::new(),
     };
-    let comm_base_attr = if matches!(extra.module, ShellModule::Tbox | ShellModule::Fpa | ShellModule::Review) {
+    let comm_base_attr = if matches!(
+        extra.module,
+        ShellModule::Tbox | ShellModule::Fpa | ShellModule::Review | ShellModule::Sql
+    ) {
         ""
     } else {
         r#" data-community-base="/community""#
@@ -1449,6 +1482,25 @@ pub fn render_module_shell(
     <nav class="nav" aria-label="다른 앱에서 가져오기">
       <a class="nav__item" href="/tbox/" data-tip="자료실"><span class="icon" data-icon="library"></span><span>자료실에서 열기</span></a>
       <a class="nav__item" href="/community/workspace" data-tip="업무 문서"><span class="icon" data-icon="work"></span><span>업무 첨부에서 열기</span></a>
+    </nav>"##
+            )
+        }
+        ShellModule::Sql => {
+            let cls_wb = nav_cls("sql-workbench");
+            format!(
+                r##"    <button id="nav-sql-new" class="btn" type="button" data-sql-action="new-asset" data-tip="새 SQL 자산 작성"><span class="icon" data-icon="plus"></span><span>새 SQL 자산</span></button>
+    <nav class="nav" aria-label="SQL 워크벤치">
+      <a id="nav-sql-workbench" class="{cls_wb}" href="#workbench" data-sql-tab="workbench" data-tip="로컬 SQL 실행기"><span class="icon" data-icon="sql"></span><span>SQL 워크벤치</span></a>
+      <a id="nav-sql-library" class="nav__item" href="#library" data-sql-tab="library" data-tip="형식 무관 SQL 라이브러리"><span class="icon" data-icon="files"></span><span>SQL 라이브러리</span></a>
+      <a id="nav-sql-pipelines" class="nav__item" href="#pipelines" data-sql-tab="pipelines" data-tip="4계층 오케스트레이션 DAG"><span class="icon" data-icon="org"></span><span>오케스트레이션 DAG</span></a>
+      <a id="nav-sql-glossary" class="nav__item" href="#glossary" data-sql-tab="glossary" data-tip="병원 KPI · 용어 사전"><span class="icon" data-icon="log"></span><span>병원 KPI 사전</span></a>
+      <a id="nav-sql-gcp" class="nav__item" href="#gcp" data-sql-tab="gcp" data-tip="BigQuery · LookML · Sheets 변환"><span class="icon" data-icon="link"></span><span>GCP · Looker 출력</span></a>
+    </nav>
+    <p class="nav-title">샌드박스 · 연계</p>
+    <nav class="nav" aria-label="데이터 불러오기">
+      <button id="nav-sql-load-hospital" class="nav__item" type="button" data-sql-action="load-hospital-sandbox" data-tip="가상 병원 데이터 5종 적재"><span class="icon" data-icon="check"></span><span>가상 병원 데이터 적재</span></button>
+      <a class="nav__item" href="/tbox/" data-tip="자료실에서 CSV·XLSX 열기"><span class="icon" data-icon="library"></span><span>자료실</span></a>
+      <a class="nav__item" href="/review/" data-tip="문서 리뷰로 리포트 검토"><span class="icon" data-icon="review"></span><span>문서 리뷰</span></a>
     </nav>"##
             )
         }
@@ -1949,5 +2001,47 @@ mod tests {
         assert!(html.contains("review.js"));
         assert!(html.contains(r#"id="tpl-icon-review""#));
         assert!(html.contains(r#"href="/review/""#));
+    }
+
+    #[test]
+    fn sql_shell_renders_canonical_layout_and_sidebar() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let assets_dir = repo_root.join("public/assets");
+        let html = render_module_shell(
+            &assets_dir,
+            &repo_root,
+            &DesignPrefs::default(),
+            &test_user("Employee"),
+            &ShellOptions {
+                title: "SQL 워크벤치",
+                active_nav: "sql-workbench",
+                page_key: "sql-workbench",
+                msg_top: false,
+                help_key: Some("sql"),
+                alerts_pwa: false,
+                acting: false,
+                real_role: "",
+                acting_team_name: None,
+                sidebar_collapsed: false,
+            },
+            &ModuleShellExtra {
+                module: ShellModule::Sql,
+                cafe_area: false,
+                palette_ver: None,
+                page_css: &["sql.css"],
+                extra_defer_scripts: &["sql-engine.js", "sql-hospital-pack.js", "sql.js"],
+                page_kind: None,
+                sidebar_projects: &[],
+                sidebar_projects_more: false,
+            },
+            r#"<section id="sql-workbench-app"></section>"#,
+        );
+        assert_canonical_shell_contract(&html);
+        assert!(html.contains(r#"data-service="sql""#));
+        assert!(html.contains("sql.css"));
+        assert!(html.contains("sql-engine.js"));
+        assert!(html.contains("sql.js"));
+        assert!(html.contains(r#"id="tpl-icon-sql""#));
+        assert!(html.contains(r#"href="/sql/""#));
     }
 }

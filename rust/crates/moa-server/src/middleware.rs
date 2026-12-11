@@ -22,6 +22,8 @@ const MESSENGER_CSP_VALUE: &str = "default-src 'self'; connect-src 'self' http:/
 const TOTP_HTML_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 const TOTP_MANIFEST_CSP: &str =
     "default-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+const SQL_VENDOR_WORKER_CSP: &str =
+    "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' blob: data:; object-src 'none'";
 
 /// Returns true iff any path segment starts with `.` (or encoded `%2e`), excluding
 /// OAuth discovery endpoints under `/.well-known/`.
@@ -125,6 +127,8 @@ pub async fn security_headers(
         if !headers.contains_key(CONTENT_SECURITY_POLICY) {
             let csp = if matches!(path.as_str(), "/tbox/messages" | "/tbox/messages/") {
                 MESSENGER_CSP_VALUE
+            } else if path.starts_with("/tbox/assets/sql/vendor/") {
+                SQL_VENDOR_WORKER_CSP
             } else {
                 CSP_VALUE
             };

@@ -1,0 +1,25 @@
+{
+  "generator": "tools/sql-vendor/build.mjs",
+  "files": {
+    "duckdb-bundle.js": {
+      "bytes": 227863,
+      "sha256": "b7c41b55eaf48c6cc7452511d15ecba2310b433fabaeef704c408f33e8d8c4e7"
+    },
+    "duckdb-mvp.wasm": {
+      "bytes": 39362651,
+      "sha256": "45d72a81fba8e57693d890da837c7041310e385e75619a8559839b15388dfe97"
+    },
+    "duckdb-browser-mvp.worker.js": {
+      "bytes": 844644,
+      "sha256": "b0387027f174e2b60c2d5cfa31cecca9b89d8a9762346b6449a784cd1c4dde3c"
+    },
+    "xlsx.bundle.js": {
+      "bytes": 19997,
+      "sha256": "2338b014ad56be5b2cb5ed7fe48f9b507729f6849a92f0b267deaac4b9909d94"
+    },
+    "LICENSES.txt": {
+      "bytes": 1157,
+      "sha256": "85bd4bf03fbe1980b0aac014c4513161e93a9d434d7796583e710ef07fbde03e"
+    }
+  }
+}

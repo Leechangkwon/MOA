@@ -22,6 +22,7 @@ mod push_handlers;
 mod review_engine;
 mod review_handlers;
 mod router;
+mod sql_handlers;
 mod token_handlers;
 mod whiteboard_relay;
 mod wiki_handlers;

@@ -41,6 +41,7 @@ use crate::product_spaces_handlers;
 use crate::programs_handlers;
 use crate::push_handlers;
 use crate::review_handlers;
+use crate::sql_handlers;
 use crate::token_handlers;
 use crate::whiteboard_relay::{self, RelayHub};
 use crate::wiki_handlers;
@@ -558,6 +559,48 @@ pub fn build_router(state: AppState) -> Router {
             "/review/api/comments/{cid}",
             patch(review_handlers::patch_review_comment)
                 .delete(review_handlers::delete_review_comment),
+        )
+        // P4.5: SQL Workbench & Hospital Data Orchestration (/sql/)
+        .route("/sql", get(sql_handlers::sql_root_redirect))
+        .route("/sql/", get(sql_handlers::sql_index_page))
+        .route("/sql/api/bootstrap", get(sql_handlers::get_sql_bootstrap))
+        .route(
+            "/sql/api/assets",
+            get(sql_handlers::get_sql_assets).post(sql_handlers::post_sql_asset),
+        )
+        .route(
+            "/sql/api/assets/{id}",
+            get(sql_handlers::get_sql_asset_detail)
+                .patch(sql_handlers::patch_sql_asset)
+                .delete(sql_handlers::delete_sql_asset),
+        )
+        .route(
+            "/sql/api/assets/{id}/versions",
+            get(sql_handlers::get_sql_asset_versions),
+        )
+        .route(
+            "/sql/api/assets/{id}/restore/{ver}",
+            post(sql_handlers::post_sql_asset_restore),
+        )
+        .route(
+            "/sql/api/glossaries",
+            get(sql_handlers::get_sql_glossaries).post(sql_handlers::post_sql_glossary),
+        )
+        .route(
+            "/sql/api/glossaries/{id}",
+            patch(sql_handlers::patch_sql_glossary).delete(sql_handlers::delete_sql_glossary),
+        )
+        .route(
+            "/sql/api/pipelines",
+            get(sql_handlers::get_sql_pipelines).post(sql_handlers::post_sql_pipeline),
+        )
+        .route(
+            "/sql/api/pipelines/{id}",
+            patch(sql_handlers::patch_sql_pipeline).delete(sql_handlers::delete_sql_pipeline),
+        )
+        .route(
+            "/sql/api/tbox-files/{id}/raw",
+            get(sql_handlers::get_tbox_file_for_sql),
         )
         .route("/assets", any(legacy_assets_redirect))
         .route("/assets/", any(legacy_assets_redirect))

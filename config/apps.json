@@ -41,12 +41,20 @@
     "order": 5
   },
   {
+    "key": "sql",
+    "name": "SQL 워크벤치",
+    "desc": "형식 무관 SQL · 로컬 DuckDB · 병원 오케스트레이션",
+    "path": "/sql/",
+    "icon": "sql",
+    "order": 6
+  },
+  {
     "key": "spaces",
     "name": "우리 공간",
     "desc": "카페 · 게시판 · 익명게시판",
     "path": "/community/cafe",
     "icon": "spaces",
-    "order": 6
+    "order": 7
   },
   {
     "key": "story",
@@ -54,7 +62,7 @@
     "desc": "스레드 · 여행 — 일상 나누기",
     "path": "/community/memories",
     "icon": "community",
-    "order": 7,
+    "order": 8,
     "group": "more"
   }
 ]
