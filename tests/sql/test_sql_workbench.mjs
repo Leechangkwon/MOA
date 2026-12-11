@@ -139,4 +139,63 @@ assert.throws(() => {
   });
 });
 
-console.log('test_sql_workbench.mjs: ALL PASSED (6 suites, 0 XSS, 0 inline styles)');
+// 7. Table name dot-preservation and 18-sheet deduplication
+const normDot = Engine.normalizeTableName('플란부평_26년_9월_의약품_수불대장_v1.1_입고내역');
+assert.ok(normDot.includes('입고내역'), `expected 입고내역 preserved in ${normDot}`);
+const eighteenSheets = Array.from({ length: 18 }, (_, i) =>
+  i < 2 ? '플란부평_26년_9월_의약품_수불대장_v1.총괄' : `시트_${i + 1}`,
+);
+const deduped = Engine.dedupeTableNames(eighteenSheets, new Set());
+assert.equal(new Set(deduped).size, 18, 'all 18 sheets must receive unique names');
+
+// 8. Smart recipes & guided group query builder with Korean columns
+const mockTable = {
+  name: '입고내역',
+  headers: ['품목명', '입고수량', '원가금액'],
+  profile: [
+    { name: '품목명', inferredType: 'STRING', isUniqueKey: false },
+    { name: '입고수량', inferredType: 'NUMERIC', isUniqueKey: false },
+    { name: '원가금액', inferredType: 'NUMERIC', isUniqueKey: false },
+  ],
+};
+const recipes = Engine.buildSmartRecipes(mockTable);
+assert.equal(recipes.length, 5);
+assert.ok(recipes[0].sql.includes('SELECT * FROM "입고내역" LIMIT 100'));
+assert.ok(recipes[2].sql.includes('GROUP BY 1'));
+assert.ok(recipes[2].sql.includes('"품목명"'));
+assert.ok(recipes[2].sql.includes('"원가금액_합계"'));
+
+const guidedSql = Engine.buildGuidedGroupQuery({
+  tableName: '입고내역',
+  groupCols: ['품목명'],
+  aggSpec: [{ col: '원가금액', fn: 'SUM' }],
+  whereCol: '품목명',
+  whereVal: "리도카인'주",
+  limit: 50,
+});
+assert.ok(guidedSql.includes('SUM(TRY_CAST'));
+assert.ok(guidedSql.includes("리도카인''주"));
+assert.ok(guidedSql.includes('GROUP BY 1'));
+
+// 9. Smart XLSX header row detection (title in row 0, real headers in row 2)
+const { detectHeaderRowIndex } = await import(
+  new URL('../../tools/sql-vendor/entry-xlsx.mjs', import.meta.url).href
+);
+assert.equal(
+  detectHeaderRowIndex([
+    ['플란부평 26년 9월 의약품 수불대장'],
+    [],
+    ['품목코드', '품목명', '규격', '입고수량', '원가금액'],
+    ['MED001', '리도카인', '20ml', '10', '50000'],
+  ]),
+  2,
+);
+assert.equal(
+  detectHeaderRowIndex([
+    ['품목코드', '품목명', '규격', '입고수량', '원가금액'],
+    ['MED001', '리도카인', '20ml', '10', '50000'],
+  ]),
+  0,
+);
+
+console.log('test_sql_workbench.mjs: ALL PASSED (9 suites, 0 XSS, 0 inline styles)');

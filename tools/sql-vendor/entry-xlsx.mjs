@@ -135,6 +135,34 @@ function parseWorkbookSheets(files) {
   return sheets;
 }
 
+function countNonEmptyCells(rowArr) {
+  let nonEmpty = 0;
+  let stringLike = 0;
+  for (let i = 0; i < (rowArr || []).length; i += 1) {
+    const s = String(rowArr[i] ?? '').trim();
+    if (!s) continue;
+    nonEmpty += 1;
+    if (!/^-?\d+(?:\.\d+)?$/.test(s.replace(/,/g, ''))) {
+      stringLike += 1;
+    }
+  }
+  return { nonEmpty, stringLike };
+}
+
+function detectHeaderRowIndex(matrix) {
+  if (!Array.isArray(matrix) || matrix.length <= 1) return 0;
+  const firstStats = countNonEmptyCells(matrix[0]);
+  if (firstStats.nonEmpty > 2) return 0;
+  const scanLimit = Math.min(10, matrix.length);
+  for (let r = 1; r < scanLimit; r += 1) {
+    const stats = countNonEmptyCells(matrix[r]);
+    if (stats.nonEmpty >= 3 && stats.stringLike >= 2 && stats.nonEmpty >= firstStats.nonEmpty + 2) {
+      return r;
+    }
+  }
+  return 0;
+}
+
 function parseWorksheet(xmlBytes, sharedStrings, dateStyleIndices) {
   const doc = parseXmlDoc(strFromU8(xmlBytes));
   const rowEls = doc.getElementsByTagName('row');
@@ -188,17 +216,23 @@ function parseWorksheet(xmlBytes, sharedStrings, dateStyleIndices) {
   if (matrix.length === 0) {
     return { headers: [], rows: [] };
   }
-  const rawHeaders = matrix[0];
+  const hIdx = detectHeaderRowIndex(matrix);
+  const rawHeaders = matrix[hIdx];
+  let dataCols = 0;
+  for (let r = hIdx; r < matrix.length; r += 1) {
+    if (matrix[r].length > dataCols) dataCols = matrix[r].length;
+  }
+  if (dataCols === 0) dataCols = maxCols;
   const headers = [];
   const seen = new Map();
-  for (let c = 0; c < maxCols; c += 1) {
+  for (let c = 0; c < dataCols; c += 1) {
     const base = String(rawHeaders[c] ?? '').trim() || `col_${c + 1}`;
     const count = seen.get(base) || 0;
     seen.set(base, count + 1);
     headers.push(count === 0 ? base : `${base}_${count + 1}`);
   }
   const rows = [];
-  for (let r = 1; r < matrix.length; r += 1) {
+  for (let r = hIdx + 1; r < matrix.length; r += 1) {
     const rec = {};
     for (let c = 0; c < headers.length; c += 1) {
       rec[headers[c]] = matrix[r][c] !== undefined ? String(matrix[r][c]) : '';
@@ -293,7 +327,7 @@ function buildXlsxBytes(sheetName, headers, rows) {
   });
 }
 
-export { readXlsxBuffer, buildXlsxBytes, excelSerialToIso };
+export { readXlsxBuffer, buildXlsxBytes, excelSerialToIso, detectHeaderRowIndex };
 if (typeof window !== 'undefined') {
-  window.MoaXlsx = { readXlsxBuffer, buildXlsxBytes, excelSerialToIso };
+  window.MoaXlsx = { readXlsxBuffer, buildXlsxBytes, excelSerialToIso, detectHeaderRowIndex };
 }

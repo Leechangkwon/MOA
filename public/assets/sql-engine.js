@@ -338,18 +338,139 @@
   }
 
   function normalizeTableName(raw) {
-    const base = String(raw || 'table')
-      .replace(/\.[^.]+$/, '')
+    let base = String(raw || 'table')
+      .replace(/\.(csv|tsv|xlsx|xls|xlsm|json|ndjson|parquet|txt)$/i, '')
       .trim()
       .toLowerCase()
       .replace(/[^a-z0-9가-힣_]+/g, '_')
       .replace(/^_+|_+$/g, '');
     if (!base) return 'tbl_data';
-    return /^[0-9]/.test(base) ? `t_${base}` : base.slice(0, 60);
+    if (/^[0-9]/.test(base)) base = `t_${base}`;
+    if (base.length > 60) {
+      base = `${base.slice(0, 28).replace(/_+$/g, '')}_${base.slice(-30).replace(/^_+/g, '')}`;
+    }
+    return base;
+  }
+
+  function dedupeTableNames(rawNames, existingSet) {
+    const used = new Set(existingSet || []);
+    return (rawNames || []).map((raw) => {
+      const base = normalizeTableName(raw);
+      let candidate = base;
+      let idx = 2;
+      while (used.has(candidate)) {
+        const suffix = `_${idx}`;
+        candidate = `${base.slice(0, 60 - suffix.length)}${suffix}`;
+        idx += 1;
+      }
+      used.add(candidate);
+      return candidate;
+    });
   }
 
   function quoteIdent(name) {
     return `"${String(name || '').replace(/"/g, '""')}"`;
+  }
+
+  function buildSmartRecipes(tableInfo) {
+    if (!tableInfo || !tableInfo.name) return [];
+    const tbl = quoteIdent(tableInfo.name);
+    const headers = Array.isArray(tableInfo.headers) ? tableInfo.headers : [];
+    const profile = Array.isArray(tableInfo.profile) ? tableInfo.profile : [];
+    const numCols = profile.filter((p) => p.inferredType === 'NUMERIC').map((p) => p.name);
+    const strCols = profile
+      .filter((p) => p.inferredType !== 'NUMERIC' && !p.isUniqueKey)
+      .map((p) => p.name);
+    const groupCol = strCols[0] || headers[0] || '';
+    const primaryNum = numCols[0] || '';
+    const topNums = numCols.slice(0, 3);
+
+    const recipes = [
+      {
+        key: 'preview',
+        label: '전체 미리보기 (100행)',
+        sql: `SELECT * FROM ${tbl} LIMIT 100;`,
+      },
+      {
+        key: 'summary',
+        label: '전체 행수 · 합계 요약',
+        sql: topNums.length
+          ? `SELECT\n  COUNT(*) AS 총행수,\n${topNums
+              .map((c) => `  SUM(TRY_CAST(REPLACE(CAST(${quoteIdent(c)} AS VARCHAR), ',', '') AS DOUBLE)) AS ${quoteIdent(`${c}_합계`)}`)
+              .join(',\n')}\nFROM ${tbl};`
+          : `SELECT COUNT(*) AS 총행수 FROM ${tbl};`,
+      },
+    ];
+
+    if (groupCol) {
+      const aggLines = topNums.length
+        ? topNums
+            .slice(0, 2)
+            .map((c) => `  SUM(TRY_CAST(REPLACE(CAST(${quoteIdent(c)} AS VARCHAR), ',', '') AS DOUBLE)) AS ${quoteIdent(`${c}_합계`)}`)
+        : [];
+      recipes.push({
+        key: 'groupby',
+        label: `${groupCol}별 합계 · 건수`,
+        sql: `SELECT\n  ${quoteIdent(groupCol)},\n  COUNT(*) AS 건수${aggLines.length ? `,\n${aggLines.join(',\n')}` : ''}\nFROM ${tbl}\nGROUP BY 1\nORDER BY ${aggLines.length ? '3 DESC NULLS LAST' : '2 DESC'}\nLIMIT 50;`,
+      });
+    }
+
+    if (primaryNum) {
+      recipes.push({
+        key: 'top20',
+        label: `${primaryNum} 상위 TOP 20`,
+        sql: `SELECT *\nFROM ${tbl}\nORDER BY TRY_CAST(REPLACE(CAST(${quoteIdent(primaryNum)} AS VARCHAR), ',', '') AS DOUBLE) DESC NULLS LAST\nLIMIT 20;`,
+      });
+      recipes.push({
+        key: 'outliers',
+        label: '마이너스 · 결측 이상치 점검',
+        sql: `SELECT *\nFROM ${tbl}\nWHERE TRY_CAST(REPLACE(CAST(${quoteIdent(primaryNum)} AS VARCHAR), ',', '') AS DOUBLE) < 0\n   OR ${quoteIdent(primaryNum)} IS NULL\n   OR TRIM(CAST(${quoteIdent(primaryNum)} AS VARCHAR)) = ''\nLIMIT 100;`,
+      });
+    } else if (headers[0]) {
+      recipes.push({
+        key: 'outliers',
+        label: '결측(빈값) 행 점검',
+        sql: `SELECT *\nFROM ${tbl}\nWHERE ${quoteIdent(headers[0])} IS NULL\n   OR TRIM(CAST(${quoteIdent(headers[0])} AS VARCHAR)) = ''\nLIMIT 100;`,
+      });
+    }
+
+    return recipes;
+  }
+
+  function buildGuidedGroupQuery(opts) {
+    const o = opts || {};
+    const tbl = quoteIdent(o.tableName || 'tbl_data');
+    const groupCols = (Array.isArray(o.groupCols) ? o.groupCols : [o.groupCol]).filter(Boolean);
+    const aggSpec = Array.isArray(o.aggSpec) ? o.aggSpec : [];
+    const selectParts = groupCols.map((c) => `  ${quoteIdent(c)}`);
+    selectParts.push('  COUNT(*) AS 건수');
+    for (const a of aggSpec) {
+      if (!a || !a.col) continue;
+      const fn = ['SUM', 'AVG', 'MIN', 'MAX', 'COUNT'].includes(String(a.fn || '').toUpperCase())
+        ? String(a.fn).toUpperCase()
+        : 'SUM';
+      if (fn === 'COUNT') {
+        selectParts.push(`  COUNT(${quoteIdent(a.col)}) AS ${quoteIdent(`${a.col}_건수`)}`);
+      } else {
+        selectParts.push(
+          `  ROUND(${fn}(TRY_CAST(REPLACE(CAST(${quoteIdent(a.col)} AS VARCHAR), ',', '') AS DOUBLE)), 2) AS ${quoteIdent(`${a.col}_${fn}`)}`,
+        );
+      }
+    }
+    const whereParts = [];
+    if (o.whereCol && o.whereVal !== undefined && String(o.whereVal).trim() !== '') {
+      const safeVal = String(o.whereVal).replace(/'/g, "''");
+      whereParts.push(`CAST(${quoteIdent(o.whereCol)} AS VARCHAR) LIKE '%${safeVal}%'`);
+    }
+    const lim = Math.min(Math.max(Number(o.limit) || 100, 1), 5000);
+    const lines = [`SELECT`, selectParts.join(',\n'), `FROM ${tbl}`];
+    if (whereParts.length) lines.push(`WHERE ${whereParts.join(' AND ')}`);
+    if (groupCols.length) {
+      lines.push(`GROUP BY ${groupCols.map((_, idx) => idx + 1).join(', ')}`);
+      lines.push(`ORDER BY ${selectParts.length} DESC NULLS LAST`);
+    }
+    lines.push(`LIMIT ${lim};`);
+    return lines.join('\n');
   }
 
   function profileTable(headers, rows) {
@@ -834,7 +955,7 @@
       if (!this.initPromise) {
         this.initPromise = (async () => {
           if (!window.MoaDuckDB) {
-            await loadScriptOnce(`${this.vendorBase}/duckdb-bundle.js`);
+            await loadScriptOnce(`${this.vendorBase}/duckdb-bundle.js?v=20261212b`);
           }
           if (!window.MoaDuckDB) {
             throw new Error('DuckDB-Wasm 번들을 초기화할 수 없습니다');
@@ -849,7 +970,7 @@
 
     async ensureXlsxReady() {
       if (!window.MoaXlsx) {
-        await loadScriptOnce(`${this.vendorBase}/xlsx.bundle.js`);
+        await loadScriptOnce(`${this.vendorBase}/xlsx.bundle.js?v=20261212b`);
       }
       if (!window.MoaXlsx) {
         throw new Error('XLSX 파서를 불러오지 못했습니다');
@@ -1139,7 +1260,11 @@
     parseJsonRecords,
     rowsToCsv,
     normalizeTableName,
+    dedupeTableNames,
+    quoteIdent,
     profileTable,
+    buildSmartRecipes,
+    buildGuidedGroupQuery,
     extractParams,
     bindParams,
     transpileBigQueryToDuckDB,

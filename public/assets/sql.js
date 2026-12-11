@@ -111,6 +111,10 @@
       autoTranspile: true,
       paramValues: { start_date: '2026-01-01', end_date: '2026-03-31', branch: 'ALL' },
       // Query result state
+      activeTableName: '',
+      builderGroupCol: '',
+      builderAggFn: 'SUM',
+      builderValueCol: '',
       lastResult: null,
       resultFilter: '',
       resultSortCol: '',
@@ -269,13 +273,13 @@
       dlg.appendChild(
         el('div', { className: 'sql-dialog__head' }, [
           el('h3', { className: 'sql-panel__title', text: '개인정보(PHI) 자동 감지 · 비식별 마스킹 게이트' }),
-          el('button', { className: 'btn btn--ghost sql-btn-sm', type: 'button', text: '취소', onClick: close }),
+          el('button', { className: 'btn btn--quiet sql-btn-sm', type: 'button', text: '취소', onClick: close }),
         ]),
       );
       dlg.appendChild(body);
       dlg.appendChild(
         el('div', { className: 'sql-dialog__foot' }, [
-          el('button', { className: 'btn btn--ghost', type: 'button', text: '취소', onClick: close }),
+          el('button', { className: 'btn btn--quiet', type: 'button', text: '취소', onClick: close }),
           el('button', {
             className: 'btn',
             type: 'button',
@@ -292,6 +296,31 @@
       else dlg.setAttribute('open', 'open');
     }
 
+    function syncBuilderDefaults(tableInfo) {
+      if (!tableInfo) return;
+      const prof = Array.isArray(tableInfo.profile) ? tableInfo.profile : [];
+      const strCol = prof.find((p) => p.inferredType !== 'NUMERIC' && !p.isUniqueKey)?.name || tableInfo.headers[0] || '';
+      const numCol = prof.find((p) => p.inferredType === 'NUMERIC')?.name || tableInfo.headers[1] || tableInfo.headers[0] || '';
+      state.builderGroupCol = strCol;
+      state.builderValueCol = numCol;
+    }
+
+    async function selectActiveTableAndPreview(tableName, loadedCount) {
+      const info = localEngine.tables.get(tableName);
+      if (!info) return;
+      state.activeTableName = tableName;
+      syncBuilderDefaults(info);
+      state.editingAssetId = null;
+      state.editorTitle = `${tableName} 탐색 쿼리`;
+      state.editorDialect = 'duckdb';
+      state.editorBody = `SELECT * FROM ${Engine.quoteIdent(tableName)} LIMIT 100;`;
+      await runCurrentSql(
+        loadedCount
+          ? `${loadedCount}개 테이블 적재 완료 · ${tableName} 미리보기`
+          : `${tableName} 미리보기`,
+      );
+    }
+
     async function ingestParsedDatasets(datasets) {
       const prepared = datasets.map((ds) => ({
         ...ds,
@@ -303,6 +332,7 @@
           state.engineStatus = 'DuckDB-Wasm 적재 중…';
           renderBanner();
           let loaded = 0;
+          let firstTable = '';
           for (const ds of prepared) {
             const dec = decisionMap ? decisionMap.get(ds.tableName) : null;
             const applied = dec
@@ -314,16 +344,21 @@
                   maskedColumns: 0,
                   droppedColumns: 0,
                 };
-            await localEngine.registerTableFromRows(ds.tableName, applied.headers, applied.rows, {
+            const regInfo = await localEngine.registerTableFromRows(ds.tableName, applied.headers, applied.rows, {
               sourceName: ds.sourceName,
               hasUnmaskedPhi: applied.hasUnmaskedPhi,
               maskedColumns: applied.maskedColumns,
             });
+            if (!firstTable) firstTable = regInfo.name;
             loaded += 1;
           }
           state.engineStatus = `DuckDB-Wasm 활성 (${localEngine.tables.size}개 테이블)`;
-          setStatus(`${loaded}개 테이블을 브라우저 로컬 DuckDB에 적재했습니다 (서버 업로드 0바이트).`, false);
-          render();
+          if (firstTable) {
+            await selectActiveTableAndPreview(firstTable, loaded);
+          } else {
+            setStatus(`${loaded}개 테이블을 브라우저 로컬 DuckDB에 적재했습니다 (서버 업로드 0바이트).`, false);
+            render();
+          }
         } catch (err) {
           state.engineStatus = '엔진 오류';
           setStatus(`DuckDB 적재 실패: ${err.message}`, true);
@@ -344,10 +379,9 @@
         try {
           state.engineStatus = 'DuckDB-Wasm 적재 중…';
           renderBanner();
-          await localEngine.registerParquetBuffer(Engine.normalizeTableName(filename), uint8Array, filename);
+          const info = await localEngine.registerParquetBuffer(Engine.normalizeTableName(filename), uint8Array, filename);
           state.engineStatus = `DuckDB-Wasm 활성 (${localEngine.tables.size}개 테이블)`;
-          setStatus(`Parquet 파일(${filename})을 로컬 DuckDB에 적재했습니다.`, false);
-          render();
+          await selectActiveTableAndPreview(info.name, 1);
         } catch (err) {
           setStatus(`Parquet 적재 실패: ${err.message}`, true);
         }
@@ -357,18 +391,22 @@
         try {
           const xlsxMod = await localEngine.ensureXlsxReady();
           const parsed = xlsxMod.readXlsxBuffer(uint8Array);
-          const datasets = parsed.sheets
-            .filter((s) => s.headers.length > 0)
-            .map((s) => ({
-              tableName:
-                parsed.sheets.length === 1
-                  ? Engine.normalizeTableName(filename)
-                  : Engine.normalizeTableName(`${filename.replace(/\.xlsx$/i, '')}_${s.name}`),
-              sourceName: `${filename} [${s.name}]`,
-              headers: s.headers,
-              rows: s.rows,
-            }));
-          if (!datasets.length) throw new Error('읽을 수 있는 시트 데이터가 없습니다');
+          const validSheets = parsed.sheets.filter((s) => s.headers.length > 0);
+          if (!validSheets.length) throw new Error('읽을 수 있는 시트 데이터가 없습니다');
+          const fileStem = filename.replace(/\.xlsx$/i, '');
+          const rawNames = validSheets.map((s) => {
+            if (validSheets.length === 1) return filename;
+            return /^sheet\d+$/i.test(String(s.name || '').trim())
+              ? `${fileStem}_${s.name}`
+              : s.name;
+          });
+          const uniqueNames = Engine.dedupeTableNames(rawNames, localEngine.tables.keys());
+          const datasets = validSheets.map((s, idx) => ({
+            tableName: uniqueNames[idx],
+            sourceName: `${filename} [${s.name}]`,
+            headers: s.headers,
+            rows: s.rows,
+          }));
           await ingestParsedDatasets(datasets);
         } catch (err) {
           setStatus(`XLSX 파싱 실패: ${err.message}`, true);
@@ -434,7 +472,7 @@
       dlg.appendChild(
         el('div', { className: 'sql-dialog__head' }, [
           el('h3', { className: 'sql-panel__title', text: 'Google Sheets · 표 데이터 바로 붙여넣기' }),
-          el('button', { className: 'btn btn--ghost sql-btn-sm', type: 'button', text: '닫기', onClick: close }),
+          el('button', { className: 'btn btn--quiet sql-btn-sm', type: 'button', text: '닫기', onClick: close }),
         ]),
       );
       dlg.appendChild(
@@ -447,7 +485,7 @@
       );
       dlg.appendChild(
         el('div', { className: 'sql-dialog__foot' }, [
-          el('button', { className: 'btn btn--ghost', type: 'button', text: '취소', onClick: close }),
+          el('button', { className: 'btn btn--quiet', type: 'button', text: '취소', onClick: close }),
           el('button', {
             className: 'btn',
             type: 'button',
@@ -480,7 +518,7 @@
       await ingestParsedDatasets(datasets);
     }
 
-    async function runCurrentSql() {
+    async function runCurrentSql(prefixMsg) {
       if (!state.editorBody.trim()) {
         setStatus('실행할 SQL을 입력하세요.', true);
         return;
@@ -500,7 +538,8 @@
         state.resultFilter = '';
         state.resultSortCol = '';
         state.engineStatus = `DuckDB-Wasm 활성 (${localEngine.tables.size}개 테이블)`;
-        setStatus(`실행 완료: ${res.rowCount}행 (${res.durationMs}ms)`, false);
+        const label = prefixMsg ? `${prefixMsg}: ` : '실행 완료: ';
+        setStatus(`${label}${res.rowCount}행 (${res.durationMs}ms)`, false);
         render();
       } catch (err) {
         state.engineStatus = `DuckDB-Wasm 활성 (${localEngine.tables.size}개 테이블)`;
@@ -579,7 +618,7 @@
               el('pre', { className: 'sql-card__code', text: v.body.slice(0, 400) }),
               el('div', { className: 'sql-card__actions' }, [
                 el('button', {
-                  className: 'btn btn--ghost sql-btn-sm',
+                  className: 'btn btn--quiet sql-btn-sm',
                   type: 'button',
                   text: '이 버전으로 복원',
                   onClick: async () => {
@@ -605,7 +644,7 @@
         dlg.appendChild(
           el('div', { className: 'sql-dialog__head' }, [
             el('h3', { className: 'sql-panel__title', text: `${asset.title} — 버전 이력` }),
-            el('button', { className: 'btn btn--ghost sql-btn-sm', type: 'button', text: '닫기', onClick: close }),
+            el('button', { className: 'btn btn--quiet sql-btn-sm', type: 'button', text: '닫기', onClick: close }),
           ]),
         );
         dlg.appendChild(body);
@@ -662,13 +701,13 @@
           ]),
           el('div', { className: 'sql-banner__actions' }, [
             el('button', {
-              className: 'btn btn--ghost sql-btn-sm',
+              className: 'btn btn--quiet sql-btn-sm',
               type: 'button',
               text: '가상 병원 데이터 5종 적재',
               onClick: loadHospitalSandbox,
             }),
             el('button', {
-              className: 'btn btn--ghost sql-btn-sm',
+              className: 'btn btn--quiet sql-btn-sm',
               type: 'button',
               text: 'Google Sheets 붙여넣기',
               onClick: openPasteSheetsDialog,
@@ -750,17 +789,13 @@
               el('span', { className: 'sql-table-card__name', text: info.name }),
               el('div', { className: 'sql-toolbar__group' }, [
                 el('button', {
-                  className: 'btn btn--ghost sql-btn-sm',
+                  className: 'btn btn--quiet sql-btn-sm',
                   type: 'button',
                   text: '보기',
-                  onClick: () => {
-                    state.editorBody = `SELECT * FROM ${info.name} LIMIT 50;`;
-                    state.editorDialect = 'duckdb';
-                    runCurrentSql();
-                  },
+                  onClick: () => selectActiveTableAndPreview(info.name),
                 }),
                 el('button', {
-                  className: 'btn btn--ghost sql-btn-sm',
+                  className: 'btn btn--quiet sql-btn-sm',
                   type: 'button',
                   text: expanded ? '접기' : '컬럼',
                   onClick: () => {
@@ -770,12 +805,17 @@
                   },
                 }),
                 el('button', {
-                  className: 'btn btn--ghost sql-btn-sm',
+                  className: 'btn btn--quiet sql-btn-sm',
                   type: 'button',
                   text: '×',
                   'aria-label': `${info.name} 삭제`,
                   onClick: async () => {
                     await localEngine.dropTable(info.name);
+                    if (state.activeTableName === info.name) {
+                      const nextFirst = Array.from(localEngine.tables.keys())[0] || '';
+                      state.activeTableName = nextFirst;
+                      if (nextFirst) syncBuilderDefaults(localEngine.tables.get(nextFirst));
+                    }
                     state.engineStatus = `DuckDB-Wasm 활성 (${localEngine.tables.size}개 테이블)`;
                     render();
                   },
@@ -802,7 +842,7 @@
                   title: `${prof.inferredType} · NULL ${prof.nullPct}% · 고유 ${prof.distinctCount}`,
                   text: `${prof.name} (${prof.inferredType})`,
                   onClick: () => {
-                    state.editorBody = `${state.editorBody} ${prof.name}`;
+                    state.editorBody = `${state.editorBody} ${Engine.quoteIdent(prof.name)}`;
                     render();
                   },
                 }),
@@ -821,13 +861,13 @@
         dropzone,
         el('div', { className: 'sql-quick-btns' }, [
           el('button', {
-            className: 'btn btn--ghost sql-btn-sm',
+            className: 'btn btn--quiet sql-btn-sm',
             type: 'button',
             text: '가상 병원 5종',
             onClick: loadHospitalSandbox,
           }),
           el('button', {
-            className: 'btn btn--ghost sql-btn-sm',
+            className: 'btn btn--quiet sql-btn-sm',
             type: 'button',
             text: 'Sheets 붙여넣기',
             onClick: openPasteSheetsDialog,
@@ -924,21 +964,167 @@
         },
       });
 
+      const activeTable =
+        localEngine.tables.get(state.activeTableName) ||
+        Array.from(localEngine.tables.values())[0] ||
+        null;
+      if (activeTable && state.activeTableName !== activeTable.name) {
+        state.activeTableName = activeTable.name;
+        syncBuilderDefaults(activeTable);
+      }
+
+      let guideBox = null;
+      if (!activeTable) {
+        guideBox = el('div', { className: 'sql-guide-box' }, [
+          el('div', { className: 'sql-guide-box__head' }, [
+            el('strong', { text: '처음 쓰는 3단계 사용법 (엑셀 · CSV · BigQuery 통합)' }),
+          ]),
+          el('div', { className: 'sql-guide-steps' }, [
+            el('div', { className: 'sql-guide-step' }, [
+              el('strong', { text: '1. 자료 올리기' }),
+              '왼쪽에 엑셀(.xlsx)·CSV·시트 복사 데이터를 올리면 시트별로 테이블이 자동 생성됩니다.',
+            ]),
+            el('div', { className: 'sql-guide-step' }, [
+              el('strong', { text: '2. 버튼으로 분석 SQL 자동 생성' }),
+              'SQL을 외워 쓰지 않아도 추천 분석 버튼이나 클릭 집계 빌더로 합계·TOP 20·이상치를 바로 뽑습니다.',
+            ]),
+            el('div', { className: 'sql-guide-step' }, [
+              el('strong', { text: '3. 재사용 · 내보내기' }),
+              '자주 쓰는 쿼리는 라이브러리 저장(다음 달 파일에 재사용)하거나 XLSX·CSV·BigQuery SQL·LookML로 꺼냅니다.',
+            ]),
+          ]),
+        ]);
+      } else {
+        const recipes = Engine.buildSmartRecipes(activeTable);
+        const sheetChips = el(
+          'div',
+          { className: 'sql-sheet-chips' },
+          Array.from(localEngine.tables.values()).map((t) =>
+            el('button', {
+              type: 'button',
+              className: `sql-sheet-chip${t.name === activeTable.name ? ' is-active' : ''}`,
+              text: `${t.name} (${t.rowCount.toLocaleString()})`,
+              onClick: () => selectActiveTableAndPreview(t.name),
+            }),
+          ),
+        );
+        const recipeRow = el(
+          'div',
+          { className: 'sql-recipe-row' },
+          recipes.map((rec) =>
+            el('button', {
+              type: 'button',
+              className: 'btn btn--quiet sql-btn-sm',
+              text: rec.label,
+              onClick: () => {
+                state.editingAssetId = null;
+                state.editorTitle = `${activeTable.name} — ${rec.label}`;
+                state.editorDialect = 'duckdb';
+                state.editorBody = rec.sql;
+                runCurrentSql(rec.label);
+              },
+            }),
+          ),
+        );
+
+        const groupSel = el(
+          'select',
+          {
+            className: 'sql-select',
+            'aria-label': '기준 컬럼 (GROUP BY)',
+            onChange: (e) => {
+              state.builderGroupCol = e.target.value;
+            },
+          },
+          activeTable.headers.map((h) =>
+            el('option', { value: h, text: `기준: ${h}`, selected: state.builderGroupCol === h }),
+          ),
+        );
+        const aggFnSel = el(
+          'select',
+          {
+            className: 'sql-select',
+            'aria-label': '집계 방식',
+            onChange: (e) => {
+              state.builderAggFn = e.target.value;
+            },
+          },
+          [
+            ['SUM', '합계 (SUM)'],
+            ['AVG', '평균 (AVG)'],
+            ['COUNT', '건수 (COUNT)'],
+            ['MAX', '최대 (MAX)'],
+            ['MIN', '최소 (MIN)'],
+          ].map(([k, lbl]) =>
+            el('option', { value: k, text: lbl, selected: state.builderAggFn === k }),
+          ),
+        );
+        const valSel = el(
+          'select',
+          {
+            className: 'sql-select',
+            'aria-label': '계산할 숫자 컬럼',
+            onChange: (e) => {
+              state.builderValueCol = e.target.value;
+            },
+          },
+          activeTable.headers.map((h) =>
+            el('option', { value: h, text: `대상: ${h}`, selected: state.builderValueCol === h }),
+          ),
+        );
+        const builderRow = el('div', { className: 'sql-builder-row' }, [
+          groupSel,
+          aggFnSel,
+          valSel,
+          el('button', {
+            type: 'button',
+            className: 'btn sql-btn-sm',
+            text: '집계 SQL 생성 & 실행',
+            onClick: () => {
+              const sql = Engine.buildGuidedGroupQuery({
+                tableName: activeTable.name,
+                groupCols: [state.builderGroupCol || activeTable.headers[0]],
+                aggSpec: [{ col: state.builderValueCol || activeTable.headers[0], fn: state.builderAggFn }],
+                limit: 100,
+              });
+              state.editingAssetId = null;
+              state.editorTitle = `${activeTable.name} — ${state.builderGroupCol}별 ${state.builderAggFn}`;
+              state.editorDialect = 'duckdb';
+              state.editorBody = sql;
+              runCurrentSql('클릭 집계 실행');
+            },
+          }),
+        ]);
+
+        guideBox = el('div', { className: 'sql-guide-box' }, [
+          el('div', { className: 'sql-guide-box__head' }, [
+            el('strong', { text: `선택된 테이블: ${activeTable.name} (${activeTable.rowCount.toLocaleString()}행 · ${activeTable.headers.length}열)` }),
+            el('span', { className: 'sql-pill sql-pill--info', text: '다른 시트·분석 버튼을 눌러 바로 조회하세요' }),
+          ]),
+          sheetChips,
+          recipeRow,
+          builderRow,
+        ]);
+      }
+
       const rightPanel = el('div', { className: 'sql-panel' }, [
+        guideBox,
         el('div', { className: 'sql-panel__head' }, [
           el('h3', {
             className: 'sql-panel__title',
             text: state.editingAssetId ? 'SQL 편집기 (저장된 자산 편집 중)' : 'SQL 편집기 (새 작업)',
           }),
           el('button', {
-            className: 'btn btn--ghost sql-btn-sm',
+            className: 'btn btn--quiet sql-btn-sm',
             type: 'button',
             text: '새 빈 쿼리',
             onClick: () => {
               state.editingAssetId = null;
               state.editorTitle = '새 병원 분석 쿼리';
               state.editorDesc = '';
-              state.editorBody = 'SELECT * FROM raw_billing LIMIT 20;';
+              state.editorBody = activeTable
+                ? `SELECT * FROM ${Engine.quoteIdent(activeTable.name)} LIMIT 50;`
+                : 'SELECT * FROM raw_billing LIMIT 20;';
               render();
             },
           }),
@@ -953,13 +1139,13 @@
               onClick: runCurrentSql,
             }),
             el('button', {
-              className: 'btn btn--ghost',
+              className: 'btn btn--quiet',
               type: 'button',
               text: state.editingAssetId ? '버전 저장' : '라이브러리 저장',
               onClick: saveCurrentAsset,
             }),
             el('button', {
-              className: 'btn btn--ghost',
+              className: 'btn btn--quiet',
               type: 'button',
               text: 'BigQuery SQL 복사',
               onClick: async () => {
@@ -1036,7 +1222,7 @@
             }),
             el('div', { className: 'sql-toolbar__group' }, [
               el('button', {
-                className: 'btn btn--ghost sql-btn-sm',
+                className: 'btn btn--quiet sql-btn-sm',
                 type: 'button',
                 text: 'CSV 내려받기',
                 onClick: () => {
@@ -1046,7 +1232,7 @@
                 },
               }),
               el('button', {
-                className: 'btn btn--ghost sql-btn-sm',
+                className: 'btn btn--quiet sql-btn-sm',
                 type: 'button',
                 text: 'XLSX 내려받기',
                 onClick: async () => {
@@ -1066,7 +1252,7 @@
                 },
               }),
               el('button', {
-                className: 'btn btn--ghost sql-btn-sm',
+                className: 'btn btn--quiet sql-btn-sm',
                 type: 'button',
                 text: 'HTML 리포트',
                 onClick: () => {
@@ -1081,7 +1267,7 @@
                 },
               }),
               el('button', {
-                className: 'btn btn--ghost sql-btn-sm',
+                className: 'btn btn--quiet sql-btn-sm',
                 type: 'button',
                 text: 'LookML 생성 ↗',
                 onClick: () => {
@@ -1226,13 +1412,13 @@
                   onClick: () => openInWorkbench(a, true),
                 }),
                 el('button', {
-                  className: 'btn btn--ghost sql-btn-sm',
+                  className: 'btn btn--quiet sql-btn-sm',
                   type: 'button',
                   text: '버전 이력',
                   onClick: () => openVersionsDialog(a),
                 }),
                 el('button', {
-                  className: 'btn btn--ghost sql-btn-sm',
+                  className: 'btn btn--quiet sql-btn-sm',
                   type: 'button',
                   text: '복사',
                   onClick: async () => {
@@ -1241,7 +1427,7 @@
                   },
                 }),
                 el('button', {
-                  className: 'btn btn--ghost sql-btn-sm',
+                  className: 'btn btn--quiet sql-btn-sm',
                   type: 'button',
                   text: '보관',
                   onClick: async () => {
@@ -1282,7 +1468,7 @@
                 onClick: () => openInWorkbench(t, false),
               }),
               el('button', {
-                className: 'btn btn--ghost sql-btn-sm',
+                className: 'btn btn--quiet sql-btn-sm',
                 type: 'button',
                 text: '내 라이브러리에 복제 저장',
                 onClick: () => {
@@ -1365,7 +1551,7 @@
               },
             }),
             el('button', {
-              className: 'btn btn--ghost',
+              className: 'btn btn--quiet',
               type: 'button',
               text: 'MOA에 파이프라인 저장',
               onClick: async () => {
@@ -1390,7 +1576,7 @@
             }),
             state.pipelineRunOutput
               ? el('button', {
-                  className: 'btn btn--ghost',
+                  className: 'btn btn--quiet',
                   type: 'button',
                   text: '종합 HTML 리포트 내려받기',
                   onClick: () => {
@@ -1449,7 +1635,7 @@
               runNode?.error ? el('p', { className: 'sql-card__desc', text: runNode.error }) : null,
               node.sql
                 ? el('button', {
-                    className: 'btn btn--ghost sql-btn-sm',
+                    className: 'btn btn--quiet sql-btn-sm',
                     type: 'button',
                     text: 'SQL 워크벤치에서 보기',
                     onClick: () => {
@@ -1574,7 +1760,7 @@
             g.formula_sql ? el('pre', { className: 'sql-card__code', text: g.formula_sql }) : null,
             el('div', { className: 'sql-card__actions' }, [
               el('button', {
-                className: 'btn btn--ghost sql-btn-sm',
+                className: 'btn btn--quiet sql-btn-sm',
                 type: 'button',
                 text: '워크벤치에 삽입',
                 onClick: () => {
@@ -1585,7 +1771,7 @@
               }),
               g.saved
                 ? el('button', {
-                    className: 'btn btn--ghost sql-btn-sm',
+                    className: 'btn btn--quiet sql-btn-sm',
                     type: 'button',
                     text: '삭제',
                     onClick: async () => {
@@ -1673,7 +1859,7 @@
           ].map(([k, lbl]) =>
             el('button', {
               type: 'button',
-              className: `btn ${state.gcpSubTab === k ? '' : 'btn--ghost'} sql-btn-sm`,
+              className: `btn ${state.gcpSubTab === k ? '' : 'btn--quiet'} sql-btn-sm`,
               text: lbl,
               onClick: () => {
                 state.gcpSubTab = k;

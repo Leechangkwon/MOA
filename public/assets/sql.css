@@ -1,5 +1,53 @@
 /* MOA SQL Workbench & Hospital Data Orchestration (/sql/) */
 
+:root {
+  --moa-sql: #1d5f8a;
+  --moa-sql-tint: #e6f2f9;
+}
+
+:root[data-theme="dark"] {
+  --moa-sql: #93c9f5;
+  --moa-sql-tint: #1e3346;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --moa-sql: #93c9f5;
+    --moa-sql-tint: #1e3346;
+  }
+}
+
+[data-service="sql"] {
+  --service-color: var(--moa-sql);
+  --service-tint: var(--moa-sql-tint);
+}
+
+.sql-app .btn {
+  background: var(--primary, #1d5f8a);
+  border-color: var(--primary, #1d5f8a);
+  color: var(--primary-fg, #ffffff);
+}
+
+.sql-app .btn:hover {
+  background: var(--primary-hover, #164b6e);
+  border-color: var(--primary-hover, #164b6e);
+  color: var(--primary-fg, #ffffff);
+}
+
+.sql-app .btn--quiet,
+.sql-app .btn--ghost {
+  background: var(--surface, #ffffff);
+  color: var(--fg, #1f2937);
+  border-color: var(--line, #cbd5e1);
+}
+
+.sql-app .btn--quiet:hover,
+.sql-app .btn--ghost:hover {
+  background: var(--muted-bg, #eef2f6);
+  color: var(--fg, #111827);
+  border-color: var(--line, #cbd5e1);
+}
+
 .sql-app {
   display: flex;
   flex-direction: column;
@@ -594,4 +642,95 @@
 
 .sql-hidden-input {
   display: none;
+}
+
+.sql-guide-box {
+  border: 1px solid var(--accent-line, #cbd5e1);
+  border-radius: 10px;
+  background: var(--surface-2, #f1f6fb);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sql-guide-box__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sql-guide-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 780px) {
+  .sql-guide-steps {
+    grid-template-columns: 1fr;
+  }
+}
+
+.sql-guide-step {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line, #dce2e9);
+  background: var(--surface, #ffffff);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.sql-guide-step strong {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--primary, #1d5f8a);
+}
+
+.sql-sheet-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sql-sheet-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line, #cbd5e1);
+  background: var(--surface, #ffffff);
+  color: var(--fg, #1f2937);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sql-sheet-chip:hover {
+  border-color: var(--primary, #1d5f8a);
+}
+
+.sql-sheet-chip.is-active {
+  background: var(--primary, #1d5f8a);
+  border-color: var(--primary, #1d5f8a);
+  color: var(--primary-fg, #ffffff);
+}
+
+.sql-recipe-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sql-builder-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) minmax(110px, 0.9fr) minmax(120px, 1fr) auto;
+  gap: 6px;
+  align-items: center;
+}
+
+@media (max-width: 780px) {
+  .sql-builder-row {
+    grid-template-columns: 1fr 1fr;
+  }
 }
