@@ -1,9 +1,10 @@
 # sql-workbench — 형식 무관 SQL 워크벤치 · 병원 데이터 오케스트레이션 앱 (`/sql/`)
 
-- 상태: 클라우드 검증 완료·서버 검증 대기
+- 상태: 배포 완료 (WSL2 서버 반영 · main 병합 대기)
 - 작업 브랜치: `cloud/sql-workbench`
 - 기준 브랜치·커밋: `cloud/document-review` `f59c4395` (`origin/main` `64cc21c3`)
-- 담당 환경: 클라우드 (WSL2 격리 사본에서 Rust/보안린트 검증, 라이브 `/srv/moa` 미변경)
+- 후보 커밋: `2d155deb` (구현/격리 검증)
+- 담당 환경: 클라우드 + 서버 (WSL2 `Ubuntu-24.04` `/srv/moa` 반영 완료)
 
 ## 목적과 범위
 
@@ -57,4 +58,19 @@
 
 ## 배포 결과 (서버에서만 작성)
 
-- 서버 검증 및 배포 대기 중 (`deploy/production-state.json` 미수정).
+- **반영 대상 · 시각**: WSL2 `Ubuntu-24.04` (`/srv/moa`, `https://moa.qaredi.com`), `2026-12-12T01:09~01:14+09:00`
+- **적용 커밋 · 바이너리**: `cloud/sql-workbench` `2d155deb`의 20개 런타임/벤더/마이그레이션/문서 파일 반영 (`/srv/moa` LF 정규화 동기화 + `duckdb-mvp.wasm` 포함 벤더 6파일 `MANIFEST.json` SHA-256 검증), `/usr/local/bin/moa-server` 릴리스 빌드 (`45,180,232` 바이트) 원자적 교체 후 `moa-rust`, `postgresql`, `rea-erp`, `cloudflared` 모두 `active`
+- **사전 백업 검증**:
+  - 바이너리 · 수정 소스 백업: `/var/backups/moa-sql-pre-20261212/` (`moa-server.bin` `44,410,616` 바이트 및 기존 6개 수정 파일 보존)
+  - DB 백업: `/var/backups/moa-sql-pre-20261212/tbox_re_pre_sql.dump` (`8,034,548` 바이트, `pg_restore --list` TOC `1,780`개 검증 통과)
+- **DB 마이그레이션 · 린트**:
+  - `db/migrations/2026-12-12_sql_workbench.sql` 2회 멱등 적용 통과, `tbox_app`의 `sql_assets`, `sql_asset_versions`, `sql_glossaries`, `sql_pipelines` `SELECT,INSERT,UPDATE,DELETE` 권한 확인
+  - `bash /srv/moa/scripts/security_lint.sh /srv/moa`: 통과 (금지 패턴 0건)
+- **실 HTTPS 엔드투엔드 검증 (`https://moa.qaredi.com`)**:
+  - 비인증: `GET /tbox/api/health` → `200`, `GET /sql` → `302 /sql/`, `GET /sql/` → `302 /tbox/login?to=/sql/`, `GET /sql/api/bootstrap` → `401`, 정적/벤더 자산 7종 `GET` → 모두 `200` (`duckdb-browser-mvp.worker.js` CSP `'wasm-unsafe-eval'` 포함), `HEAD /tbox/assets/sql/vendor/duckdb-mvp.wasm` → `200` (`39,362,651` 바이트)
+  - 합성 인증 계정(`synth_sql_e2e`, 종료 시 완전 삭제): `GET /sql/` → `200` (`id="sql-workbench-app"`, `data-service="sql"`, `data-duckdb-ready="1"`, `data-xlsx-ready="1"`, `script-src 'self' 'wasm-unsafe-eval'`, `worker-src 'self' blob:`), `GET /sql/api/bootstrap` → `200` (`vendor_ready={"duckdb":true,"xlsx":true}`), `POST /sql/api/assets` → `201`, `PATCH /sql/api/assets/{id}` → `200` (`current_version=2`), `GET /sql/api/assets/{id}/versions` → `200` (`2`건), `POST /sql/api/pipelines` → `201`, `POST /sql/api/glossaries` → `201`
+- **데이터 보존 확인**: 배포 전/후 모두 `public.users=11`, `public.files=156`, `sql_assets=0`, `sql_pipelines=0`, `sql_glossaries=0`, `synth_users=0` (`deploy/production-state.json` 미수정 유지)
+- **롤백 경로**: `/var/backups/moa-sql-pre-20261212/moa-server.bin` → `/usr/local/bin/moa-server` 및 `/var/backups/moa-sql-pre-20261212/src/*` 원복 후 `systemctl restart moa-rust.service`
+- **잔여 항목**:
+  - 실물 브라우저에서 DuckDB-Wasm 초기화, 가상 병원 5종 데이터 적재, PHI 마스킹 모달 및 4계층 DAG 실행 화면 직접 확인
+  - `main` 병합 후 필요 시 `deploy/production-state.json` 갱신 및 원격 `push`
