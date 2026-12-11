@@ -198,4 +198,85 @@ assert.equal(
   0,
 );
 
-console.log('test_sql_workbench.mjs: ALL PASSED (9 suites, 0 XSS, 0 inline styles)');
+// 10. Improved summary_상세-style header detection (skip top '합계'/'0'/'true' bars)
+assert.equal(
+  detectHeaderRowIndex([
+    ['', '', '', '', '', '', '', '', 'true'],
+    ['', '', '', '', '', '', '0', '0'],
+    ['', '', '', '', '', '합계', '0', '0'],
+    ['분류', '라인', '품목코드', '', '품목명', '단가', '구분', '기초 재고(조정)'],
+    ['기공재료', 'MUA', 'AAM054', '', 'ACMUAR804817', '27830', '0', '0'],
+  ]),
+  3,
+);
+
+// 11. 2-row merged header extraction, wrangling (subtotals/numbers/fill-down), and multi-sheet merge
+const twoRowRaw = [
+  ['26년 9월 재고수불내역', '', '', '', '', ''],
+  ['품목분류', '품목명', '', '기초재고', '', '출고'],
+  ['', '', '', '수량', '금액', '수량'],
+  ['기공재료', '리도카인', '', '10', '27,830원', '2'],
+  ['', '헥사메딘', '', '5', '(1,500)', '1'],
+  ['합계', '', '', '15', '26,330원', '3'],
+  ['', '', '', '', '', ''],
+];
+const extractedTwo = Engine.extractHeadersFromMatrix(twoRowRaw, 1, true);
+assert.equal(extractedTwo.dataStartIdx, 3);
+assert.equal(extractedTwo.columns[0].name, '품목분류');
+assert.equal(extractedTwo.columns[2].isAllEmpty, true);
+assert.equal(extractedTwo.columns[3].name, '기초재고_수량');
+assert.equal(extractedTwo.columns[4].name, '기초재고_금액');
+assert.equal(extractedTwo.columns[5].name, '출고_수량');
+
+const wrangled = Engine.applyPrepRecipeToMatrix(
+  twoRowRaw,
+  {
+    headerRowIdx: 1,
+    mergeTwoRowHeader: true,
+    dropBlankRows: true,
+    dropSubtotalRows: true,
+    addSourceSheetCol: true,
+    columns: [
+      { index: 0, include: true, name: '품목분류', castType: 'text', fillDown: true },
+      { index: 1, include: true, name: '품목명', castType: 'text', fillDown: false },
+      { index: 2, include: false, name: 'col_3', castType: 'auto', fillDown: false },
+      { index: 3, include: true, name: '기초재고_수량', castType: 'number', fillDown: false },
+      { index: 4, include: true, name: '기초재고_금액', castType: 'number', fillDown: false },
+      { index: 5, include: true, name: '출고_수량', castType: 'number', fillDown: false },
+    ],
+  },
+  'b1f_메인의약품창고',
+);
+assert.equal(wrangled.removedSubtotalCount, 1);
+assert.equal(wrangled.removedBlankCount, 1);
+assert.deepEqual(wrangled.headers, ['시트명', '품목분류', '품목명', '기초재고_수량', '기초재고_금액', '출고_수량']);
+assert.equal(wrangled.rows.length, 2);
+assert.equal(wrangled.rows[0]['기초재고_금액'], '27830');
+assert.equal(wrangled.rows[1]['품목분류'], '기공재료'); // filled down
+assert.equal(wrangled.rows[1]['기초재고_금액'], '-1500');
+
+const wrangled2 = Engine.applyPrepRecipeToMatrix(
+  twoRowRaw,
+  {
+    headerRowIdx: 1,
+    mergeTwoRowHeader: true,
+    dropBlankRows: true,
+    dropSubtotalRows: true,
+    addSourceSheetCol: true,
+    columns: [
+      { index: 0, include: true, name: '품목분류', castType: 'text', fillDown: true },
+      { index: 1, include: true, name: '품목명', castType: 'text', fillDown: false },
+      { index: 2, include: false, name: 'col_3', castType: 'auto', fillDown: false },
+      { index: 3, include: true, name: '기초재고_수량', castType: 'number', fillDown: false },
+      { index: 4, include: true, name: '기초재고_금액', castType: 'number', fillDown: false },
+      { index: 5, include: true, name: '출고_수량', castType: 'number', fillDown: false },
+    ],
+  },
+  't_2f_공급실',
+);
+const mergedSheets = Engine.mergePreparedDatasets([wrangled, wrangled2]);
+assert.equal(mergedSheets.rows.length, 4);
+assert.equal(mergedSheets.rows[0]['시트명'], 'b1f_메인의약품창고');
+assert.equal(mergedSheets.rows[2]['시트명'], 't_2f_공급실');
+
+console.log('test_sql_workbench.mjs: ALL PASSED (11 suites, 0 XSS, 0 inline styles)');

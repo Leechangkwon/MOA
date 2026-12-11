@@ -35,7 +35,7 @@
    - 통과 (`sql-vendor verify OK (all files byte-identical)`, `@duckdb/duckdb-wasm@1.32.0`, `fflate@0.8.4`)
 2. JS 구문 · 단위 · XSS/PHI/방언변환/DAG 테스트:
    - `node --check public/assets/{sql-engine.js,sql-hospital-pack.js,sql.js}`: 각 종료 0
-   - `node tests/sql/test_sql_workbench.mjs`: **ALL PASSED (9 suites, 0 XSS, 0 inline styles)** (DOT 보존·18시트 고유 명명·추천 SQL 레시피·클릭 집계 빌더·XLSX 제목행 자동 감지 포함)
+   - `node tests/sql/test_sql_workbench.mjs`: **ALL PASSED (11 suites, 0 XSS, 0 inline styles)** (DOT 보존·18시트 고유 명명·추천 SQL 레시피·클릭 집계 빌더·XLSX 제목행/상단 합계행 건너뛰기·2줄 병합 헤더·합계행 제거·숫자 정제·병합셀 아래채움·다중 시트 통합 포함)
 3. 순수 Rust 보안 린트 (`bash scripts/security_lint.sh /tmp/moa-sql-test`):
    - **결과: 통과 (금지 패턴 0건)**
 4. Rust 단위 테스트 (`CARGO_TARGET_DIR=/tmp/moa-sql-target`):
@@ -79,3 +79,8 @@
   - `entry-xlsx.mjs` → `xlsx.bundle.js` (`20,539` 바이트, `MANIFEST.json` SHA-256 일치): 한국어 엑셀 상단 제목행(`A1`) 건너뛰기·실제 헤더행(`1..9`행) 자동 감지 추가
   - `sql-engine.js` · `sql.js`: 파일명 점(`.1_시트`) 절단으로 18시트가 1개로 덮어써지던 버그 수정(`dedupeTableNames`), 적재 즉시 첫 시트 자동 미리보기, 시트 전환 칩·원클릭 추천 SQL 5종·클릭 집계 빌더(`buildSmartRecipes`, `buildGuidedGroupQuery`) 추가 및 `?v=20261212b` 워커/XLSX 캐시 무효화
   - 실 HTTPS 캐시버스트 검증 통과: `sql.css` (`13,670` 바이트), `sql-engine.js` (`47,381` 바이트), `sql.js` (`78,057` 바이트), `xlsx.bundle.js?v=20261212b` (`20,539` 바이트) 모두 `200`, `security_lint.sh` 0건 통과
+- **데이터 정리 · 헤더 가공 스튜디오 추가 (`2026-12-12T01:36+09:00`)**:
+  - `entry-xlsx.mjs` → `xlsx.bundle.js` (`21,267` 바이트, `MANIFEST.json` SHA-256 일치): `summary_상세` 상단 `합계/0/true` 행을 건너뛰는 25행 스캔 헤더 감지기 및 원본 `rawMatrix`/`headerRowIndex` 보존
+  - `sql-engine.js`: `extractHeadersFromMatrix`(2줄 병합 헤더 수평 전개), `applyPrepRecipeToMatrix`(헤더 행 지정·컬럼명 변경·빈 열 제외·합계/소계 행 제거·숫자 콤마/원/괄호 정제·날짜 정규화·병합셀 아래채움), `mergePreparedDatasets`(동일 양식 다중 시트 `시트명` 포함 일괄 통합) 구현
+  - `sql.css` · `sql.js`: **「🛠 헤더 · 데이터 정리 (시트 통합)」** 스튜디오 모달(1~12행 원시 행 선택 · 컬럼 일괄 정제 · 같은 열 개수 시트 자동 체크 합치기 · 5행 미리보기 · 덮어쓰기/`stg_*` 새 테이블 생성) 추가
+  - 실 HTTPS 캐시버스트 검증 통과: `sql.css` (`15,250` 바이트), `sql-engine.js` (`54,767` 바이트), `sql.js` (`101,522` 바이트), `xlsx.bundle.js?v=20261212c` (`21,267` 바이트) 모두 `200`, `security_lint.sh` 0건 통과

@@ -135,32 +135,63 @@ function parseWorkbookSheets(files) {
   return sheets;
 }
 
+const SUMMARY_TOKENS = new Set(['합계', '소계', '총계', '월계', '누계', 'total', 'subtotal']);
+
 function countNonEmptyCells(rowArr) {
   let nonEmpty = 0;
-  let stringLike = 0;
+  let numericCount = 0;
+  let headerCandidateStrings = 0;
+  let hasSummaryToken = false;
   for (let i = 0; i < (rowArr || []).length; i += 1) {
     const s = String(rowArr[i] ?? '').trim();
     if (!s) continue;
     nonEmpty += 1;
-    if (!/^-?\d+(?:\.\d+)?$/.test(s.replace(/,/g, ''))) {
-      stringLike += 1;
+    const lower = s.toLowerCase();
+    if (lower === 'true' || lower === 'false') {
+      continue;
+    }
+    if (SUMMARY_TOKENS.has(lower)) {
+      hasSummaryToken = true;
+      continue;
+    }
+    if (/^-?\d+(?:\.\d+)?$/.test(s.replace(/,/g, ''))) {
+      numericCount += 1;
+    } else if (s.length <= 40) {
+      headerCandidateStrings += 1;
     }
   }
-  return { nonEmpty, stringLike };
+  return { nonEmpty, numericCount, headerCandidateStrings, hasSummaryToken };
 }
 
 function detectHeaderRowIndex(matrix) {
   if (!Array.isArray(matrix) || matrix.length <= 1) return 0;
-  const firstStats = countNonEmptyCells(matrix[0]);
-  if (firstStats.nonEmpty > 2) return 0;
-  const scanLimit = Math.min(10, matrix.length);
-  for (let r = 1; r < scanLimit; r += 1) {
-    const stats = countNonEmptyCells(matrix[r]);
-    if (stats.nonEmpty >= 3 && stats.stringLike >= 2 && stats.nonEmpty >= firstStats.nonEmpty + 2) {
-      return r;
+  const scanLimit = Math.min(25, matrix.length);
+  const scored = [];
+  for (let r = 0; r < scanLimit; r += 1) {
+    const st = countNonEmptyCells(matrix[r]);
+    let score = st.headerCandidateStrings;
+    if (st.hasSummaryToken && st.numericCount >= Math.max(1, st.headerCandidateStrings)) {
+      score -= 4;
+    }
+    scored.push({ r, st, score });
+  }
+  const row0 = scored[0];
+  let best = row0;
+  for (let i = 1; i < scored.length; i += 1) {
+    if (scored[i].score > best.score) {
+      best = scored[i];
     }
   }
-  return 0;
+  if (best.r === 0) return 0;
+  if (best.st.headerCandidateStrings < 3) return 0;
+  if (
+    row0.st.headerCandidateStrings >= 3 &&
+    row0.score > 0 &&
+    best.st.headerCandidateStrings < row0.st.headerCandidateStrings + 2
+  ) {
+    return 0;
+  }
+  return best.r;
 }
 
 function parseWorksheet(xmlBytes, sharedStrings, dateStyleIndices) {
@@ -214,8 +245,11 @@ function parseWorksheet(xmlBytes, sharedStrings, dateStyleIndices) {
   }
 
   if (matrix.length === 0) {
-    return { headers: [], rows: [] };
+    return { headers: [], rows: [], headerRowIndex: 0, rawMatrix: [] };
   }
+  const rawMatrix = matrix.map((r) =>
+    Array.from({ length: maxCols }, (_, c) => (r[c] !== undefined ? String(r[c]) : '')),
+  );
   const hIdx = detectHeaderRowIndex(matrix);
   const rawHeaders = matrix[hIdx];
   let dataCols = 0;
@@ -226,7 +260,7 @@ function parseWorksheet(xmlBytes, sharedStrings, dateStyleIndices) {
   const headers = [];
   const seen = new Map();
   for (let c = 0; c < dataCols; c += 1) {
-    const base = String(rawHeaders[c] ?? '').trim() || `col_${c + 1}`;
+    const base = String(rawHeaders[c] ?? '').trim().replace(/\s+/g, ' ') || `col_${c + 1}`;
     const count = seen.get(base) || 0;
     seen.set(base, count + 1);
     headers.push(count === 0 ? base : `${base}_${count + 1}`);
@@ -239,7 +273,7 @@ function parseWorksheet(xmlBytes, sharedStrings, dateStyleIndices) {
     }
     rows.push(rec);
   }
-  return { headers, rows };
+  return { headers, rows, headerRowIndex: hIdx, rawMatrix };
 }
 
 function readXlsxBuffer(uint8Array) {
@@ -256,7 +290,13 @@ function readXlsxBuffer(uint8Array) {
   const sheetDefs = parseWorkbookSheets(files);
   const sheets = sheetDefs.map((s) => {
     const parsed = parseWorksheet(files[s.path], sharedStrings, dateStyles);
-    return { name: s.name, headers: parsed.headers, rows: parsed.rows };
+    return {
+      name: s.name,
+      headers: parsed.headers,
+      rows: parsed.rows,
+      headerRowIndex: parsed.headerRowIndex,
+      rawMatrix: parsed.rawMatrix,
+    };
   });
   return { sheets };
 }

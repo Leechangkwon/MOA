@@ -955,7 +955,7 @@
       if (!this.initPromise) {
         this.initPromise = (async () => {
           if (!window.MoaDuckDB) {
-            await loadScriptOnce(`${this.vendorBase}/duckdb-bundle.js?v=20261212b`);
+            await loadScriptOnce(`${this.vendorBase}/duckdb-bundle.js?v=20261212c`);
           }
           if (!window.MoaDuckDB) {
             throw new Error('DuckDB-Wasm 번들을 초기화할 수 없습니다');
@@ -970,7 +970,7 @@
 
     async ensureXlsxReady() {
       if (!window.MoaXlsx) {
-        await loadScriptOnce(`${this.vendorBase}/xlsx.bundle.js?v=20261212b`);
+        await loadScriptOnce(`${this.vendorBase}/xlsx.bundle.js?v=20261212c`);
       }
       if (!window.MoaXlsx) {
         throw new Error('XLSX 파서를 불러오지 못했습니다');
@@ -987,6 +987,10 @@
       await this.conn.query(
         `CREATE OR REPLACE TABLE ${quoteIdent(safeName)} AS SELECT * FROM read_csv_auto('${virtFile.replace(/'/g, "''")}', header=true, all_varchar=false, sample_size=2000)`,
       );
+      const rawMatrix =
+        Array.isArray(meta?.rawMatrix) && meta.rawMatrix.length > 0
+          ? meta.rawMatrix
+          : [headers, ...rows.map((r) => headers.map((h) => String(r[h] ?? '')))];
       const info = {
         name: safeName,
         sourceName: meta?.sourceName || safeName,
@@ -996,6 +1000,8 @@
         hasUnmaskedPhi: Boolean(meta?.hasUnmaskedPhi),
         maskedColumns: Number(meta?.maskedColumns || 0),
         sampleRows: rows.slice(0, 50),
+        rawMatrix,
+        headerRowIndex: Number(meta?.headerRowIndex || 0),
       };
       this.tables.set(safeName, info);
       return info;
@@ -1252,6 +1258,226 @@
     }
   }
 
+  const PREP_SUBTOTAL_TOKENS = new Set(['합계', '소계', '총계', '월계', '누계', 'total', 'subtotal']);
+
+  function cleanHeaderCellText(v) {
+    return String(v ?? '')
+      .replace(/\r?\n+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function extractHeadersFromMatrix(rawMatrix, headerRowIdx, mergeTwoRowHeader) {
+    if (!Array.isArray(rawMatrix) || rawMatrix.length === 0) {
+      return { columns: [], dataStartIdx: 0 };
+    }
+    const hIdx = Math.min(Math.max(Number(headerRowIdx) || 0, 0), rawMatrix.length - 1);
+    const useTwoRow = Boolean(mergeTwoRowHeader) && hIdx + 1 < rawMatrix.length;
+    const dataStartIdx = useTwoRow ? hIdx + 2 : hIdx + 1;
+    let maxCols = 0;
+    for (let r = hIdx; r < rawMatrix.length; r += 1) {
+      if ((rawMatrix[r] || []).length > maxCols) maxCols = rawMatrix[r].length;
+    }
+    if (maxCols === 0) maxCols = (rawMatrix[hIdx] || []).length;
+
+    const rowTop = rawMatrix[hIdx] || [];
+    const rowSub = useTwoRow ? rawMatrix[hIdx + 1] || [] : [];
+    const rawNames = [];
+    let lastParent = '';
+    for (let c = 0; c < maxCols; c += 1) {
+      const top = cleanHeaderCellText(rowTop[c]);
+      if (useTwoRow) {
+        const sub = cleanHeaderCellText(rowSub[c]);
+        if (top) lastParent = top;
+        if (top && sub) {
+          rawNames.push(top === sub ? top : `${top}_${sub}`);
+        } else if (!top && sub) {
+          rawNames.push(lastParent ? `${lastParent}_${sub}` : sub);
+        } else if (top) {
+          rawNames.push(top);
+        } else {
+          lastParent = '';
+          rawNames.push('');
+        }
+      } else {
+        rawNames.push(top);
+      }
+    }
+
+    const seen = new Map();
+    const columns = [];
+    for (let c = 0; c < maxCols; c += 1) {
+      const rawName = rawNames[c];
+      const base = rawName || `col_${c + 1}`;
+      const cnt = seen.get(base) || 0;
+      seen.set(base, cnt + 1);
+      const uniqueName = cnt === 0 ? base : `${base}_${cnt + 1}`;
+      const samples = [];
+      let allEmpty = true;
+      for (let r = dataStartIdx; r < rawMatrix.length; r += 1) {
+        const val = String(rawMatrix[r]?.[c] ?? '').trim();
+        if (val !== '') {
+          allEmpty = false;
+          if (samples.length < 2) samples.push(val);
+        }
+      }
+      columns.push({
+        index: c,
+        name: uniqueName,
+        isAutoCol: !rawName,
+        isAllEmpty: allEmpty,
+        samples,
+      });
+    }
+    return { columns, dataStartIdx };
+  }
+
+  function cleanNumericCell(raw) {
+    let s = String(raw ?? '').trim();
+    if (!s) return '';
+    let neg = false;
+    if (/^\(.*\)$/.test(s)) {
+      neg = true;
+      s = s.slice(1, -1).trim();
+    }
+    s = s.replace(/[₩원,\s]/g, '');
+    if (!/^-?\d+(?:\.\d+)?$/.test(s)) return '';
+    if (neg && !s.startsWith('-')) s = `-${s}`;
+    return s;
+  }
+
+  function cleanDateCell(raw) {
+    const s = String(raw ?? '').trim();
+    if (!s) return '';
+    const m4 = /^(\d{4})[./-](\d{1,2})[./-](\d{1,2})/.exec(s);
+    if (m4) {
+      return `${m4[1]}-${m4[2].padStart(2, '0')}-${m4[3].padStart(2, '0')}`;
+    }
+    const m2 = /^(\d{2})[./-](\d{1,2})[./-](\d{1,2})$/.exec(s);
+    if (m2) {
+      return `20${m2[1]}-${m2[2].padStart(2, '0')}-${m2[3].padStart(2, '0')}`;
+    }
+    return s;
+  }
+
+  function applyPrepRecipeToMatrix(rawMatrix, recipe, sourceSheetName) {
+    const rec = recipe || {};
+    const { columns: detected, dataStartIdx } = extractHeadersFromMatrix(
+      rawMatrix,
+      rec.headerRowIdx,
+      rec.mergeTwoRowHeader,
+    );
+    const colOverrides = new Map((rec.columns || []).map((c) => [c.index, c]));
+    const activeSpecs = [];
+    const outSeen = new Map();
+    for (const d of detected) {
+      const ov = colOverrides.get(d.index);
+      const include = ov ? ov.include !== false : true;
+      if (!include) continue;
+      const desired = cleanHeaderCellText(ov?.name ?? d.name) || d.name;
+      const cnt = outSeen.get(desired) || 0;
+      outSeen.set(desired, cnt + 1);
+      const finalName = cnt === 0 ? desired : `${desired}_${cnt + 1}`;
+      activeSpecs.push({
+        index: d.index,
+        name: finalName,
+        castType: ov?.castType || 'auto',
+        fillDown: Boolean(ov?.fillDown),
+      });
+    }
+
+    const dropBlankRows = rec.dropBlankRows !== false;
+    const dropSubtotalRows = rec.dropSubtotalRows !== false;
+    const requireNonEmptyCol = String(rec.requireNonEmptyCol || '').trim();
+    const addSourceSheetCol = Boolean(rec.addSourceSheetCol);
+    const outHeaders = addSourceSheetCol
+      ? ['시트명', ...activeSpecs.map((s) => s.name)]
+      : activeSpecs.map((s) => s.name);
+
+    const outRows = [];
+    const prevFill = new Map();
+    let removedSubtotalCount = 0;
+    let removedBlankCount = 0;
+
+    for (let r = dataStartIdx; r < (rawMatrix || []).length; r += 1) {
+      const rawRow = rawMatrix[r] || [];
+      let allEmpty = true;
+      const nonEmptyHead = [];
+      for (let i = 0; i < activeSpecs.length; i += 1) {
+        const val = String(rawRow[activeSpecs[i].index] ?? '').trim();
+        if (val !== '') {
+          allEmpty = false;
+          if (nonEmptyHead.length < 6) nonEmptyHead.push(val.toLowerCase());
+        }
+      }
+      if (allEmpty) {
+        if (dropBlankRows) {
+          removedBlankCount += 1;
+          continue;
+        }
+      }
+      if (dropSubtotalRows && nonEmptyHead.some((t) => PREP_SUBTOTAL_TOKENS.has(t))) {
+        removedSubtotalCount += 1;
+        continue;
+      }
+
+      const rowObj = {};
+      if (addSourceSheetCol) rowObj['시트명'] = String(sourceSheetName || '');
+      for (const spec of activeSpecs) {
+        let cell = String(rawRow[spec.index] ?? '').trim();
+        if (spec.fillDown) {
+          if (cell === '' && !allEmpty && prevFill.has(spec.index)) {
+            cell = prevFill.get(spec.index);
+          } else if (cell !== '') {
+            prevFill.set(spec.index, cell);
+          }
+        }
+        if (spec.castType === 'number') {
+          cell = cleanNumericCell(cell);
+        } else if (spec.castType === 'date') {
+          cell = cleanDateCell(cell);
+        }
+        rowObj[spec.name] = cell;
+      }
+      if (requireNonEmptyCol && String(rowObj[requireNonEmptyCol] ?? '').trim() === '') {
+        removedBlankCount += 1;
+        continue;
+      }
+      outRows.push(rowObj);
+    }
+
+    return {
+      headers: outHeaders,
+      rows: outRows,
+      removedSubtotalCount,
+      removedBlankCount,
+    };
+  }
+
+  function mergePreparedDatasets(preparedList) {
+    const headers = [];
+    const seen = new Set();
+    for (const ds of preparedList || []) {
+      for (const h of ds.headers || []) {
+        if (!seen.has(h)) {
+          seen.add(h);
+          headers.push(h);
+        }
+      }
+    }
+    const rows = [];
+    for (const ds of preparedList || []) {
+      for (const r of ds.rows || []) {
+        const rec = {};
+        for (const h of headers) {
+          rec[h] = r[h] !== undefined ? r[h] : '';
+        }
+        rows.push(rec);
+      }
+    }
+    return { headers, rows };
+  }
+
   const exported = {
     scanPhi,
     applyPhiPolicy,
@@ -1263,6 +1489,9 @@
     dedupeTableNames,
     quoteIdent,
     profileTable,
+    extractHeadersFromMatrix,
+    applyPrepRecipeToMatrix,
+    mergePreparedDatasets,
     buildSmartRecipes,
     buildGuidedGroupQuery,
     extractParams,

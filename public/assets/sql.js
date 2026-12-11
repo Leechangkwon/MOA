@@ -344,10 +344,16 @@
                   maskedColumns: 0,
                   droppedColumns: 0,
                 };
+            const preservedRaw =
+              !dec && Array.isArray(ds.rawMatrix) && ds.rawMatrix.length > 0
+                ? ds.rawMatrix
+                : undefined;
             const regInfo = await localEngine.registerTableFromRows(ds.tableName, applied.headers, applied.rows, {
               sourceName: ds.sourceName,
               hasUnmaskedPhi: applied.hasUnmaskedPhi,
               maskedColumns: applied.maskedColumns,
+              rawMatrix: preservedRaw,
+              headerRowIndex: preservedRaw ? ds.headerRowIndex : 0,
             });
             if (!firstTable) firstTable = regInfo.name;
             loaded += 1;
@@ -406,6 +412,8 @@
             sourceName: `${filename} [${s.name}]`,
             headers: s.headers,
             rows: s.rows,
+            rawMatrix: s.rawMatrix,
+            headerRowIndex: s.headerRowIndex,
           }));
           await ingestParsedDatasets(datasets);
         } catch (err) {
@@ -444,6 +452,565 @@
           rows: parsed.rows,
         },
       ]);
+    }
+
+    function openDataPrepDialog(targetTableName) {
+      const baseInfo =
+        localEngine.tables.get(targetTableName) ||
+        localEngine.tables.get(state.activeTableName) ||
+        Array.from(localEngine.tables.values())[0];
+      if (!baseInfo) {
+        setStatus('정리할 테이블이 없습니다. 먼저 파일을 올려주세요.', true);
+        return;
+      }
+
+      const rawMatrix =
+        Array.isArray(baseInfo.rawMatrix) && baseInfo.rawMatrix.length > 0
+          ? baseInfo.rawMatrix
+          : [baseInfo.headers];
+      const baseRawColCount = (rawMatrix[0] || []).length;
+
+      const prep = {
+        headerRowIdx: Math.min(Math.max(Number(baseInfo.headerRowIndex || 0), 0), Math.max(rawMatrix.length - 1, 0)),
+        mergeTwoRowHeader: false,
+        dropBlankRows: true,
+        dropSubtotalRows: true,
+        requireNonEmptyCol: '',
+        addSourceSheetCol: false,
+        selectedTables: new Set([baseInfo.name]),
+        targetName: Engine.normalizeTableName(`stg_${baseInfo.name}`),
+        columns: [],
+      };
+
+      const rebuildColumnSpecs = () => {
+        const extracted = Engine.extractHeadersFromMatrix(
+          rawMatrix,
+          prep.headerRowIdx,
+          prep.mergeTwoRowHeader,
+        );
+        prep.columns = extracted.columns.map((c) => ({
+          index: c.index,
+          include: !c.isAllEmpty,
+          name: c.name,
+          origName: c.name,
+          isAutoCol: c.isAutoCol,
+          isAllEmpty: c.isAllEmpty,
+          samples: c.samples,
+          castType: 'auto',
+          fillDown: false,
+        }));
+      };
+      rebuildColumnSpecs();
+
+      const dlg = el('dialog', {
+        className: 'sql-dialog sql-dialog--wide',
+        'aria-label': '헤더 · 데이터 정리 (Data Prep)',
+      });
+      const bodyWrap = el('div', { className: 'sql-dialog__body' });
+      const footWrap = el('div', { className: 'sql-prep-foot' });
+
+      const close = () => {
+        if (dlg.open) dlg.close();
+        dlg.remove();
+      };
+
+      const renderDialogContents = () => {
+        clearNode(bodyWrap);
+        clearNode(footWrap);
+
+        // 1. Header row selector (first 12 raw rows, first 10 columns)
+        const rawSec = el('div', { className: 'sql-prep-section' }, [
+          el('div', { className: 'sql-panel__head' }, [
+            el('h4', {
+              className: 'sql-prep-section__title',
+              text: `1. 헤더 행 선택 (현재 ${prep.headerRowIdx + 1}행이 컬럼 이름 · 위쪽 행은 자동 제외)`,
+            }),
+            el('label', { className: 'sql-checkbox' }, [
+              el('input', {
+                type: 'checkbox',
+                checked: prep.mergeTwoRowHeader,
+                onChange: (e) => {
+                  prep.mergeTwoRowHeader = e.target.checked;
+                  rebuildColumnSpecs();
+                  renderDialogContents();
+                },
+              }),
+              el('span', { text: '다음 행과 2줄 병합 헤더로 합치기 (예: 기초재고 + 수량 → 기초재고_수량)' }),
+            ]),
+          ]),
+        ]);
+
+        const rawTbl = el('table', { className: 'sql-grid' });
+        const previewColCap = Math.min(10, Math.max(baseRawColCount, 1));
+        const rawHeadRow = el('tr', null, [
+          el('th', { text: '행' }),
+          el('th', { text: '선택' }),
+          ...Array.from({ length: previewColCap }, (_, ci) => el('th', { text: `열${ci + 1}` })),
+        ]);
+        rawTbl.appendChild(el('thead', null, [rawHeadRow]));
+        const rawTbody = el('tbody');
+        const scanRows = Math.min(12, rawMatrix.length);
+        for (let r = 0; r < scanRows; r += 1) {
+          const isHeader =
+            r === prep.headerRowIdx || (prep.mergeTwoRowHeader && r === prep.headerRowIdx + 1);
+          const isSkipped = r < prep.headerRowIdx;
+          const rowCls = isHeader
+            ? 'sql-prep-raw-row is-selected-header'
+            : isSkipped
+              ? 'sql-prep-raw-row is-skipped-row'
+              : 'sql-prep-raw-row';
+          rawTbody.appendChild(
+            el('tr', { className: rowCls }, [
+              el('td', { text: `${r + 1}행` }),
+              el('td', null, [
+                el('button', {
+                  type: 'button',
+                  className: `btn ${r === prep.headerRowIdx ? '' : 'btn--quiet'} sql-btn-sm`,
+                  text: r === prep.headerRowIdx ? '현재 헤더' : isSkipped ? '헤더로' : '이 행을 헤더로',
+                  onClick: () => {
+                    prep.headerRowIdx = r;
+                    rebuildColumnSpecs();
+                    renderDialogContents();
+                  },
+                }),
+              ]),
+              ...Array.from({ length: previewColCap }, (_, ci) =>
+                el('td', { text: String(rawMatrix[r]?.[ci] ?? '').slice(0, 28) }),
+              ),
+            ]),
+          );
+        }
+        rawTbl.appendChild(rawTbody);
+        rawSec.appendChild(el('div', { className: 'sql-prep-raw-wrap' }, [rawTbl]));
+        bodyWrap.appendChild(rawSec);
+
+        // 2. Column rename / exclude / type-cast / fill-down
+        const colSec = el('div', { className: 'sql-prep-section' }, [
+          el('div', { className: 'sql-panel__head' }, [
+            el('h4', { className: 'sql-prep-section__title', text: '2. 컬럼 이름 변경 · 빈 열 제외 · 숫자/날짜/병합셀 정제' }),
+            el('div', { className: 'sql-toolbar__group' }, [
+              el('button', {
+                type: 'button',
+                className: 'btn btn--quiet sql-btn-sm',
+                text: '완전 빈 열 제외',
+                onClick: () => {
+                  for (const c of prep.columns) {
+                    if (c.isAllEmpty) c.include = false;
+                  }
+                  renderDialogContents();
+                },
+              }),
+              el('button', {
+                type: 'button',
+                className: 'btn btn--quiet sql-btn-sm',
+                text: '이름없는 col_* 제외',
+                onClick: () => {
+                  for (const c of prep.columns) {
+                    if (c.isAutoCol) c.include = false;
+                  }
+                  renderDialogContents();
+                },
+              }),
+              el('button', {
+                type: 'button',
+                className: 'btn btn--quiet sql-btn-sm',
+                text: '전체 선택',
+                onClick: () => {
+                  for (const c of prep.columns) c.include = true;
+                  renderDialogContents();
+                },
+              }),
+              el('button', {
+                type: 'button',
+                className: 'btn btn--quiet sql-btn-sm',
+                text: '숫자열 콤마·원 자동정제',
+                onClick: () => {
+                  for (const c of prep.columns) {
+                    if (!c.include || !c.samples.length) continue;
+                    const looksNum = c.samples.every((s) =>
+                      /^[\s(₩-]*[\d,]+(?:\.\d+)?[\s)원]*$/.test(String(s).trim()),
+                    );
+                    if (looksNum) c.castType = 'number';
+                  }
+                  renderDialogContents();
+                },
+              }),
+            ]),
+          ]),
+        ]);
+
+        const colTbl = el('table', { className: 'sql-grid' });
+        colTbl.appendChild(
+          el('thead', null, [
+            el('tr', null, [
+              el('th', { text: '포함' }),
+              el('th', { text: '원본 열 · 샘플' }),
+              el('th', { text: '새 컬럼명' }),
+              el('th', { text: '타입 정제' }),
+              el('th', { text: '병합셀 아래채움' }),
+            ]),
+          ]),
+        );
+        const colTbody = el('tbody');
+        for (const c of prep.columns) {
+          const nameIn = el('input', {
+            type: 'text',
+            className: 'sql-input',
+            value: c.name,
+            onInput: (e) => {
+              c.name = e.target.value;
+            },
+            onBlur: () => renderPreviewOnly(),
+          });
+          const castSel = el(
+            'select',
+            {
+              className: 'sql-select',
+              onChange: (e) => {
+                c.castType = e.target.value;
+                renderPreviewOnly();
+              },
+            },
+            [
+              ['auto', '자동'],
+              ['number', '숫자 (콤마·원 제거)'],
+              ['text', '문자 (공백 정리)'],
+              ['date', '날짜 (YYYY-MM-DD)'],
+            ].map(([k, lbl]) => el('option', { value: k, text: lbl, selected: c.castType === k })),
+          );
+          colTbody.appendChild(
+            el('tr', null, [
+              el('td', null, [
+                el('input', {
+                  type: 'checkbox',
+                  checked: c.include,
+                  'aria-label': `${c.origName} 포함`,
+                  onChange: (e) => {
+                    c.include = e.target.checked;
+                    renderPreviewOnly();
+                  },
+                }),
+              ]),
+              el('td', null, [
+                el('div', { text: c.origName }),
+                el('div', {
+                  className: 'sql-prep-sample',
+                  text: c.isAllEmpty ? '(모두 빈칸)' : c.samples.join(' / ').slice(0, 42),
+                }),
+              ]),
+              el('td', null, [nameIn]),
+              el('td', null, [castSel]),
+              el('td', null, [
+                el('input', {
+                  type: 'checkbox',
+                  checked: c.fillDown,
+                  'aria-label': `${c.origName} 아래채움`,
+                  onChange: (e) => {
+                    c.fillDown = e.target.checked;
+                    renderPreviewOnly();
+                  },
+                }),
+              ]),
+            ]),
+          );
+        }
+        colTbl.appendChild(colTbody);
+        colSec.appendChild(el('div', { className: 'sql-prep-cols-wrap' }, [colTbl]));
+        bodyWrap.appendChild(colSec);
+
+        // 3. Row cleanup & multi-sheet merge
+        const includedNames = prep.columns.filter((c) => c.include).map((c) => c.name);
+        const rowSec = el('div', { className: 'sql-prep-section' }, [
+          el('h4', { className: 'sql-prep-section__title', text: '3. 불필요한 행 제거 & 같은 양식 시트 일괄 합치기' }),
+          el('div', { className: 'sql-toolbar' }, [
+            el('div', { className: 'sql-toolbar__group' }, [
+              el('label', { className: 'sql-checkbox' }, [
+                el('input', {
+                  type: 'checkbox',
+                  checked: prep.dropBlankRows,
+                  onChange: (e) => {
+                    prep.dropBlankRows = e.target.checked;
+                    renderPreviewOnly();
+                  },
+                }),
+                el('span', { text: '빈 행 자동 제거' }),
+              ]),
+              el('label', { className: 'sql-checkbox' }, [
+                el('input', {
+                  type: 'checkbox',
+                  checked: prep.dropSubtotalRows,
+                  onChange: (e) => {
+                    prep.dropSubtotalRows = e.target.checked;
+                    renderPreviewOnly();
+                  },
+                }),
+                el('span', { text: "'합계 · 소계 · 총계' 요약 행 자동 제거" }),
+              ]),
+            ]),
+            el('div', { className: 'sql-toolbar__group' }, [
+              el('span', { className: 'sql-prep-sample', text: '필수값 기준 열:' }),
+              el(
+                'select',
+                {
+                  className: 'sql-select',
+                  onChange: (e) => {
+                    prep.requireNonEmptyCol = e.target.value;
+                    renderPreviewOnly();
+                  },
+                },
+                [
+                  el('option', { value: '', text: '제한 없음', selected: prep.requireNonEmptyCol === '' }),
+                  ...includedNames.map((nm) =>
+                    el('option', { value: nm, text: nm, selected: prep.requireNonEmptyCol === nm }),
+                  ),
+                ],
+              ),
+            ]),
+          ]),
+        ]);
+
+        if (localEngine.tables.size > 1) {
+          const allTbls = Array.from(localEngine.tables.values());
+          const sameColCount = allTbls.filter(
+            (t) => (t.rawMatrix?.[0] || t.headers).length === baseRawColCount,
+          ).length;
+          rowSec.appendChild(
+            el('div', { className: 'sql-toolbar' }, [
+              el('div', { className: 'sql-toolbar__group' }, [
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn--quiet sql-btn-sm',
+                  text: `같은 열 개수(${baseRawColCount}열) 시트 ${sameColCount}개 자동 체크`,
+                  onClick: () => {
+                    prep.selectedTables = new Set(
+                      allTbls
+                        .filter((t) => (t.rawMatrix?.[0] || t.headers).length === baseRawColCount)
+                        .map((t) => t.name),
+                    );
+                    if (prep.selectedTables.size > 1) {
+                      prep.addSourceSheetCol = true;
+                      if (prep.targetName === Engine.normalizeTableName(`stg_${baseInfo.name}`)) {
+                        prep.targetName = 'stg_통합_시트';
+                      }
+                    }
+                    renderDialogContents();
+                  },
+                }),
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn--quiet sql-btn-sm',
+                  text: '현재 시트만 선택',
+                  onClick: () => {
+                    prep.selectedTables = new Set([baseInfo.name]);
+                    prep.addSourceSheetCol = false;
+                    renderDialogContents();
+                  },
+                }),
+              ]),
+              el('label', { className: 'sql-checkbox' }, [
+                el('input', {
+                  type: 'checkbox',
+                  checked: prep.addSourceSheetCol,
+                  onChange: (e) => {
+                    prep.addSourceSheetCol = e.target.checked;
+                    renderPreviewOnly();
+                  },
+                }),
+                el('span', { text: "'시트명' 구분 컬럼 자동 추가" }),
+              ]),
+            ]),
+          );
+          const sheetsGrid = el('div', { className: 'sql-prep-sheets-grid' });
+          for (const t of allTbls) {
+            const colCnt = (t.rawMatrix?.[0] || t.headers).length;
+            sheetsGrid.appendChild(
+              el('label', { className: 'sql-checkbox' }, [
+                el('input', {
+                  type: 'checkbox',
+                  checked: prep.selectedTables.has(t.name),
+                  onChange: (e) => {
+                    if (e.target.checked) prep.selectedTables.add(t.name);
+                    else if (prep.selectedTables.size > 1) prep.selectedTables.delete(t.name);
+                    if (prep.selectedTables.size > 1) prep.addSourceSheetCol = true;
+                    renderDialogContents();
+                  },
+                }),
+                el('span', { text: `${t.name} (${t.rowCount}행 · ${colCnt}열)` }),
+              ]),
+            );
+          }
+          rowSec.appendChild(sheetsGrid);
+        }
+        bodyWrap.appendChild(rowSec);
+
+        // 4. Live 5-row result preview
+        const previewSec = el('div', { className: 'sql-prep-section' });
+        bodyWrap.appendChild(previewSec);
+
+        const renderPreviewOnly = () => {
+          clearNode(previewSec);
+          const recipe = {
+            headerRowIdx: prep.headerRowIdx,
+            mergeTwoRowHeader: prep.mergeTwoRowHeader,
+            dropBlankRows: prep.dropBlankRows,
+            dropSubtotalRows: prep.dropSubtotalRows,
+            requireNonEmptyCol: prep.requireNonEmptyCol,
+            addSourceSheetCol: prep.addSourceSheetCol,
+            columns: prep.columns,
+          };
+          const selectedList = Array.from(prep.selectedTables)
+            .map((nm) => localEngine.tables.get(nm))
+            .filter(Boolean);
+          const preparedParts = selectedList.map((tbl) =>
+            Engine.applyPrepRecipeToMatrix(
+              tbl.rawMatrix || [tbl.headers],
+              recipe,
+              tbl.name,
+            ),
+          );
+          const merged =
+            preparedParts.length > 1
+              ? Engine.mergePreparedDatasets(preparedParts)
+              : preparedParts[0] || { headers: [], rows: [], removedSubtotalCount: 0, removedBlankCount: 0 };
+          const totalSub = preparedParts.reduce((s, p) => s + (p.removedSubtotalCount || 0), 0);
+          const totalBlank = preparedParts.reduce((s, p) => s + (p.removedBlankCount || 0), 0);
+
+          previewSec.appendChild(
+            el('div', { className: 'sql-panel__head' }, [
+              el('h4', { className: 'sql-prep-section__title', text: '4. 정제 결과 미리보기 (상위 5행)' }),
+              el('span', {
+                className: 'sql-pill sql-pill--ok',
+                text: `${selectedList.length}개 시트 · ${merged.rows.length.toLocaleString()}행 · ${merged.headers.length}열 (합계/소계 ${totalSub}행 · 빈행 ${totalBlank}행 제거)`,
+              }),
+            ]),
+          );
+          const pTbl = el('table', { className: 'sql-grid' });
+          pTbl.appendChild(
+            el('thead', null, [
+              el('tr', null, merged.headers.map((h) => el('th', { text: h }))),
+            ]),
+          );
+          const pBody = el('tbody');
+          for (const row of merged.rows.slice(0, 5)) {
+            pBody.appendChild(
+              el('tr', null, merged.headers.map((h) => el('td', { text: String(row[h] ?? '') }))),
+            );
+          }
+          pTbl.appendChild(pBody);
+          previewSec.appendChild(el('div', { className: 'sql-prep-preview-wrap' }, [pTbl]));
+        };
+        renderPreviewOnly();
+
+        // Footer controls
+        const targetIn = el('input', {
+          type: 'text',
+          className: 'sql-input',
+          value: prep.targetName,
+          placeholder: '새 테이블 이름',
+          onInput: (e) => {
+            prep.targetName = e.target.value;
+          },
+        });
+        const executePrep = async (overwriteBase) => {
+          const recipe = {
+            headerRowIdx: prep.headerRowIdx,
+            mergeTwoRowHeader: prep.mergeTwoRowHeader,
+            dropBlankRows: prep.dropBlankRows,
+            dropSubtotalRows: prep.dropSubtotalRows,
+            requireNonEmptyCol: prep.requireNonEmptyCol,
+            addSourceSheetCol: prep.addSourceSheetCol,
+            columns: prep.columns,
+          };
+          const selectedList = Array.from(prep.selectedTables)
+            .map((nm) => localEngine.tables.get(nm))
+            .filter(Boolean);
+          if (!selectedList.length) return;
+          const preparedParts = selectedList.map((tbl) =>
+            Engine.applyPrepRecipeToMatrix(
+              tbl.rawMatrix || [tbl.headers],
+              recipe,
+              tbl.name,
+            ),
+          );
+          const finalData =
+            preparedParts.length > 1
+              ? Engine.mergePreparedDatasets(preparedParts)
+              : preparedParts[0];
+          if (!finalData.headers.length) {
+            setStatus('포함된 컬럼이 없습니다. 최소 1개 컬럼을 체크해 주세요.', true);
+            return;
+          }
+          const destName = overwriteBase
+            ? baseInfo.name
+            : Engine.normalizeTableName(prep.targetName || `stg_${baseInfo.name}`);
+          close();
+          try {
+            const regInfo = await localEngine.registerTableFromRows(
+              destName,
+              finalData.headers,
+              finalData.rows,
+              {
+                sourceName:
+                  selectedList.length > 1
+                    ? `${selectedList.length}개 시트 통합`
+                    : baseInfo.sourceName,
+                rawMatrix: overwriteBase ? rawMatrix : undefined,
+                headerRowIndex: overwriteBase ? prep.headerRowIdx : 0,
+              },
+            );
+            state.engineStatus = `DuckDB-Wasm 활성 (${localEngine.tables.size}개 테이블)`;
+            await selectActiveTableAndPreview(
+              regInfo.name,
+              overwriteBase ? 0 : selectedList.length,
+            );
+            setStatus(
+              `데이터 정리 완료: '${regInfo.name}' (${regInfo.rowCount.toLocaleString()}행 · ${regInfo.headers.length}열) 바로 조회됨`,
+              false,
+            );
+          } catch (err) {
+            setStatus(`정제 테이블 생성 실패: ${err.message}`, true);
+          }
+        };
+
+        footWrap.appendChild(
+          el('div', { className: 'sql-prep-foot__target' }, [
+            el('span', { className: 'sql-prep-sample', text: '새 테이블명:' }),
+            targetIn,
+          ]),
+        );
+        footWrap.appendChild(
+          el('div', { className: 'sql-toolbar__group' }, [
+            el('button', { className: 'btn btn--quiet', type: 'button', text: '취소', onClick: close }),
+            prep.selectedTables.size === 1
+              ? el('button', {
+                  className: 'btn btn--quiet',
+                  type: 'button',
+                  text: `'${baseInfo.name}' 덮어쓰기`,
+                  onClick: () => executePrep(true),
+                })
+              : null,
+            el('button', {
+              className: 'btn',
+              type: 'button',
+              text: prep.selectedTables.size > 1 ? '선택 시트 일괄 정제 · 합쳐서 생성' : '새 정제 테이블 생성 & 조회',
+              onClick: () => executePrep(false),
+            }),
+          ]),
+        );
+      };
+
+      dlg.appendChild(
+        el('div', { className: 'sql-dialog__head' }, [
+          el('h3', { className: 'sql-panel__title', text: `🛠 헤더 · 데이터 정리 (${baseInfo.name})` }),
+          el('button', { className: 'btn btn--quiet sql-btn-sm', type: 'button', text: '닫기', onClick: close }),
+        ]),
+      );
+      dlg.appendChild(bodyWrap);
+      dlg.appendChild(footWrap);
+      renderDialogContents();
+      document.body.appendChild(dlg);
+      if (typeof dlg.showModal === 'function') dlg.showModal();
+      else dlg.setAttribute('open', 'open');
     }
 
     async function handleLocalFiles(fileList) {
@@ -797,6 +1364,12 @@
                 el('button', {
                   className: 'btn btn--quiet sql-btn-sm',
                   type: 'button',
+                  text: '정리',
+                  onClick: () => openDataPrepDialog(info.name),
+                }),
+                el('button', {
+                  className: 'btn btn--quiet sql-btn-sm',
+                  type: 'button',
                   text: expanded ? '접기' : '컬럼',
                   onClick: () => {
                     if (expanded) state.expandedTables.delete(info.name);
@@ -1099,7 +1672,15 @@
         guideBox = el('div', { className: 'sql-guide-box' }, [
           el('div', { className: 'sql-guide-box__head' }, [
             el('strong', { text: `선택된 테이블: ${activeTable.name} (${activeTable.rowCount.toLocaleString()}행 · ${activeTable.headers.length}열)` }),
-            el('span', { className: 'sql-pill sql-pill--info', text: '다른 시트·분석 버튼을 눌러 바로 조회하세요' }),
+            el('div', { className: 'sql-toolbar__group' }, [
+              el('button', {
+                type: 'button',
+                className: 'btn sql-btn-sm',
+                text: '🛠 헤더 · 데이터 정리 (시트 통합)',
+                onClick: () => openDataPrepDialog(activeTable.name),
+              }),
+              el('span', { className: 'sql-pill sql-pill--info', text: '다른 시트·분석 버튼을 눌러 바로 조회하세요' }),
+            ]),
           ]),
           sheetChips,
           recipeRow,
