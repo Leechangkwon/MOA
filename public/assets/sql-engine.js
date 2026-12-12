@@ -9,6 +9,9 @@
     { kind: 'email', label: '이메일', re: /(이메일|email|e_mail)/i, defaultAction: 'mask' },
     { kind: 'address', label: '주소', re: /(주소|address|addr)/i, defaultAction: 'drop' },
     { kind: 'card', label: '카드/계좌번호', re: /(카드번호|계좌번호|card_no|account_no)/i, defaultAction: 'drop' },
+    { kind: 'dob', label: '생년월일', re: /(생년월일|출생일|birth|dob)/i, defaultAction: 'mask' },
+    { kind: 'biz_no', label: '사업자등록번호', re: /(사업자번호|사업자등록번호|biz_no|business_no)/i, defaultAction: 'mask' },
+    { kind: 'clinical', label: '진단/처방정보', re: /(진단명|상병|처방|병명|diagnosis|prescription)/i, defaultAction: 'drop' },
   ];
 
   const RRN_RE = /\b(\d{6})[- ]?([1-4]\d{6})\b/;
@@ -48,24 +51,90 @@
     return sum % 10 === 0;
   }
 
-  function fnv1aHex(str) {
-    let h1 = 0x811c9dc5;
-    let h2 = 0x01000193;
-    for (let i = 0; i < str.length; i += 1) {
-      const c = str.charCodeAt(i);
-      h1 ^= c;
-      h1 = Math.imul(h1, 0x01000193) >>> 0;
-      h2 ^= (c + i) & 0xff;
-      h2 = Math.imul(h2, 0x27d4eb2d) >>> 0;
+  const SHA256_K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ];
+
+  function utf8Bytes(str) {
+    if (typeof TextEncoder !== 'undefined') return Array.from(new TextEncoder().encode(String(str)));
+    const unescaped = unescape(encodeURIComponent(String(str)));
+    const bytes = [];
+    for (let i = 0; i < unescaped.length; i += 1) bytes.push(unescaped.charCodeAt(i));
+    return bytes;
+  }
+
+  function sha256Hex(str) {
+    const bytes = utf8Bytes(str);
+    const bitLen = bytes.length * 8;
+    bytes.push(0x80);
+    while (bytes.length % 64 !== 56) bytes.push(0);
+    const hiLen = Math.floor(bitLen / 0x100000000);
+    const loLen = bitLen >>> 0;
+    for (let s = 24; s >= 0; s -= 8) bytes.push((hiLen >>> s) & 0xff);
+    for (let s = 24; s >= 0; s -= 8) bytes.push((loLen >>> s) & 0xff);
+
+    const h = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    const w = new Array(64);
+    const rotr = (n, x) => (x >>> n) | (x << (32 - n));
+
+    for (let i = 0; i < bytes.length; i += 64) {
+      for (let t = 0; t < 16; t += 1) {
+        w[t] = (bytes[i + t * 4] << 24) | (bytes[i + t * 4 + 1] << 16) | (bytes[i + t * 4 + 2] << 8) | bytes[i + t * 4 + 3];
+      }
+      for (let t = 16; t < 64; t += 1) {
+        const s0 = rotr(7, w[t - 15]) ^ rotr(18, w[t - 15]) ^ (w[t - 15] >>> 3);
+        const s1 = rotr(17, w[t - 2]) ^ rotr(19, w[t - 2]) ^ (w[t - 2] >>> 10);
+        w[t] = (w[t - 16] + s0 + w[t - 7] + s1) | 0;
+      }
+      let [a, b, c, d, e, f, g, hh] = h;
+      for (let t = 0; t < 64; t += 1) {
+        const S1 = rotr(6, e) ^ rotr(11, e) ^ rotr(25, e);
+        const ch = (e & f) ^ (~e & g);
+        const temp1 = (hh + S1 + ch + SHA256_K[t] + w[t]) | 0;
+        const S0 = rotr(2, a) ^ rotr(13, a) ^ rotr(22, a);
+        const maj = (a & b) ^ (a & c) ^ (b & c);
+        const temp2 = (S0 + maj) | 0;
+        hh = g;
+        g = f;
+        f = e;
+        e = (d + temp1) | 0;
+        d = c;
+        c = b;
+        b = a;
+        a = (temp1 + temp2) | 0;
+      }
+      h[0] = (h[0] + a) | 0;
+      h[1] = (h[1] + b) | 0;
+      h[2] = (h[2] + c) | 0;
+      h[3] = (h[3] + d) | 0;
+      h[4] = (h[4] + e) | 0;
+      h[5] = (h[5] + f) | 0;
+      h[6] = (h[6] + g) | 0;
+      h[7] = (h[7] + hh) | 0;
     }
-    return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
+    return h.map((v) => (v >>> 0).toString(16).padStart(8, '0')).join('');
   }
 
   function maskValue(val, kind, salt) {
     const s = String(val ?? '').trim();
     if (!s) return '';
     if (kind === 'hash') {
-      return `id_${fnv1aHex(`${salt || 'moa'}::${s}`).slice(0, 12)}`;
+      return `id_${sha256Hex(`${salt || 'moa'}::${s}`).slice(0, 16)}`;
+    }
+    if (kind === 'dob') {
+      const m = /^(\d{4})/.exec(s.replace(/\D/g, ''));
+      return m ? `${m[1]}-**-**` : '****-**-**';
+    }
+    if (kind === 'biz_no') {
+      const digits = s.replace(/\D/g, '');
+      return digits.length >= 3 ? `${digits.slice(0, 3)}-**-*****` : '***-**-*****';
     }
     if (kind === 'rrn') {
       const m = RRN_RE.exec(s);
@@ -98,7 +167,18 @@
   }
 
   function scanPhi(headers, rows) {
-    const sample = rows.slice(0, 200);
+    let sample;
+    if (rows.length <= 2000) {
+      sample = rows;
+    } else {
+      const picked = rows.slice(0, 500);
+      const midStart = 500;
+      const midEnd = rows.length - 200;
+      const stride = Math.max(1, Math.floor((midEnd - midStart) / 1300));
+      for (let idx = midStart; idx < midEnd; idx += stride) picked.push(rows[idx]);
+      picked.push(...rows.slice(rows.length - 200));
+      sample = picked;
+    }
     const findings = [];
     for (const col of headers) {
       let matched = null;
@@ -324,9 +404,17 @@
     return { headers: headerSet, rows };
   }
 
+  function sanitizeCsvCell(v) {
+    let s = String(v ?? '');
+    if (/^[=@\t\r]/.test(s) || (/^[+-]/.test(s) && !/^[+-]?\d+(?:\.\d+)?$/.test(s.trim()))) {
+      s = `'${s}`;
+    }
+    return s;
+  }
+
   function rowsToCsv(headers, rows) {
     const esc = (v) => {
-      const s = String(v ?? '');
+      const s = sanitizeCsvCell(v);
       if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
       return s;
     };
@@ -519,7 +607,15 @@
     const map = values || {};
     return String(sql || '').replace(/\{\{\s*([A-Za-z0-9_-]{1,48})\s*\}\}/g, (_full, key) => {
       if (map[key] === undefined || map[key] === null) return `{{${key}}}`;
-      return String(map[key]).replace(/'/g, "''");
+      let clean = String(map[key]).replace(/[\u0000-\u001F\u007F]/g, '');
+      if (/(^|_)(month|ym)$/i.test(key)) {
+        const m = /^\d{4}-\d{2}$/.exec(clean.trim());
+        clean = m ? m[0] : clean.replace(/[^0-9-]/g, '').slice(0, 7);
+      } else if (/(^|_)date$/i.test(key)) {
+        const d = /^\d{4}-\d{2}-\d{2}$/.exec(clean.trim());
+        clean = d ? d[0] : clean.replace(/[^0-9-]/g, '').slice(0, 10);
+      }
+      return clean.replace(/'/g, "''");
     });
   }
 
@@ -941,6 +1037,37 @@
     });
   }
 
+  function decodeArrowCellValue(v) {
+    if (v === null || v === undefined) {
+      return '';
+    }
+    if (typeof v === 'bigint') {
+      return v >= -9007199254740991n && v <= 9007199254740991n ? Number(v) : v.toString();
+    }
+    if (ArrayBuffer.isView(v) && !(v instanceof DataView) && v.byteLength === 16) {
+      const dv = new DataView(v.buffer, v.byteOffset, 16);
+      const bi = (dv.getBigInt64(8, true) * 18446744073709551616n) + dv.getBigUint64(0, true);
+      return bi >= -9007199254740991n && bi <= 9007199254740991n ? Number(bi) : bi.toString();
+    }
+    if (
+      ArrayBuffer.isView(v) &&
+      !(v instanceof DataView) &&
+      v.byteLength === 8 &&
+      (v instanceof Int32Array || v instanceof Uint32Array)
+    ) {
+      const dv = new DataView(v.buffer, v.byteOffset, 8);
+      const bi = v instanceof Uint32Array ? dv.getBigUint64(0, true) : dv.getBigInt64(0, true);
+      return bi >= -9007199254740991n && bi <= 9007199254740991n ? Number(bi) : bi.toString();
+    }
+    if (v instanceof Date) {
+      return v.toISOString().slice(0, 10);
+    }
+    if (typeof v === 'object') {
+      return JSON.stringify(v);
+    }
+    return v;
+  }
+
   class SqlLocalEngine {
     constructor(vendorBaseUrl) {
       this.vendorBase = (vendorBaseUrl || '/tbox/assets/sql/vendor').replace(/\/+$/, '');
@@ -1052,18 +1179,7 @@
         const proxy = arr[i];
         const rec = {};
         for (const col of columns) {
-          const v = proxy[col];
-          if (v === null || v === undefined) {
-            rec[col] = '';
-          } else if (typeof v === 'bigint') {
-            rec[col] = Number.isSafeInteger(Number(v)) ? Number(v) : v.toString();
-          } else if (v instanceof Date) {
-            rec[col] = v.toISOString().slice(0, 10);
-          } else if (typeof v === 'object') {
-            rec[col] = JSON.stringify(v);
-          } else {
-            rec[col] = v;
-          }
+          rec[col] = decodeArrowCellValue(proxy[col]);
         }
         rows.push(rec);
       }
@@ -1220,6 +1336,70 @@
               detail: pass
                 ? `합계 일치 (${Math.round(tv).toLocaleString()})`
                 : `불일치: 원천 ${Math.round(sv).toLocaleString()} vs 마트 ${Math.round(tv).toLocaleString()} (차이 ${Math.round(diff).toLocaleString()})`,
+              severity: pass ? 'ok' : 'fail',
+            });
+          }
+
+          const formulaList = Array.isArray(dq.formula_sanity)
+            ? dq.formula_sanity
+            : dq.formula_sanity
+              ? [dq.formula_sanity]
+              : [];
+          for (const fsRule of formulaList) {
+            if (!fsRule?.expr_sql) continue;
+            const tol = Number.isFinite(Number(fsRule.tolerance)) ? Number(fsRule.tolerance) : 1.0;
+            const fRes = await this.queryRaw(
+              `SELECT COUNT(*) AS fail_cnt, COALESCE(MAX(ABS(${fsRule.expr_sql})), 0) AS max_diff FROM ${quoteIdent(outTable)} WHERE ABS(${fsRule.expr_sql}) > ${tol}`,
+            );
+            const failCnt = Number(fRes.rows[0]?.fail_cnt || 0);
+            const maxDiff = Number(fRes.rows[0]?.max_diff || 0);
+            const pass = failCnt === 0;
+            if (!pass) allDqPassed = false;
+            dqResults.push({
+              nodeId: node.id,
+              nodeLabel: node.label || node.id,
+              rule: `formula_sanity(${fsRule.label || fsRule.expr_sql})`,
+              passed: pass,
+              severity: pass ? 'ok' : 'fail',
+              detail: pass
+                ? `항등식 일치 (허용오차 ≤ ${tol})`
+                : `불일치 ${failCnt}건 (최대 오차 ${Math.round(maxDiff * 100) / 100})`,
+            });
+          }
+
+          const threshList = Array.isArray(dq.threshold_alert)
+            ? dq.threshold_alert
+            : dq.threshold_alert
+              ? [dq.threshold_alert]
+              : [];
+          for (const th of threshList) {
+            if (!th?.col) continue;
+            const conds = [];
+            const colExpr = `TRY_CAST(${quoteIdent(th.col)} AS DOUBLE)`;
+            if (th.min_val !== undefined && th.min_val !== null && Number.isFinite(Number(th.min_val))) {
+              conds.push(`${colExpr} < ${Number(th.min_val)}`);
+            }
+            if (th.max_val !== undefined && th.max_val !== null && Number.isFinite(Number(th.max_val))) {
+              conds.push(`${colExpr} > ${Number(th.max_val)}`);
+            }
+            if (!conds.length) continue;
+            const tRes = await this.queryRaw(
+              `SELECT COUNT(*) AS hit_cnt FROM ${quoteIdent(outTable)} WHERE ${conds.join(' OR ')}`,
+            );
+            const hitCnt = Number(tRes.rows[0]?.hit_cnt || 0);
+            const warnOnly = th.warn_only !== false;
+            const pass = hitCnt === 0 || warnOnly;
+            if (!pass) allDqPassed = false;
+            dqResults.push({
+              nodeId: node.id,
+              nodeLabel: node.label || node.id,
+              rule: `threshold_alert(${th.label || th.col})`,
+              passed: pass,
+              severity: hitCnt === 0 ? 'ok' : warnOnly ? 'warn' : 'fail',
+              detail:
+                hitCnt === 0
+                  ? '임계치 정상 범위'
+                  : `${th.label || th.col}: 임계치 이탈 ${hitCnt}건${warnOnly ? ' (경고)' : ' (중단)'}`,
             });
           }
 
@@ -1478,7 +1658,996 @@
     return { headers, rows };
   }
 
+  const MONTH_ABBR_MAP = {
+    jan: '01', feb: '02', mar: '03', apr: '04', may: '05', jun: '06',
+    jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12',
+  };
+
+  function excelSerialToYm(serial) {
+    const baseMs = Date.UTC(1899, 11, 30);
+    const dt = new Date(baseMs + Math.floor(serial) * 86400000);
+    if (Number.isNaN(dt.getTime())) return null;
+    const y = dt.getUTCFullYear();
+    const m = dt.getUTCMonth() + 1;
+    if (y < 1990 || y > 2100) return null;
+    return `${y}-${String(m).padStart(2, '0')}`;
+  }
+
+  function parseMonthHeaderToken(raw) {
+    const s = cleanHeaderCellText(raw);
+    if (!s) return null;
+    if (/^\d{5}(?:\.\d+)?$/.test(s)) {
+      const n = Number(s);
+      if (n >= 40000 && n <= 60000) return excelSerialToYm(n);
+    }
+    const iso = /^(\d{4})[./-](\d{1,2})(?:[./-]\d{1,2}(?:\s+\d{2}:\d{2}:\d{2})?)?$/.exec(s);
+    if (iso) {
+      const y = Number(iso[1]);
+      const m = Number(iso[2]);
+      if (y >= 1990 && y <= 2100 && m >= 1 && m <= 12) return `${y}-${String(m).padStart(2, '0')}`;
+    }
+    const kr = /^(\d{4})\s*년\s*(\d{1,2})\s*월$/.exec(s);
+    if (kr) {
+      const y = Number(kr[1]);
+      const m = Number(kr[2]);
+      if (y >= 1990 && y <= 2100 && m >= 1 && m <= 12) return `${y}-${String(m).padStart(2, '0')}`;
+    }
+    const en = /^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[-_/ ](\d{2}|\d{4})$/i.exec(s);
+    if (en) {
+      const mm = MONTH_ABBR_MAP[en[1].toLowerCase()];
+      const yy = en[2].length === 2 ? `20${en[2]}` : en[2];
+      return `${yy}-${mm}`;
+    }
+    return null;
+  }
+
+  function detectMonthColumns(headers) {
+    const out = [];
+    for (let i = 0; i < (headers || []).length; i += 1) {
+      const ym = parseMonthHeaderToken(headers[i]);
+      if (ym) {
+        out.push({ colIndex: i, rawHeader: cleanHeaderCellText(headers[i]), ym });
+      }
+    }
+    return out;
+  }
+
+  function unpivotWideMatrix(rawMatrix, opts) {
+    const o = opts || {};
+    const { columns, dataStartIdx } = extractHeadersFromMatrix(
+      rawMatrix,
+      o.headerRowIdx,
+      o.mergeTwoRowHeader,
+    );
+    const monthCols = detectMonthColumns(columns.map((c) => c.name));
+    if (!monthCols.length) {
+      return {
+        headers: [],
+        rows: [],
+        detectedMonths: [],
+        sourceRowCount: Math.max(0, (rawMatrix || []).length - dataStartIdx),
+        outputRowCount: 0,
+      };
+    }
+
+    const firstMonthIdx = monthCols[0].colIndex;
+    const monthIndexSet = new Set(monthCols.map((m) => m.colIndex));
+    const chosenIdIndices = Array.isArray(o.idColIndices) && o.idColIndices.length
+      ? o.idColIndices
+      : columns
+          .filter((c) => c.index < firstMonthIdx && !monthIndexSet.has(c.index) && !c.isAllEmpty)
+          .map((c) => c.index);
+
+    const idCols = chosenIdIndices
+      .map((idx) => columns.find((c) => c.index === idx))
+      .filter(Boolean);
+
+    const hierFill = o.hierarchicalFillDown !== false;
+    const dropSubtotal = o.dropSubtotalRows !== false;
+    const dropZeroOrBlank = o.dropZeroOrBlank !== false;
+    const addSourceSheetCol = Boolean(o.addSourceSheetCol);
+    const sourceSheetName = String(o.sourceSheetName || '');
+
+    const idNames = idCols.map((c, idx) => (c.isAutoCol ? `dim_${idx + 1}` : c.name));
+    const outHeaders = addSourceSheetCol
+      ? ['시트명', ...idNames, 'report_month', 'value']
+      : [...idNames, 'report_month', 'value'];
+
+    const lastHierarchy = idCols.map(() => '');
+    const outRows = [];
+    let sourceRowCount = 0;
+
+    for (let r = dataStartIdx; r < (rawMatrix || []).length; r += 1) {
+      const rawRow = rawMatrix[r] || [];
+      sourceRowCount += 1;
+      const rawIdVals = idCols.map((c) => cleanHeaderCellText(rawRow[c.index]));
+      const hasAnyId = rawIdVals.some((v) => v !== '');
+      const hasAnyMonthVal = monthCols.some((m) => cleanHeaderCellText(rawRow[m.colIndex]) !== '');
+      if (!hasAnyId && !hasAnyMonthVal) continue;
+
+      if (dropSubtotal && rawIdVals.some((v) => v && PREP_SUBTOTAL_TOKENS.has(v.toLowerCase()))) {
+        continue;
+      }
+
+      const resolvedIds = [...rawIdVals];
+      if (hierFill) {
+        for (let k = 0; k < idCols.length; k += 1) {
+          if (resolvedIds[k]) {
+            lastHierarchy[k] = resolvedIds[k];
+            for (let m = k + 1; m < idCols.length; m += 1) {
+              if (!resolvedIds[m]) lastHierarchy[m] = '';
+            }
+          } else if (hasAnyMonthVal && lastHierarchy[k]) {
+            resolvedIds[k] = lastHierarchy[k];
+          }
+        }
+      }
+
+      for (const mCol of monthCols) {
+        const rawCell = cleanHeaderCellText(rawRow[mCol.colIndex]);
+        if (!rawCell) continue;
+        const cleanedNum = cleanNumericCell(rawCell);
+        const val = cleanedNum !== '' ? cleanedNum : rawCell;
+        if (dropZeroOrBlank && (cleanedNum === '' || Number(cleanedNum) === 0)) continue;
+
+        const rec = {};
+        if (addSourceSheetCol) rec['시트명'] = sourceSheetName;
+        for (let k = 0; k < idNames.length; k += 1) {
+          rec[idNames[k]] = resolvedIds[k];
+        }
+        rec.report_month = mCol.ym;
+        rec.value = cleanedNum !== '' ? Number(cleanedNum) : val;
+        outRows.push(rec);
+      }
+    }
+
+    return {
+      headers: outHeaders,
+      rows: outRows,
+      detectedMonths: monthCols.map((m) => m.ym),
+      sourceRowCount,
+      outputRowCount: outRows.length,
+    };
+  }
+
+  function fmtNum(v, decimals) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return '-';
+    const d = decimals || 0;
+    return n.toLocaleString('ko-KR', { minimumFractionDigits: d, maximumFractionDigits: d });
+  }
+
+  function fmtPct(v, decimals) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return '-';
+    const d = decimals ?? 1;
+    const sign = n < 0 ? '' : '';
+    return `${sign}${n.toFixed(d)}%`;
+  }
+
+  function renderStackedBarSvgString(spec) {
+    const labels = spec?.labels || [];
+    const series = spec?.series || [];
+    const chartTitle = spec?.title || '';
+    const w = 520;
+    const h = 232;
+    const padL = 44;
+    const padR = 16;
+    const padT = 34;
+    const padB = 34;
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+
+    const totals = labels.map((_, idx) =>
+      series.reduce((sum, s) => sum + Math.max(0, Number(s.values?.[idx] || 0)), 0),
+    );
+    const maxTotal = Math.max(1, ...totals) * 1.16;
+
+    const parts = [
+      `<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="${escapeHtmlText(chartTitle)}" xmlns="http://www.w3.org/2000/svg">`,
+      `<rect x="0" y="0" width="${w}" height="${h}" rx="6" fill="#ffffff"/>`,
+    ];
+
+    // Legend across top
+    let legX = 12;
+    for (const s of series) {
+      parts.push(`<rect x="${legX}" y="9" width="10" height="10" rx="2" fill="${escapeHtmlText(s.color || '#1e3a5f')}"/>`);
+      parts.push(
+        `<text x="${legX + 14}" y="18" font-size="10.5" font-weight="600" fill="#1f2937" font-family="system-ui,sans-serif">${escapeHtmlText(s.name)}</text>`,
+      );
+      legX += Math.max(58, (String(s.name || '').length * 10) + 26);
+    }
+
+    // Horizontal gridlines
+    for (let g = 0; g <= 3; g += 1) {
+      const y = padT + (plotH * g) / 3;
+      const tickVal = Math.round(maxTotal * (1 - g / 3));
+      parts.push(`<line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="#e5e7eb" stroke-width="1"/>`);
+      parts.push(
+        `<text x="${padL - 6}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" font-size="9.5" fill="#6b7280" font-family="system-ui,sans-serif">${fmtNum(tickVal, 0)}</text>`,
+      );
+    }
+
+    const n = Math.max(1, labels.length);
+    const slotW = plotW / n;
+    const barW = Math.min(34, Math.max(14, slotW * 0.56));
+
+    for (let i = 0; i < labels.length; i += 1) {
+      const bx = padL + i * slotW + (slotW - barW) / 2;
+      let curY = padT + plotH;
+      for (const s of series) {
+        const val = Math.max(0, Number(s.values?.[i] || 0));
+        const segH = (val / maxTotal) * plotH;
+        curY -= segH;
+        if (segH > 0.5) {
+          parts.push(
+            `<rect x="${bx.toFixed(1)}" y="${curY.toFixed(1)}" width="${barW.toFixed(1)}" height="${segH.toFixed(1)}" fill="${escapeHtmlText(s.color || '#1e3a5f')}"/>`,
+          );
+          if (segH >= 15 && val > 0) {
+            parts.push(
+              `<text x="${(bx + barW / 2).toFixed(1)}" y="${(curY + segH / 2 + 3.5).toFixed(1)}" text-anchor="middle" font-size="9" font-weight="700" fill="${escapeHtmlText(s.textColor || '#ffffff')}" font-family="system-ui,sans-serif">${fmtNum(val, 1)}</text>`,
+            );
+          }
+        }
+      }
+      const tot = totals[i] || 0;
+      parts.push(
+        `<text x="${(bx + barW / 2).toFixed(1)}" y="${Math.max(padT - 2, curY - 4).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="#111827" font-family="system-ui,sans-serif">${fmtNum(tot, 1)}</text>`,
+      );
+      parts.push(
+        `<text x="${(bx + barW / 2).toFixed(1)}" y="${h - 14}" text-anchor="middle" font-size="10" font-weight="600" fill="#374151" font-family="system-ui,sans-serif">${escapeHtmlText(labels[i])}</text>`,
+      );
+    }
+
+    parts.push('</svg>');
+    return parts.join('');
+  }
+
+  function renderIbcsVarianceSvgString(spec) {
+    const items = Array.isArray(spec?.items) ? spec.items : [];
+    const chartTitle = spec?.title || 'IBCS 성장 브릿지';
+    const w = 520;
+    const h = 232;
+    const padL = 44;
+    const padR = 16;
+    const padT = 34;
+    const padB = 42;
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+
+    if (!items.length) {
+      return `<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="${escapeHtmlText(chartTitle)}" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="${w}" height="${h}" rx="6" fill="#ffffff"/><text x="${w / 2}" y="${h / 2}" text-anchor="middle" font-size="12" fill="#64748b" font-family="system-ui,sans-serif">성장 분해 데이터 대기</text></svg>`;
+    }
+
+    let running = 0;
+    const bars = [];
+    let maxVal = 1;
+    let minVal = 0;
+    for (const it of items) {
+      const val = Number(it.value || 0);
+      if (it.kind === 'total') {
+        bars.push({ label: it.label || '', val, start: 0, end: val, kind: 'total' });
+        running = val;
+        maxVal = Math.max(maxVal, val, 0);
+        minVal = Math.min(minVal, val, 0);
+      } else {
+        const nextRun = running + val;
+        bars.push({ label: it.label || '', val, start: running, end: nextRun, kind: val >= 0 ? 'pos' : 'neg' });
+        running = nextRun;
+        maxVal = Math.max(maxVal, running, bars[bars.length - 1].start);
+        minVal = Math.min(minVal, running, bars[bars.length - 1].start);
+      }
+    }
+    const span = Math.max(1, (maxVal - minVal) * 1.18);
+    const topVal = maxVal + (maxVal - minVal) * 0.12;
+    const yOf = (v) => padT + ((topVal - v) / span) * plotH;
+
+    const parts = [
+      `<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="${escapeHtmlText(chartTitle)}" xmlns="http://www.w3.org/2000/svg">`,
+      `<rect x="0" y="0" width="${w}" height="${h}" rx="6" fill="#ffffff"/>`,
+      `<rect x="12" y="9" width="10" height="10" rx="2" fill="#132f54"/><text x="26" y="18" font-size="10" font-weight="600" fill="#1f2937" font-family="system-ui,sans-serif">기준/합계</text>`,
+      `<rect x="92" y="9" width="10" height="10" rx="2" fill="#15803d"/><text x="106" y="18" font-size="10" font-weight="600" fill="#1f2937" font-family="system-ui,sans-serif">성장 (+)</text>`,
+      `<rect x="164" y="9" width="10" height="10" rx="2" fill="#b91c1c"/><text x="178" y="18" font-size="10" font-weight="600" fill="#1f2937" font-family="system-ui,sans-serif">감소 (-)</text>`,
+    ];
+
+    for (let g = 0; g <= 3; g += 1) {
+      const y = padT + (plotH * g) / 3;
+      const tickVal = topVal - (span * g) / 3;
+      parts.push(`<line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="#e5e7eb" stroke-width="1"/>`);
+      parts.push(`<text x="${padL - 6}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" font-size="9.5" fill="#6b7280" font-family="system-ui,sans-serif">${fmtNum(tickVal, 0)}</text>`);
+    }
+
+    const zeroY = yOf(0);
+    parts.push(`<line x1="${padL}" y1="${zeroY.toFixed(1)}" x2="${w - padR}" y2="${zeroY.toFixed(1)}" stroke="#64748b" stroke-width="1"/>`);
+
+    const slotW = plotW / Math.max(1, bars.length);
+    const barW = Math.min(44, Math.max(18, slotW * 0.56));
+    for (let i = 0; i < bars.length; i += 1) {
+      const b = bars[i];
+      const bx = padL + i * slotW + (slotW - barW) / 2;
+      const y1 = yOf(Math.max(b.start, b.end));
+      const y2 = yOf(Math.min(b.start, b.end));
+      const bh = Math.max(2, y2 - y1);
+      const fill = b.kind === 'total' ? '#132f54' : b.kind === 'pos' ? '#15803d' : '#b91c1c';
+      parts.push(`<rect x="${bx.toFixed(1)}" y="${y1.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="${fill}"/>`);
+
+      if (i < bars.length - 1) {
+        const nextBx = padL + (i + 1) * slotW + (slotW - barW) / 2;
+        const connY = yOf(b.end);
+        parts.push(`<line x1="${(bx + barW).toFixed(1)}" y1="${connY.toFixed(1)}" x2="${nextBx.toFixed(1)}" y2="${connY.toFixed(1)}" stroke="#94a3b8" stroke-dasharray="3 2" stroke-width="1"/>`);
+      }
+      const valTxt = b.kind === 'total' ? fmtNum(b.val, 1) : `${b.val >= 0 ? '+' : ''}${fmtNum(b.val, 1)}`;
+      const lblY = b.kind === 'neg' ? Math.min(padT + plotH + 10, y2 + 11) : Math.max(padT - 2, y1 - 4);
+      const valFill = b.kind === 'neg' ? '#b91c1c' : b.kind === 'pos' ? '#15803d' : '#111827';
+      parts.push(`<text x="${(bx + barW / 2).toFixed(1)}" y="${lblY.toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="${valFill}" font-family="system-ui,sans-serif">${escapeHtmlText(valTxt)}</text>`);
+      parts.push(`<text x="${(bx + barW / 2).toFixed(1)}" y="${h - 10}" text-anchor="middle" font-size="9.5" font-weight="600" fill="#374151" font-family="system-ui,sans-serif">${escapeHtmlText(b.label)}</text>`);
+    }
+    parts.push('</svg>');
+    return parts.join('');
+  }
+
+  function renderRollingForecastSvgString(spec) {
+    const rows = Array.isArray(spec?.rows) ? spec.rows : [];
+    const chartTitle = spec?.title || 'IBCS 3개월 예측 vs BP';
+    const w = 520;
+    const h = 240;
+    const padL = 44;
+    const padR = 16;
+    const padT = 36;
+    const padB = 46;
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+
+    if (!rows.length) {
+      return `<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="${escapeHtmlText(chartTitle)}" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="${w}" height="${h}" rx="6" fill="#ffffff"/><text x="${w / 2}" y="${h / 2}" text-anchor="middle" font-size="12" fill="#64748b" font-family="system-ui,sans-serif">예측 데이터 대기</text></svg>`;
+    }
+
+    const maxV = Math.max(
+      1,
+      ...rows.map((r) => Math.max(Number(r.bull_rev_eok || 0), Number(r.bp_rev_eok || 0), Number(r.base_rev_eok || 0))),
+    ) * 1.16;
+    const yOf = (v) => padT + plotH - (Math.max(0, v) / maxV) * plotH;
+
+    const parts = [
+      `<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="${escapeHtmlText(chartTitle)}" xmlns="http://www.w3.org/2000/svg">`,
+      '<defs><pattern id="ibcs-hatch" width="6" height="6" patternTransform="rotate(45 0 0)" patternUnits="userSpaceOnUse"><rect width="6" height="6" fill="#eff6ff"/><line x1="0" y1="0" x2="0" y2="6" stroke="#1d4ed8" stroke-width="2.2"/></pattern></defs>',
+      `<rect x="0" y="0" width="${w}" height="${h}" rx="6" fill="#ffffff"/>`,
+      `<rect x="12" y="9" width="10" height="10" rx="2" fill="#132f54"/><text x="26" y="18" font-size="10" font-weight="600" fill="#1f2937" font-family="system-ui,sans-serif">실적 (AC)</text>`,
+      `<rect x="94" y="9" width="10" height="10" rx="2" fill="url(#ibcs-hatch)" stroke="#1d4ed8"/><text x="108" y="18" font-size="10" font-weight="600" fill="#1f2937" font-family="system-ui,sans-serif">예측 (FC · Bull/Bear)</text>`,
+      `<rect x="228" y="11" width="10" height="6" fill="#ffffff" stroke="#0f172a" stroke-width="1.5"/><text x="242" y="18" font-size="10" font-weight="600" fill="#1f2937" font-family="system-ui,sans-serif">계획 (BP)</text>`,
+    ];
+
+    for (let g = 0; g <= 3; g += 1) {
+      const y = padT + (plotH * g) / 3;
+      const tickVal = Math.round(maxV * (1 - g / 3));
+      parts.push(`<line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="#e5e7eb" stroke-width="1"/>`);
+      parts.push(`<text x="${padL - 6}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" font-size="9.5" fill="#6b7280" font-family="system-ui,sans-serif">${fmtNum(tickVal, 0)}</text>`);
+    }
+
+    const slotW = plotW / Math.max(1, rows.length);
+    const barW = Math.min(34, Math.max(16, slotW * 0.52));
+    for (let i = 0; i < rows.length; i += 1) {
+      const r = rows[i];
+      const bx = padL + i * slotW + (slotW - barW) / 2;
+      const baseV = Number(r.base_rev_eok || 0);
+      const bpV = Number(r.bp_rev_eok || 0);
+      const bullV = Number(r.bull_rev_eok || baseV);
+      const bearV = Number(r.bear_rev_eok || baseV);
+      const isFc = String(r.row_type || '') === 'Forecast';
+
+      const baseY = yOf(baseV);
+      const baseH = Math.max(1, padT + plotH - baseY);
+      if (isFc) {
+        parts.push(`<rect x="${bx.toFixed(1)}" y="${baseY.toFixed(1)}" width="${barW.toFixed(1)}" height="${baseH.toFixed(1)}" fill="url(#ibcs-hatch)" stroke="#1d4ed8" stroke-width="1.2"/>`);
+        const cx = bx + barW / 2;
+        const yBull = yOf(bullV);
+        const yBear = yOf(bearV);
+        parts.push(`<line x1="${cx.toFixed(1)}" y1="${yBull.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${yBear.toFixed(1)}" stroke="#1e3a8a" stroke-width="1.5"/>`);
+        parts.push(`<line x1="${(cx - 5).toFixed(1)}" y1="${yBull.toFixed(1)}" x2="${(cx + 5).toFixed(1)}" y2="${yBull.toFixed(1)}" stroke="#1e3a8a" stroke-width="1.5"/>`);
+        parts.push(`<line x1="${(cx - 5).toFixed(1)}" y1="${yBear.toFixed(1)}" x2="${(cx + 5).toFixed(1)}" y2="${yBear.toFixed(1)}" stroke="#1e3a8a" stroke-width="1.5"/>`);
+      } else {
+        parts.push(`<rect x="${bx.toFixed(1)}" y="${baseY.toFixed(1)}" width="${barW.toFixed(1)}" height="${baseH.toFixed(1)}" fill="#132f54"/>`);
+      }
+
+      if (bpV > 0) {
+        const bpY = yOf(bpV);
+        parts.push(`<rect x="${(bx - 3).toFixed(1)}" y="${(bpY - 2.5).toFixed(1)}" width="${(barW + 6).toFixed(1)}" height="5" fill="#ffffff" stroke="#0f172a" stroke-width="1.5"/>`);
+      }
+
+      const topTxtY = Math.max(padT - 2, (isFc ? yOf(bullV) : baseY) - 4);
+      parts.push(`<text x="${(bx + barW / 2).toFixed(1)}" y="${topTxtY.toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="#111827" font-family="system-ui,sans-serif">${fmtNum(baseV, 1)}</text>`);
+      parts.push(`<text x="${(bx + barW / 2).toFixed(1)}" y="${h - 22}" text-anchor="middle" font-size="9.5" font-weight="600" fill="#374151" font-family="system-ui,sans-serif">${escapeHtmlText(String(r.period || '').slice(2))}${isFc ? '(E)' : ''}</text>`);
+      if (bpV > 0) {
+        const diff = Number(r.var_vs_bp_eok ?? (baseV - bpV));
+        const dCol = diff >= 0 ? '#15803d' : '#b91c1c';
+        parts.push(`<text x="${(bx + barW / 2).toFixed(1)}" y="${h - 8}" text-anchor="middle" font-size="9" font-weight="700" fill="${dCol}" font-family="system-ui,sans-serif">${diff >= 0 ? '+' : ''}${fmtNum(diff, 1)}</text>`);
+      }
+    }
+    parts.push('</svg>');
+    return parts.join('');
+  }
+
+  function buildExecutiveReportModel(input) {
+    const src = input || {};
+    const title = String(src.title || 'Project Maestro 경영실적 보고서');
+    const reportMonth = String(src.reportMonth || '2026-04');
+    const unitLabel = String(src.unitLabel || '억원');
+    const pipelineTitle = String(src.pipelineTitle || 'MOA SQL 오케스트레이션 파이프라인');
+    const summaryRows = Array.isArray(src.summaryRows) ? src.summaryRows : [];
+    const brandRows = Array.isArray(src.brandRows) ? src.brandRows : [];
+    const regionRows = Array.isArray(src.regionRows) ? src.regionRows : [];
+    const msoPlRows = Array.isArray(src.msoPlRows) ? src.msoPlRows : [];
+    const dqResults = Array.isArray(src.dqResults) ? src.dqResults : [];
+    const growthBridgeRows = Array.isArray(src.growthBridgeRows) ? src.growthBridgeRows : [];
+    const branchAlertRows = Array.isArray(src.branchAlertRows) ? src.branchAlertRows : [];
+    const cashArRows = Array.isArray(src.cashArRows) ? src.cashArRows : [];
+    const forecastRows = Array.isArray(src.forecastRows) ? src.forecastRows : [];
+    const dataGapNotes = Array.isArray(src.dataGapNotes) ? src.dataGapNotes : [];
+
+    // Extract headline KPIs from summaryRows if present
+    const revRow = summaryRows.find((r) => /병원매출|총\s*매출|Total Revenue/i.test(String(r.metric || ''))) || summaryRows[0] || {};
+    const mktRow = summaryRows.find((r) => /마케팅비|Marketing/i.test(String(r.metric || '')));
+    const feeRow = summaryRows.find((r) => /MSO\s*수수료|순\s*MSO/i.test(String(r.metric || '')));
+
+    const curRev = Number(revRow.cur_month ?? revRow.month_val ?? 0);
+    const prevYrRev = Number(revRow.prev_year_month ?? 0);
+    const yoyPct = prevYrRev > 0 ? ((curRev - prevYrRev) / prevYrRev) * 100 : Number(revRow.yoy_pct ?? 0);
+    const ytdRev = Number(revRow.ytd_cur ?? 0);
+    const ytdPrev = Number(revRow.ytd_prev ?? 0);
+    const ytdYoy = ytdPrev > 0 ? ((ytdRev - ytdPrev) / ytdPrev) * 100 : Number(revRow.ytd_yoy_pct ?? 0);
+    const bpRev = Number(revRow.bp_target ?? revRow.annual_bp ?? 0);
+    const annualProj = Number(revRow.annual_proj ?? 0);
+    const bpAttain = bpRev > 0 && annualProj > 0 ? (annualProj / bpRev) * 100 : Number(revRow.bp_attain_pct ?? 0);
+    const mktPct = curRev > 0 && mktRow ? (Math.abs(Number(mktRow.cur_month || 0)) / curRev) * 100 : Number(mktRow?.rev_pct ?? 0);
+    const msoFeePct = curRev > 0 && feeRow ? (Math.abs(Number(feeRow.cur_month || 0)) / curRev) * 100 : Number(feeRow?.rev_pct ?? 0);
+
+    const kpis = [
+      {
+        label: `당월 병원매출 (${reportMonth})`,
+        value: `${fmtNum(curRev, 1)}${unitLabel}`,
+        delta: `YoY ${yoyPct >= 0 ? '+' : ''}${fmtPct(yoyPct, 1)}`,
+        tone: yoyPct >= 0 ? 'up' : 'down',
+      },
+      {
+        label: 'YTD 누적 병원매출',
+        value: `${fmtNum(ytdRev, 1)}${unitLabel}`,
+        delta: `YoY ${ytdYoy >= 0 ? '+' : ''}${fmtPct(ytdYoy, 1)}`,
+        tone: ytdYoy >= 0 ? 'up' : 'down',
+      },
+      {
+        label: '연환산 매출 / BP 달성률',
+        value: `${fmtNum(annualProj, 1)}${unitLabel}`,
+        delta: bpRev > 0 ? `BP ${fmtNum(bpRev, 1)}${unitLabel} (${fmtPct(bpAttain, 1)})` : 'BP 기준 대기',
+        tone: bpAttain >= 95 ? 'up' : 'warn',
+      },
+      {
+        label: '마케팅비율 / 순 MSO 수수료율',
+        value: `${fmtPct(mktPct, 1)} / ${fmtPct(msoFeePct, 1)}`,
+        delta: `DQ 검증 ${dqResults.filter((d) => d.passed).length}/${dqResults.length} 통과`,
+        tone: dqResults.every((d) => d.passed) ? 'up' : 'warn',
+      },
+    ];
+
+    // Build stacked chart series from brandRows (expects period, brand, revenue)
+    const brandPalette = ['#132f54', '#e5a93c', '#7c828d', '#b91c1c', '#0f766e'];
+    const periodOrder = [];
+    const seenP = new Set();
+    for (const r of brandRows) {
+      const p = String(r.period || '');
+      if (p && !seenP.has(p)) {
+        seenP.add(p);
+        periodOrder.push(p);
+      }
+    }
+    const brandNames = [];
+    const seenB = new Set();
+    for (const r of brandRows) {
+      const b = String(r.brand || '');
+      if (b && !seenB.has(b)) {
+        seenB.add(b);
+        brandNames.push(b);
+      }
+    }
+    const brandChart = {
+      title: `브랜드별 매출 추이 (${unitLabel})`,
+      labels: periodOrder,
+      series: brandNames.map((b, idx) => ({
+        name: b,
+        color: brandPalette[idx % brandPalette.length],
+        textColor: idx === 1 ? '#111827' : '#ffffff',
+        values: periodOrder.map((p) => {
+          const hit = brandRows.find((r) => String(r.period) === p && String(r.brand) === b);
+          return Number(hit?.revenue || 0);
+        }),
+      })),
+    };
+
+    // Build region chart (서울 vs 서울 외)
+    const regPeriods = [];
+    const seenRp = new Set();
+    for (const r of regionRows) {
+      const p = String(r.period || '');
+      if (p && !seenRp.has(p)) {
+        seenRp.add(p);
+        regPeriods.push(p);
+      }
+    }
+    const regionChart = {
+      title: `서울 vs 서울 외 매출 추이 (${unitLabel})`,
+      labels: regPeriods,
+      series: [
+        {
+          name: '서울',
+          color: '#132f54',
+          textColor: '#ffffff',
+          values: regPeriods.map((p) => Number(regionRows.find((r) => String(r.period) === p && String(r.region) === '서울')?.revenue || 0)),
+        },
+        {
+          name: '서울 외',
+          color: '#e5a93c',
+          textColor: '#111827',
+          values: regPeriods.map((p) => Number(regionRows.find((r) => String(r.period) === p && String(r.region) !== '서울')?.revenue || 0)),
+        },
+      ],
+    };
+
+    // Deterministic commentary (numbers directly from SQL results)
+    const latestP = periodOrder[periodOrder.length - 1] || reportMonth;
+    const latestBrands = brandRows
+      .filter((r) => String(r.period) === latestP)
+      .sort((a, b) => Number(b.revenue || 0) - Number(a.revenue || 0));
+    const topBrand = latestBrands[0];
+    const latestNonSeoul = Number(regionRows.find((r) => String(r.period) === latestP && String(r.region) !== '서울')?.revenue || 0);
+    const latestSeoul = Number(regionRows.find((r) => String(r.period) === latestP && String(r.region) === '서울')?.revenue || 0);
+    const nonSeoulShare = latestSeoul + latestNonSeoul > 0 ? (latestNonSeoul / (latestSeoul + latestNonSeoul)) * 100 : 0;
+
+    const passCnt = dqResults.filter((d) => d.passed && d.severity !== 'warn').length;
+    const warnCnt = dqResults.filter((d) => d.severity === 'warn').length;
+    const failCnt = dqResults.filter((d) => !d.passed).length;
+
+    // Slide 3: Growth Bridge chart (IBCS Waterfall)
+    const gbTotal =
+      growthBridgeRows.find((r) => r.highlight || /합계/.test(String(r.brand || ''))) ||
+      growthBridgeRows.reduce(
+        (acc, r) => ({
+          prev_rev_eok: acc.prev_rev_eok + Number(r.prev_rev_eok || 0),
+          same_store_delta_eok: acc.same_store_delta_eok + Number(r.same_store_delta_eok || 0),
+          new_store_rev_eok: acc.new_store_rev_eok + Number(r.new_store_rev_eok || 0),
+          closed_store_delta_eok: acc.closed_store_delta_eok + Number(r.closed_store_delta_eok || 0),
+          cur_rev_eok: acc.cur_rev_eok + Number(r.cur_rev_eok || 0),
+        }),
+        { prev_rev_eok: 0, same_store_delta_eok: 0, new_store_rev_eok: 0, closed_store_delta_eok: 0, cur_rev_eok: 0 },
+      );
+    const growthBridgeChart = {
+      title: `전년동월 대비 성장 분해 Bridge (${unitLabel})`,
+      unitLabel,
+      items: growthBridgeRows.length
+        ? [
+            { label: '전년동월', value: Number(gbTotal.prev_rev_eok || 0), kind: 'total' },
+            { label: '기존점 증감', value: Number(gbTotal.same_store_delta_eok || 0), kind: 'delta' },
+            { label: '신규점 효과', value: Number(gbTotal.new_store_rev_eok || 0), kind: 'delta' },
+            { label: '폐점/중단', value: Number(gbTotal.closed_store_delta_eok || 0), kind: 'delta' },
+            { label: '당월실적', value: Number(gbTotal.cur_rev_eok || 0), kind: 'total' },
+          ]
+        : [],
+    };
+
+    // Slide 4: Cash/AR/Bookings/Forecast KPIs + Rolling 3M Chart + Decision Asks
+    const cashTotalRow =
+      cashArRows.find((r) => r.highlight || /합계/.test(String(r.brand || ''))) ||
+      cashArRows.reduce(
+        (acc, r) => ({
+          total_cash_eok: acc.total_cash_eok + Number(r.total_cash_eok || 0),
+          mso_ar_eok: acc.mso_ar_eok + Number(r.mso_ar_eok || 0),
+          overdue_30d_eok: acc.overdue_30d_eok + Number(r.overdue_30d_eok || 0),
+          next_month_bookings: acc.next_month_bookings + Number(r.next_month_bookings || 0),
+          runway_months: Math.max(acc.runway_months, Number(r.runway_months || 0)),
+          booking_mom_pct: Number(r.booking_mom_pct || acc.booking_mom_pct || 0),
+          data_status: r.data_status || acc.data_status,
+        }),
+        { total_cash_eok: 0, mso_ar_eok: 0, overdue_30d_eok: 0, next_month_bookings: 0, runway_months: 0, booking_mom_pct: 0, data_status: '' },
+      );
+    const hasCash = Number(cashTotalRow.total_cash_eok || 0) > 0;
+    const hasBook = Number(cashTotalRow.next_month_bookings || 0) > 0;
+    const fcNext3 = forecastRows.filter((r) => String(r.row_type || '') === 'Forecast');
+    const fcSumBase = fcNext3.reduce((s, r) => s + Number(r.base_rev_eok || 0), 0);
+    const fcSumBp = fcNext3.reduce((s, r) => s + Number(r.bp_rev_eok || 0), 0);
+    const fcGap = fcSumBase - fcSumBp;
+    const fcGapPct = fcSumBp > 0 ? (fcGap / fcSumBp) * 100 : 0;
+    const arOverduePct = Number(cashTotalRow.mso_ar_eok || 0) > 0 ? (Number(cashTotalRow.overdue_30d_eok || 0) / Number(cashTotalRow.mso_ar_eok)) * 100 : 0;
+
+    const cashKpis = [
+      {
+        label: '총 가용현금 / Runway',
+        value: hasCash ? `${fmtNum(cashTotalRow.total_cash_eok, 1)}${unitLabel}` : '원천 연동 예정',
+        delta: hasCash ? `고정비 기준 Runway ${fmtNum(cashTotalRow.runway_months, 1)}개월` : '은행 잔액·ERP 시재 연동 필요',
+        tone: hasCash && Number(cashTotalRow.runway_months || 0) < 3 ? 'down' : 'up',
+      },
+      {
+        label: 'MSO 정산/미수 · 30일 연체',
+        value: Number(cashTotalRow.mso_ar_eok || 0) > 0 ? `${fmtNum(cashTotalRow.mso_ar_eok, 1)}${unitLabel}` : '원천 연동 예정',
+        delta: Number(cashTotalRow.mso_ar_eok || 0) > 0
+          ? `30일+ 연체 ${fmtNum(cashTotalRow.overdue_30d_eok, 1)}${unitLabel} (${fmtPct(arOverduePct, 1)})`
+          : '세금계산서 수금일 Aging 연동 필요',
+        tone: Number(cashTotalRow.overdue_30d_eok || 0) > 0 ? 'warn' : 'up',
+      },
+      {
+        label: '익월 사전 예약 잔량 (선행)',
+        value: hasBook ? `${fmtNum(cashTotalRow.next_month_bookings, 0)}건` : '원천 연동 예정',
+        delta: hasBook
+          ? `전월비 ${Number(cashTotalRow.booking_mom_pct || 0) >= 0 ? '+' : ''}${fmtPct(cashTotalRow.booking_mom_pct, 1)}`
+          : 'CRM/EMR 익월 예약건 연동 필요',
+        tone: Number(cashTotalRow.booking_mom_pct || 0) < -5 ? 'warn' : 'up',
+      },
+      {
+        label: '향후 3개월 예측 vs BP',
+        value: fcNext3.length ? `${fmtNum(fcSumBase, 1)}${unitLabel}` : '예측 대기',
+        delta: fcSumBp > 0 ? `BP ${fmtNum(fcSumBp, 1)}${unitLabel} (${fcGap >= 0 ? '+' : ''}${fmtPct(fcGapPct, 1)})` : 'BP 월별 기준 대기',
+        tone: fcSumBp > 0 && fcGap < 0 ? 'warn' : 'up',
+      },
+    ];
+
+    const forecastChart = {
+      title: `최근 3M 실적 + 향후 3M Rolling 예측 vs BP (${unitLabel})`,
+      unitLabel,
+      rows: forecastRows,
+    };
+
+    const worstBranch = branchAlertRows.find((r) => r.alert_level === 'CRITICAL') || branchAlertRows.find((r) => r.alert_level === 'WARN');
+    const overdueBrand = cashArRows.find((r) => !r.highlight && Number(r.overdue_30d_eok || 0) > 0);
+    const defaultAsks = [];
+    if (worstBranch) {
+      defaultAsks.push({
+        priority: worstBranch.alert_level === 'CRITICAL' ? '긴급 (P1)' : '주의 (P2)',
+        topic: `${worstBranch.brand} ${worstBranch.branch} 매출·마케팅 이상 대응`,
+        situation: `당월 ${fmtNum(worstBranch.cur_rev_eok, 1)}${unitLabel} (YoY ${fmtPct(worstBranch.yoy_pct, 1)}, 마케팅비율 ${fmtPct(worstBranch.mkt_ratio_pct, 1)}) — ${worstBranch.alert_reason || '효율 저하'}.`,
+        options: 'A안: CPA 비효율 매체 20% 축소·상담전환 코칭 / B안: 2주 한시 프로모션 후 재평가',
+        owner: '기획실 · 브랜드 본부장',
+        ask: 'A안(마케팅 상한 33% 캡 적용) 승인 요청',
+      });
+    }
+    if (overdueBrand) {
+      defaultAsks.push({
+        priority: '주의 (P2)',
+        topic: `${overdueBrand.brand} MSO 30일 초과 미수 정산 회수`,
+        situation: `MSO 미수금 중 30일 초과 연체 ${fmtNum(overdueBrand.overdue_30d_eok, 1)}${unitLabel} (연체율 ${fmtPct(overdueBrand.overdue_ratio_pct, 1)}) 발생.`,
+        options: 'A안: 익월 5일 자동이체 일괄 정산 / B안: 2회 분할 상환 약정',
+        owner: '재무실 · MSO 정산팀',
+        ask: '정산 기일 표준화(말일 마감 후 D+10 수금) 지침 승인',
+      });
+    }
+    if (fcNext3.length && fcSumBp > 0) {
+      defaultAsks.push({
+        priority: fcGap < 0 ? '전략 (P1)' : '점검 (P3)',
+        topic: `향후 3개월 BP 편차 (${fcGap >= 0 ? '+' : ''}${fmtNum(fcGap, 1)}${unitLabel}) 대응 계획`,
+        situation: `3개월 Rolling Base ${fmtNum(fcSumBase, 1)}${unitLabel} vs BP ${fmtNum(fcSumBp, 1)}${unitLabel} (${fcGap >= 0 ? '+' : ''}${fmtPct(fcGapPct, 1)}).`,
+        options: fcGap < 0 ? 'A안: 신규점 램프업 집중 지원 / B안: 고객단가 시술 비중 확대' : 'A안: 현 궤적 유지 및 성수기 인력 선채용 / B안: BP 상향 재조정',
+        owner: '전 브랜드 대표 · 기획실',
+        ask: fcGap < 0 ? '신규점·고단가 패키지 집중 집행안 선택 요청' : '분기 인력·예산 배분 계획 확정 요청',
+      });
+    }
+    if (!defaultAsks.length) {
+      defaultAsks.push({
+        priority: '정기 (P3)',
+        topic: '전 브랜드 월간 실적 · MSO 정산 정상 범위 확인',
+        situation: `기준월(${reportMonth}) 주요 지점·DQ 검증이 기준 범위 내에서 운영 중입니다.`,
+        options: '현 운영 기조 유지 및 차월 선행지표 모니터링 지속',
+        owner: '기획실',
+        ask: '월간 실적 마감 승인',
+      });
+    }
+    const decisionAsks = Array.isArray(src.decisionAsks) && src.decisionAsks.length ? src.decisionAsks : defaultAsks;
+
+    const commentaries = Array.isArray(src.commentaries) && src.commentaries.length
+      ? src.commentaries
+      : [
+          {
+            heading: '매출 · 브랜드별 변동 요인',
+            bullets: [
+              `기준월(${reportMonth}) 병원 총매출은 ${fmtNum(curRev, 1)}${unitLabel}(YoY ${yoyPct >= 0 ? '+' : ''}${fmtPct(yoyPct, 1)}), YTD 누적 매출은 ${fmtNum(ytdRev, 1)}${unitLabel}(YoY ${ytdYoy >= 0 ? '+' : ''}${fmtPct(ytdYoy, 1)})입니다.`,
+              topBrand
+                ? `최근 기간(${latestP}) 최대 매출 브랜드는 ${topBrand.brand}(${fmtNum(topBrand.revenue, 1)}${unitLabel})이며, 연환산 매출 ${fmtNum(annualProj, 1)}${unitLabel} 기준 BP 대비 ${fmtPct(bpAttain, 1)} 추세입니다.`
+                : '브랜드별 세부 추이는 하단 누적 막대 차트 기준으로 자동 집계되었습니다.',
+            ],
+          },
+          {
+            heading: '서울/지방 비중 · 비용 · 데이터 검증',
+            bullets: [
+              `최근 기간(${latestP}) 서울 외(지방) 지점 매출 비중은 ${fmtPct(nonSeoulShare, 1)}(서울 ${fmtNum(latestSeoul, 1)}${unitLabel} vs 서울 외 ${fmtNum(latestNonSeoul, 1)}${unitLabel})입니다.`,
+              `마케팅비율은 매출 대비 ${fmtPct(mktPct, 1)}, 순 MSO 수수료율은 ${fmtPct(msoFeePct, 1)}이며, 오케스트레이션 DQ 검증 ${passCnt}건 통과 · 경고 ${warnCnt}건 · 실패 ${failCnt}건입니다.`,
+            ],
+          },
+        ];
+
+    return {
+      title,
+      reportMonth,
+      unitLabel,
+      pipelineTitle,
+      generatedAt: new Date().toISOString().slice(0, 19).replace('T', ' '),
+      kpis,
+      summaryRows,
+      brandChart,
+      regionChart,
+      commentaries,
+      msoPlRows,
+      dqResults,
+      growthBridgeRows,
+      growthBridgeChart,
+      branchAlertRows,
+      cashKpis,
+      cashArRows,
+      forecastRows,
+      forecastChart,
+      decisionAsks,
+      dataGapNotes,
+    };
+  }
+
+  function generateExecutiveReportHtml(modelInput) {
+    const m = modelInput && modelInput.kpis ? modelInput : buildExecutiveReportModel(modelInput);
+    const kpiCardsHtml = (m.kpis || [])
+      .map(
+        (k) =>
+          `<div class="kpi-card tone-${escapeHtmlText(k.tone || 'up')}"><div class="kpi-lbl">${escapeHtmlText(k.label)}</div><div class="kpi-val">${escapeHtmlText(k.value)}</div><div class="kpi-sub">${escapeHtmlText(k.delta)}</div></div>`,
+      )
+      .join('');
+
+    const summaryBody = (m.summaryRows || [])
+      .map((r) => {
+        const cls = r.highlight ? ' class="row-hi"' : r.isPct ? ' class="row-pct"' : '';
+        const unitSuffix = r.isPct ? '%p' : '';
+        return `<tr${cls}>
+          <td class="col-label">${escapeHtmlText(r.metric || '')}</td>
+          <td>${escapeHtmlText(r.cur_month_str ?? fmtNum(r.cur_month, r.decimals ?? 1))}</td>
+          <td>${escapeHtmlText(r.prev_year_month_str ?? fmtNum(r.prev_year_month, r.decimals ?? 1))}</td>
+          <td class="col-yoy">${escapeHtmlText(r.yoy_str ?? (r.yoy_pct !== undefined ? `${fmtPct(r.yoy_pct, 0)}` : '-'))}</td>
+          <td>${escapeHtmlText(r.ytd_cur_str ?? fmtNum(r.ytd_cur, r.decimals ?? 1))}</td>
+          <td>${escapeHtmlText(r.ytd_prev_str ?? fmtNum(r.ytd_prev, r.decimals ?? 1))}</td>
+          <td class="col-yoy">${escapeHtmlText(r.ytd_yoy_str ?? (r.ytd_yoy_pct !== undefined ? `${fmtPct(r.ytd_yoy_pct, 0)}` : '-'))}</td>
+          <td>${escapeHtmlText(r.annual_proj_str ?? fmtNum(r.annual_proj, r.decimals ?? 1))}</td>
+          <td>${escapeHtmlText(r.bp_target_str ?? fmtNum(r.bp_target, r.decimals ?? 1))}</td>
+          <td>${escapeHtmlText(r.bp_attain_str ?? (r.bp_attain_pct !== undefined ? `${fmtPct(r.bp_attain_pct, 1)}${unitSuffix}` : '-'))}</td>
+        </tr>`;
+      })
+      .join('');
+
+    const brandSvg = renderStackedBarSvgString(m.brandChart);
+    const regionSvg = renderStackedBarSvgString(m.regionChart);
+
+    const commHtml = (m.commentaries || [])
+      .map(
+        (c) =>
+          `<div class="comm-box"><h4>${escapeHtmlText(c.heading)}</h4><ul>${(c.bullets || []).map((b) => `<li>${escapeHtmlText(b)}</li>`).join('')}</ul></div>`,
+      )
+      .join('');
+
+    const msoRowsHtml = (m.msoPlRows || [])
+      .map(
+        (r) =>
+          `<tr${r.highlight ? ' class="row-hi"' : ''}>
+            <td class="col-label">${escapeHtmlText(r.entity_scope || '')}</td>
+            <td>${escapeHtmlText(r.brand || '')}</td>
+            <td>${escapeHtmlText(r.hospital_revenue_str ?? fmtNum(r.hospital_revenue, 1))}</td>
+            <td>${escapeHtmlText(r.mso_revenue_str ?? fmtNum(r.mso_revenue, 1))}</td>
+            <td>${escapeHtmlText(r.mso_cost_str ?? fmtNum(r.mso_cost, 1))}</td>
+            <td>${escapeHtmlText(r.mso_op_str ?? fmtNum(r.mso_op, 1))}</td>
+            <td>${escapeHtmlText(r.mso_op_margin_str ?? fmtPct(r.mso_op_margin_pct, 1))}</td>
+            <td>${escapeHtmlText(r.fee_rate_str ?? fmtPct(r.fee_rate_pct, 1))}</td>
+          </tr>`,
+      )
+      .join('');
+
+    const dqHtml = (m.dqResults || [])
+      .map((d) => {
+        const badge = !d.passed ? 'FAIL' : d.severity === 'warn' ? 'WARN' : 'PASS';
+        const bCls = !d.passed ? 'dq-fail' : d.severity === 'warn' ? 'dq-warn' : 'dq-pass';
+        return `<tr><td>${escapeHtmlText(d.nodeLabel)}</td><td>${escapeHtmlText(d.rule)}</td><td><span class="dq-badge ${bCls}">${badge}</span></td><td>${escapeHtmlText(d.detail)}</td></tr>`;
+      })
+      .join('');
+
+    const bridgeSvg = renderIbcsVarianceSvgString(m.growthBridgeChart);
+    const forecastSvg = renderRollingForecastSvgString(m.forecastChart);
+
+    const growthRowsHtml = (m.growthBridgeRows || [])
+      .map(
+        (r) =>
+          `<tr${r.highlight ? ' class="row-hi"' : ''}>
+            <td class="col-label">${escapeHtmlText(r.brand || '')}</td>
+            <td>${escapeHtmlText(fmtNum(r.prev_rev_eok, 1))}</td>
+            <td>${escapeHtmlText((Number(r.same_store_delta_eok || 0) >= 0 ? '+' : '') + fmtNum(r.same_store_delta_eok, 1))}</td>
+            <td>${escapeHtmlText((Number(r.new_store_rev_eok || 0) >= 0 ? '+' : '') + fmtNum(r.new_store_rev_eok, 1))}</td>
+            <td>${escapeHtmlText(fmtNum(r.cur_rev_eok, 1))}</td>
+            <td class="col-yoy">${escapeHtmlText(fmtPct(r.yoy_pct, 1))}</td>
+            <td>${escapeHtmlText(fmtNum(r.db_count, 0))}</td>
+            <td>${escapeHtmlText(fmtNum(r.db_cpl_krw, 0))}</td>
+            <td>${escapeHtmlText(fmtPct(r.db_to_consult_pct, 1))}</td>
+            <td>${escapeHtmlText(fmtNum(r.arpu_manwon, 1))}</td>
+            <td>${escapeHtmlText(fmtPct(r.mkt_ratio_pct, 1))}</td>
+          </tr>`,
+      )
+      .join('');
+
+    const branchAlertsHtml = (m.branchAlertRows || [])
+      .slice(0, 10)
+      .map((r) => {
+        const lvl = String(r.alert_level || 'OK');
+        const bCls = lvl === 'CRITICAL' ? 'dq-fail' : lvl === 'WARN' ? 'dq-warn' : 'dq-pass';
+        return `<tr>
+          <td><span class="dq-badge ${bCls}">${escapeHtmlText(lvl)}</span></td>
+          <td class="col-label">${escapeHtmlText(`${r.brand || ''} · ${r.branch || ''}`)}</td>
+          <td>${escapeHtmlText(r.store_type || '')}</td>
+          <td>${escapeHtmlText(fmtNum(r.cur_rev_eok, 1))}</td>
+          <td class="col-yoy">${escapeHtmlText(fmtPct(r.yoy_pct, 1))}</td>
+          <td>${escapeHtmlText(fmtPct(r.mom_pct, 1))}</td>
+          <td>${escapeHtmlText(fmtPct(r.mkt_ratio_pct, 1))}</td>
+          <td>${escapeHtmlText(fmtNum(r.arpu_manwon, 1))}</td>
+          <td class="col-label">${escapeHtmlText(r.alert_reason || '')}</td>
+        </tr>`;
+      })
+      .join('');
+
+    const cashKpisHtml = (m.cashKpis || [])
+      .map(
+        (k) =>
+          `<div class="kpi-card tone-${escapeHtmlText(k.tone || 'up')}"><div class="kpi-lbl">${escapeHtmlText(k.label)}</div><div class="kpi-val">${escapeHtmlText(k.value)}</div><div class="kpi-sub">${escapeHtmlText(k.delta)}</div></div>`,
+      )
+      .join('');
+
+    const forecastRowsHtml = (m.forecastRows || [])
+      .map(
+        (r) =>
+          `<tr${String(r.row_type) === 'Forecast' ? ' class="row-pct"' : ''}>
+            <td class="col-label">${escapeHtmlText(r.period || '')}</td>
+            <td>${escapeHtmlText(r.row_type || '')}</td>
+            <td>${escapeHtmlText(fmtNum(r.base_rev_eok, 1))}</td>
+            <td>${escapeHtmlText(fmtNum(r.bear_rev_eok, 1))} ~ ${escapeHtmlText(fmtNum(r.bull_rev_eok, 1))}</td>
+            <td>${escapeHtmlText(fmtNum(r.bp_rev_eok, 1))}</td>
+            <td class="col-yoy">${escapeHtmlText((Number(r.var_vs_bp_eok || 0) >= 0 ? '+' : '') + fmtNum(r.var_vs_bp_eok, 1))}</td>
+            <td>${escapeHtmlText(fmtNum(r.mso_op_base_eok, 1))}</td>
+          </tr>`,
+      )
+      .join('');
+
+    const cashArHtml = (m.cashArRows || [])
+      .map(
+        (r) =>
+          `<tr${r.highlight ? ' class="row-hi"' : ''}>
+            <td class="col-label">${escapeHtmlText(r.brand || '')}</td>
+            <td>${escapeHtmlText(fmtNum(r.hospital_cash_eok, 1))}</td>
+            <td>${escapeHtmlText(fmtNum(r.mso_cash_eok, 1))}</td>
+            <td>${escapeHtmlText(fmtNum(r.total_cash_eok, 1))}</td>
+            <td>${escapeHtmlText(fmtNum(r.mso_ar_eok, 1))}</td>
+            <td>${escapeHtmlText(fmtNum(r.overdue_30d_eok, 1))}</td>
+            <td>${escapeHtmlText(fmtNum(r.runway_months, 1))}</td>
+            <td>${escapeHtmlText(fmtNum(r.next_month_bookings, 0))}</td>
+            <td class="col-label">${escapeHtmlText(r.data_status || '')}</td>
+          </tr>`,
+      )
+      .join('');
+
+    const decisionHtml = (m.decisionAsks || [])
+      .map(
+        (d) => `<div class="decision-card">
+          <div class="decision-head"><span class="dq-badge ${/긴급|P1/.test(String(d.priority || '')) ? 'dq-fail' : /주의|P2/.test(String(d.priority || '')) ? 'dq-warn' : 'dq-pass'}">${escapeHtmlText(d.priority || '')}</span><strong>${escapeHtmlText(d.topic || '')}</strong></div>
+          <p class="decision-line"><strong>현황:</strong> ${escapeHtmlText(d.situation || '')}</p>
+          <p class="decision-line"><strong>검토안:</strong> ${escapeHtmlText(d.options || '')}</p>
+          <p class="decision-ask"><strong>대표 결정 요청 (${escapeHtmlText(d.owner || '')}):</strong> ${escapeHtmlText(d.ask || '')}</p>
+        </div>`,
+      )
+      .join('');
+
+    const gapBannerHtml = (m.dataGapNotes || []).length
+      ? `<div class="gap-banner"><strong>원천 연동 Gap 안내:</strong> ${m.dataGapNotes.map((g) => escapeHtmlText(g)).join(' · ')}</div>`
+      : '';
+
+    return [
+      '<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8">',
+      `<title>${escapeHtmlText(m.title)}</title>`,
+      '<style>',
+      '@page{size:A4 landscape;margin:10mm}',
+      '*{box-sizing:border-box}body{margin:0;padding:18px;background:#eef2f7;color:#111827;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;line-height:1.4}',
+      '.slide{background:#ffffff;max-width:1180px;margin:0 auto 20px auto;padding:22px 26px;border-radius:10px;box-shadow:0 4px 18px rgba(15,23,42,.08);page-break-after:always}',
+      '.slide:last-of-type{page-break-after:auto}',
+      '.hd{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2px solid #132f54;padding-bottom:10px;margin-bottom:14px}',
+      '.hd h1{margin:0;font-size:21px;color:#132f54;letter-spacing:-0.02em}',
+      '.hd .sub{margin:3px 0 0;font-size:12px;color:#475569}',
+      '.hd .meta{text-align:right;font-size:11.5px;color:#475569}',
+      '.kpi-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px}',
+      '.kpi-card{border:1px solid #cbd5e1;border-top:3px solid #132f54;border-radius:8px;padding:9px 11px;background:#f8fafc}',
+      '.kpi-card.tone-warn{border-top-color:#d97706}.kpi-card.tone-down{border-top-color:#b91c1c}',
+      '.kpi-lbl{font-size:11px;color:#475569;font-weight:600}.kpi-val{font-size:18px;font-weight:800;color:#0f172a;margin:3px 0}.kpi-sub{font-size:11px;color:#334155}',
+      'table{width:100%;border-collapse:collapse;font-size:11.5px;margin-bottom:14px}',
+      'th,td{border:1px solid #cbd5e1;padding:5px 7px;text-align:right;white-space:nowrap}',
+      'th{background:#132f54;color:#ffffff;font-weight:700;text-align:center}',
+      'td.col-label{text-align:left;font-weight:600}',
+      'tr.row-hi td{background:#e8f0fe;font-weight:700}',
+      'tr.row-pct td{background:#f8fafc;font-style:italic;color:#334155}',
+      'th.col-yoy,td.col-yoy{background:#fdf2f4;color:#991b1b;font-weight:700}th.col-yoy{background:#8b1e3f;color:#ffffff}',
+      '.charts-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:12px}',
+      '.chart-card{border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#ffffff}',
+      '.chart-card h3{margin:0;padding:6px 10px;background:#132f54;color:#ffffff;font-size:12px;text-align:center}',
+      '.comm-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}',
+      '.comm-box{border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;background:#f8fafc;font-size:11.5px}',
+      '.comm-box h4{margin:0 0 6px;font-size:12.5px;color:#132f54}',
+      '.comm-box ul{margin:0;padding-left:16px}.comm-box li{margin-bottom:4px}',
+      '.sec-title{margin:12px 0 6px;font-size:14px;color:#132f54;border-left:4px solid #132f54;padding-left:8px}',
+      '.note{font-size:11px;color:#475569;background:#f1f5f9;border-radius:6px;padding:8px 10px;margin-bottom:12px}',
+      '.dq-badge{display:inline-block;padding:1px 7px;border-radius:999px;font-size:10.5px;font-weight:700}',
+      '.dq-pass{background:#dcfce7;color:#166534}.dq-warn{background:#fef3c7;color:#92400e}.dq-fail{background:#fee2e2;color:#991b1b}',
+      '.decision-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:8px}',
+      '.decision-card{border:1px solid #cbd5e1;border-left:4px solid #132f54;border-radius:8px;padding:9px 11px;background:#f8fafc;font-size:11px}',
+      '.decision-head{display:flex;align-items:center;gap:6px;margin-bottom:5px;color:#0f172a;font-size:12px}',
+      '.decision-line{margin:3px 0;color:#334155}',
+      '.decision-ask{margin:5px 0 0;color:#132f54;font-weight:700}',
+      '.gap-banner{font-size:11px;color:#92400e;background:#fffbeb;border:1px solid #fcd34d;border-radius:6px;padding:7px 10px;margin-bottom:10px}',
+      '@media(max-width:900px){.decision-grid{grid-template-columns:1fr}}',
+      '.slide-nav{max-width:1180px;margin:0 auto 12px auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap}',
+      '.slide-nav button{border:1px solid #cbd5e1;background:#ffffff;color:#1e293b;padding:6px 12px;border-radius:999px;font-size:12px;font-weight:700;cursor:pointer}',
+      '.slide-nav button.is-active{background:#132f54;border-color:#132f54;color:#ffffff}',
+      '.slide.is-hidden{display:none}',
+      '@media print{body{background:#fff;padding:0}.slide-nav{display:none}.slide{box-shadow:none;margin:0;padding:10px 14px;border-radius:0}.slide.is-hidden{display:block !important}}',
+      '</style></head><body>',
+      '<nav class="slide-nav" aria-label="슬라이드 전환">',
+      '<button type="button" data-slide="1">Slide 1 · 경영실적</button>',
+      '<button type="button" data-slide="2">Slide 2 · MSO 손익·DQ</button>',
+      '<button type="button" data-slide="3">Slide 3 · 성장분해·경보</button>',
+      '<button type="button" data-slide="4">Slide 4 · 현금·예측·결정</button>',
+      '<button type="button" data-slide="all">전체 보기 (1~4)</button>',
+      '</nav>',
+      '<section class="slide" id="slide-1" data-label="1. 병원·MSO 경영실적 요약">',
+      `<div class="hd"><div><h1>${escapeHtmlText(m.title)}</h1><p class="sub">실적보고 – 병원 및 MSO 재무·운영 KPI 요약 (단위: ${escapeHtmlText(m.unitLabel)})</p></div><div class="meta"><div>보고 기준월: <strong>${escapeHtmlText(m.reportMonth)}</strong></div><div>생성: ${escapeHtmlText(m.generatedAt)}</div></div></div>`,
+      `<div class="kpi-grid">${kpiCardsHtml}</div>`,
+      '<table><thead><tr><th rowspan="2">항목</th><th colspan="3">당월 실적 (Monthly)</th><th colspan="3">연간 누적 (YTD)</th><th colspan="3">연간 전망 vs 사업계획(BP)</th></tr>',
+      '<tr><th>당월</th><th>전년동월</th><th class="col-yoy">YoY</th><th>당년 YTD</th><th>전년 YTD</th><th class="col-yoy">YoY</th><th>연환산</th><th>목표(BP)</th><th>달성률</th></tr></thead>',
+      `<tbody>${summaryBody}</tbody></table>`,
+      '<div class="charts-grid">',
+      `<div class="chart-card"><h3>By Brand (${escapeHtmlText(m.unitLabel)})</h3>${brandSvg}</div>`,
+      `<div class="chart-card"><h3>Seoul vs. Non-Seoul (${escapeHtmlText(m.unitLabel)})</h3>${regionSvg}</div>`,
+      '</div>',
+      `<div class="comm-grid">${commHtml}</div>`,
+      '</section>',
+      '<section class="slide" id="slide-2" data-label="2. MSO 손익·수수료 및 DQ 검증">',
+      `<div class="hd"><div><h1>병원 · MSO 분리 손익 및 데이터 대사(DQ) 검증</h1><p class="sub">파이프라인: ${escapeHtmlText(m.pipelineTitle)}</p></div><div class="meta"><div>보고 기준월: <strong>${escapeHtmlText(m.reportMonth)}</strong></div><div>MOA SQL Orchestration</div></div></div>`,
+      '<div class="note">원칙: 병원과 MSO는 내부거래(MSO 수수료·마케팅 정산 등)가 겹칠 수 있으므로 <strong>병원 별도 / MSO 별도 / 단순합산(내부거래 제거 전 참고)</strong>을 분리 표기합니다. 모든 수치는 SQL 집계 결과입니다.</div>',
+      '<h2 class="sec-title">1. 법인 구분별 손익 · MSO 수수료율 요약</h2>',
+      '<table><thead><tr><th>구분 (Entity Scope)</th><th>브랜드/법인</th><th>병원매출</th><th>MSO 영업매출</th><th>MSO 영업비용</th><th>MSO 영업이익</th><th>영업이익률</th><th>MSO 수수료율</th></tr></thead>',
+      `<tbody>${msoRowsHtml}</tbody></table>`,
+      '<h2 class="sec-title">2. 오케스트레이션 데이터 품질(DQ) · Sanity Check 결과</h2>',
+      '<table><thead><tr><th>파이프라인 노드</th><th>검증 규칙</th><th>판정</th><th>검증 상세</th></tr></thead>',
+      `<tbody>${dqHtml}</tbody></table>`,
+      '</section>',
+      '<section class="slide" id="slide-3" data-label="3. 성장 원인 분해 · 퍼널 · 이상 지점 경보">',
+      `<div class="hd"><div><h1>성장 원인 분해 · 퍼널 효율 &amp; 이상 지점 경보</h1><p class="sub">기존점(Same-Store) vs 신규점 분해 · 쌍지표(유입·전환·객단가·마케팅비율) · 하위/이상 지점</p></div><div class="meta"><div>보고 기준월: <strong>${escapeHtmlText(m.reportMonth)}</strong></div><div>Balanced Scorecard · Grove Paired KPI</div></div></div>`,
+      '<div class="charts-grid">',
+      `<div class="chart-card"><h3>IBCS 전년비 매출 성장 Bridge (${escapeHtmlText(m.unitLabel)})</h3>${bridgeSvg}</div>`,
+      '<div class="comm-box"><h4>브랜드별 기존점·신규점 성장 &amp; 마케팅 퍼널 (쌍지표)</h4><table><thead><tr><th>브랜드</th><th>전년</th><th>기존점</th><th>신규점</th><th>당월</th><th class="col-yoy">YoY</th><th>DB수</th><th>CPL</th><th>상담률</th><th>객단가</th><th>MKT%</th></tr></thead>' + `<tbody>${growthRowsHtml}</tbody></table></div>`,
+      '</div>',
+      '<h2 class="sec-title">지점별 이상 징후 자동 탐지 (YoY -10%+ 또는 마케팅비율 38%+ 경보)</h2>',
+      '<table><thead><tr><th>등급</th><th>브랜드 · 지점</th><th>구분</th><th>당월매출</th><th class="col-yoy">YoY</th><th>MoM</th><th>마케팅%</th><th>객단가(만)</th><th>이상 원인 요약</th></tr></thead>',
+      `<tbody>${branchAlertsHtml}</tbody></table>`,
+      '</section>',
+      '<section class="slide" id="slide-4" data-label="4. 현금·미수 · 3개월 예측 · 의사결정">',
+      `<div class="hd"><div><h1>현금·미수 · 향후 3개월 예측 &amp; 대표 의사결정 안건</h1><p class="sub">IBCS Rolling Forecast(실적 vs 예측 vs BP) · 현금/정산 리스크 · Minto 결론 우선 안건</p></div><div class="meta"><div>보고 기준월: <strong>${escapeHtmlText(m.reportMonth)}</strong></div><div>Minto Pyramid · IBCS Standard</div></div></div>`,
+      gapBannerHtml,
+      `<div class="kpi-grid">${cashKpisHtml}</div>`,
+      '<div class="charts-grid">',
+      `<div class="chart-card"><h3>최근 3M 실적 + 3M Rolling 예측 vs BP (${escapeHtmlText(m.unitLabel)})</h3>${forecastSvg}</div>`,
+      '<div><h2 class="sec-title">월별 예측 · Bull/Bear 범위 · BP 편차</h2><table><thead><tr><th>월</th><th>구분</th><th>Base</th><th>Bear~Bull</th><th>BP목표</th><th class="col-yoy">BP편차</th><th>MSO OP(E)</th></tr></thead>' + `<tbody>${forecastRowsHtml}</tbody></table></div>`,
+      '</div>',
+      '<h2 class="sec-title">브랜드별 가용현금 · MSO 미수금 · 익월 예약 선행지표</h2>',
+      '<table><thead><tr><th>브랜드</th><th>병원현금</th><th>MSO현금</th><th>총현금</th><th>MSO미수</th><th>30일연체</th><th>Runway(월)</th><th>익월예약(건)</th><th>데이터상태</th></tr></thead>',
+      `<tbody>${cashArHtml}</tbody></table>`,
+      '<h2 class="sec-title">대표 의사결정 요청 (Decision Ask)</h2>',
+      `<div class="decision-grid">${decisionHtml}</div>`,
+      '</section>',
+      '<script>(function(){var slides=Array.prototype.slice.call(document.querySelectorAll("section.slide"));var btns=Array.prototype.slice.call(document.querySelectorAll(".slide-nav button[data-slide]"));function showSlide(target){var n=Number(target);var mode=(n>=1&&n<=slides.length&&String(n)===String(target))?String(n):"all";slides.forEach(function(s,idx){var pageNo=String(idx+1);var hide=mode!=="all"&&pageNo!==mode;s.classList.toggle("is-hidden",hide);});btns.forEach(function(b){var active=b.getAttribute("data-slide")===mode;b.classList.toggle("is-active",active);b.setAttribute("aria-pressed",active?"true":"false");});window.scrollTo(0,0);}btns.forEach(function(b){b.addEventListener("click",function(){showSlide(b.getAttribute("data-slide"));});});function applyHash(){var m=(window.location.hash||"").match(/slide-(\d+)/i);if(m)showSlide(m[1]);}window.addEventListener("hashchange",applyHash);window.addEventListener("message",function(ev){if(ev.source!==window.parent)return;var d=ev&&ev.data;if(d&&d.type==="moa-review-goto"&&d.pageNo)showSlide(String(d.pageNo));});var inFrame=false;try{inFrame=window.self!==window.top;}catch(e){inFrame=true;}var initHash=(window.location.hash||"").match(/slide-(\d+)/i);if(initHash)showSlide(initHash[1]);else showSlide(inFrame?"1":"all");})();</script>',
+      '</body></html>',
+    ].join('\n');
+  }
+
   const exported = {
+    decodeArrowCellValue,
     scanPhi,
     applyPhiPolicy,
     maskValue,
@@ -1492,6 +2661,10 @@
     extractHeadersFromMatrix,
     applyPrepRecipeToMatrix,
     mergePreparedDatasets,
+    detectMonthColumns,
+    unpivotWideMatrix,
+    buildExecutiveReportModel,
+    generateExecutiveReportHtml,
     buildSmartRecipes,
     buildGuidedGroupQuery,
     extractParams,

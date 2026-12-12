@@ -43,7 +43,7 @@ assert.equal(masked.hasUnmaskedPhi, false);
 assert.ok(masked.maskedColumns >= 4);
 assert.match(masked.rows[0]['주민번호'], /^\d{4}\/[MF]$/);
 assert.match(masked.rows[0]['연락처'], /^010-\*\*\*\*-\d{4}$/);
-assert.match(masked.rows[0]['patient_id'], /^id_[0-9a-f]{12}$/);
+assert.match(masked.rows[0]['patient_id'], /^id_[0-9a-f]{16}$/);
 assert.ok(masked.rows[0]['환자명'].includes('*'));
 
 // Deterministic join key hash across tables
@@ -279,4 +279,257 @@ assert.equal(mergedSheets.rows.length, 4);
 assert.equal(mergedSheets.rows[0]['시트명'], 'b1f_메인의약품창고');
 assert.equal(mergedSheets.rows[2]['시트명'], 't_2f_공급실');
 
-console.log('test_sql_workbench.mjs: ALL PASSED (11 suites, 0 XSS, 0 inline styles)');
+// 12. Wide matrix month detection & hierarchical Unpivot
+const wideRaw = [
+  ['Maestro Monthly KPI', '', '', '', '', ''],
+  ['구분', '지역', '지점', '2025-07', '2025-08', 'Sep-25'],
+  ['Revenue', '서울', '강남', '1,850', '1,920', '2,010'],
+  ['', '', '청담', '620', '0', '680'],
+  ['', '서울 외', '부산', '1,100', '1,180', ''],
+  ['합계', '', '', '3,570', '3,100', '2,690'],
+];
+const detectedMonths = Engine.detectMonthColumns(wideRaw[1]);
+assert.equal(detectedMonths.length, 3);
+assert.deepEqual(
+  detectedMonths.map((m) => m.ym),
+  ['2025-07', '2025-08', '2025-09'],
+);
+const unpivoted = Engine.unpivotWideMatrix(wideRaw, {
+  headerRowIdx: 1,
+  hierarchicalFillDown: true,
+  dropSubtotalRows: true,
+  dropZeroOrBlank: true,
+  addSourceSheetCol: true,
+  sourceSheetName: 'Liting',
+});
+assert.deepEqual(unpivoted.headers, ['시트명', '구분', '지역', '지점', 'report_month', 'value']);
+assert.equal(unpivoted.rows.length, 7); // 3 + 2 (zero skipped) + 2 (blank skipped), subtotal row dropped
+assert.equal(unpivoted.rows[3]['구분'], 'Revenue');
+assert.equal(unpivoted.rows[3]['지역'], '서울');
+assert.equal(unpivoted.rows[3]['지점'], '청담');
+assert.equal(unpivoted.rows[5]['지역'], '서울 외');
+assert.equal(unpivoted.rows[5]['value'], 1100);
+
+// 13. Synthetic Maestro Hospital & MSO datasets + DAG topology & enhanced DQ rules
+const maestroSets = Pack.buildSyntheticMaestroMsoDatasets();
+assert.equal(maestroSets.length, 5);
+assert.ok(maestroSets.some((d) => d.tableName === 'raw_maestro_hospital_monthly'));
+assert.ok(maestroSets.some((d) => d.tableName === 'raw_maestro_bp_targets'));
+assert.ok(maestroSets.some((d) => d.tableName === 'raw_maestro_mso_pl'));
+assert.ok(maestroSets.some((d) => d.tableName === 'raw_maestro_entity_map'));
+assert.ok(maestroSets.some((d) => d.tableName === 'raw_maestro_cash_ar'));
+const bpFuture = maestroSets.find((d) => d.tableName === 'raw_maestro_bp_targets');
+assert.ok(bpFuture.rows.some((r) => r.report_month === '2026-07'), 'must include +3 future BP months');
+
+const maestroPipe = Pack.STARTER_PIPELINES.find((p) => p.key === 'pipe_maestro_hospital_mso_exec');
+assert.ok(maestroPipe, 'Maestro executive pipeline should exist');
+const mOrdered = Engine.topologicalOrder(maestroPipe.dag);
+assert.equal(mOrdered.length, maestroPipe.dag.nodes.length);
+assert.ok(maestroPipe.dag.nodes.some((n) => n.tableName === 'rep_ceo_growth_bridge'));
+assert.ok(maestroPipe.dag.nodes.some((n) => n.tableName === 'rep_ceo_branch_alerts'));
+assert.ok(maestroPipe.dag.nodes.some((n) => n.tableName === 'rep_ceo_cash_ar'));
+assert.ok(maestroPipe.dag.nodes.some((n) => n.tableName === 'rep_ceo_rolling_forecast'));
+const stgMaestro = maestroPipe.dag.nodes.find((n) => n.id === 'stg_maestro_kpi_clean');
+assert.ok(Array.isArray(stgMaestro.dq.formula_sanity) && stgMaestro.dq.formula_sanity.length >= 2);
+const martMaestro = maestroPipe.dag.nodes.find((n) => n.id === 'mart_maestro_brand_monthly');
+assert.equal(martMaestro.dq.threshold_alert.col, 'mkt_ratio_pct');
+
+// 14. Executive 4-slide HTML/SVG report model & XSS safety
+const execModel = Engine.buildExecutiveReportModel({
+  title: '<script>alert(9)</script>Project Maestro 보고서',
+  reportMonth: '2026-04',
+  pipelineTitle: 'Maestro 표준 DAG',
+  unitLabel: '억원',
+  summaryRows: [
+    {
+      metric: '병원매출(계열사 합산)',
+      cur_month: 185.2,
+      prev_year_month: 158.4,
+      yoy_pct: 16.9,
+      ytd_cur: 710.5,
+      ytd_prev: 602.1,
+      ytd_yoy_pct: 18.0,
+      annual_proj: 2131.5,
+      bp_target: 2200.0,
+      bp_attain_pct: 96.9,
+      highlight: 1,
+    },
+  ],
+  brandRows: [
+    { period: '2026-03', brand: '리팅&셀팅', revenue: 52.1 },
+    { period: '2026-03', brand: '플란', revenue: 64.0 },
+    { period: '2026-04', brand: '리팅&셀팅', revenue: 55.4 },
+    { period: '2026-04', brand: '플란', revenue: 67.8 },
+  ],
+  regionRows: [
+    { period: '2026-03', region: '서울', revenue: 48.0 },
+    { period: '2026-03', region: '서울 외', revenue: 68.1 },
+    { period: '2026-04', region: '서울', revenue: 50.2 },
+    { period: '2026-04', region: '서울 외', revenue: 73.0 },
+  ],
+  msoPlRows: [
+    {
+      entity_scope: '병원 별도',
+      brand: '리팅&셀팅',
+      hospital_revenue: 55.4,
+      mso_revenue: 0,
+      mso_cost: 0,
+      mso_op: 0,
+      mso_op_margin_pct: 0,
+      fee_rate_pct: 14.5,
+    },
+    {
+      entity_scope: 'MSO 별도',
+      brand: '<img src=x onerror=alert(1)>리팅랩스',
+      hospital_revenue: 0,
+      mso_revenue: 24.5,
+      mso_cost: 21.1,
+      mso_op: 3.4,
+      mso_op_margin_pct: 13.9,
+      fee_rate_pct: 14.5,
+    },
+  ],
+  growthBridgeRows: [
+    {
+      brand: '전 브랜드 합계',
+      prev_rev_eok: 158.4,
+      same_store_delta_eok: 14.2,
+      new_store_rev_eok: 12.6,
+      closed_store_delta_eok: 0.0,
+      cur_rev_eok: 185.2,
+      yoy_pct: 16.9,
+      db_count: 14200,
+      db_cpl_krw: 62000,
+      db_to_consult_pct: 46.5,
+      consult_to_visit_pct: 71.2,
+      arpu_manwon: 142.3,
+      mkt_ratio_pct: 29.4,
+      highlight: 1,
+    },
+  ],
+  branchAlertRows: [
+    {
+      brand: '리팅&셀팅',
+      branch: '<svg onload=alert(2)>강남본점',
+      store_type: '기존점',
+      cur_rev_eok: 15.2,
+      yoy_pct: -14.8,
+      mom_pct: -11.2,
+      mkt_ratio_pct: 39.5,
+      arpu_manwon: 72.1,
+      alert_level: 'CRITICAL',
+      alert_reason: '매출 급감 및 마케팅비 과다',
+    },
+  ],
+  cashArRows: [
+    {
+      brand: '전 브랜드 합계',
+      hospital_cash_eok: 82.5,
+      mso_cash_eok: 44.0,
+      total_cash_eok: 126.5,
+      mso_ar_eok: 31.2,
+      overdue_30d_eok: 4.5,
+      overdue_ratio_pct: 14.4,
+      runway_months: 4.2,
+      next_month_bookings: 11850,
+      booking_mom_pct: 3.4,
+      data_status: '합성 실측',
+      highlight: 1,
+    },
+  ],
+  forecastRows: [
+    { period: '2026-04', row_type: 'Actual', base_rev_eok: 185.2, bull_rev_eok: 185.2, bear_rev_eok: 185.2, bp_rev_eok: 192.0, var_vs_bp_eok: -6.8, mso_op_base_eok: 14.8 },
+    { period: '2026-05', row_type: 'Forecast', base_rev_eok: 191.0, bull_rev_eok: 206.3, bear_rev_eok: 175.7, bp_rev_eok: 196.0, var_vs_bp_eok: -5.0, mso_op_base_eok: 15.4 },
+    { period: '2026-06', row_type: 'Forecast', base_rev_eok: 194.2, bull_rev_eok: 209.7, bear_rev_eok: 178.7, bp_rev_eok: 198.0, var_vs_bp_eok: -3.8, mso_op_base_eok: 15.9 },
+    { period: '2026-07', row_type: 'Forecast', base_rev_eok: 197.5, bull_rev_eok: 213.3, bear_rev_eok: 181.7, bp_rev_eok: 200.0, var_vs_bp_eok: -2.5, mso_op_base_eok: 16.3 },
+  ],
+  dqResults: [
+    { nodeLabel: 'L1', rule: 'formula_sanity', passed: true, severity: 'ok', detail: '항등식 일치' },
+    { nodeLabel: 'L2', rule: 'threshold_alert', passed: true, severity: 'warn', detail: '경고 1건' },
+  ],
+});
+const execHtml = Engine.generateExecutiveReportHtml(execModel);
+assert.equal(execHtml.includes('<script>alert(9)</script>'), false);
+assert.equal(execHtml.includes('<img src=x'), false);
+assert.equal(execHtml.includes('<svg onload=alert(2)>'), false);
+assert.ok(execHtml.includes('&lt;script&gt;'));
+assert.equal((execHtml.match(/<section class="slide"/g) || []).length, 4, 'must generate 4 /review/-compatible slides');
+assert.equal((execHtml.match(/<svg /g) || []).length, 4, 'must embed 4 SVG charts (Brand, Region, Bridge, Forecast)');
+assert.ok(execHtml.includes('id="slide-1"'), 'must assign id="slide-1"');
+assert.ok(execHtml.includes('id="slide-2"'), 'must assign id="slide-2"');
+assert.ok(execHtml.includes('id="slide-3"'), 'must assign id="slide-3"');
+assert.ok(execHtml.includes('id="slide-4"'), 'must assign id="slide-4"');
+assert.ok(execHtml.includes('moa-review-goto'), 'must handle /review/ postMessage slide switching');
+assert.ok(execHtml.includes('병원 별도'));
+assert.ok(execHtml.includes('MSO 별도'));
+assert.ok(execHtml.includes('기존점'));
+assert.ok(execHtml.includes('신규점'));
+assert.ok(execHtml.includes('CRITICAL'));
+assert.ok(execHtml.includes('Runway'));
+assert.ok(execHtml.includes('의사결정'));
+
+// 15. Security Hardening: SHA-256 hash mask, late-row scanPhi, CSV formula injection, bindParams, postMessage origin guard
+const hash1 = Engine.maskValue('PT-10001', 'hash', 'salt-alpha');
+const hash2 = Engine.maskValue('PT-10001', 'hash', 'salt-beta');
+assert.match(hash1, /^id_[0-9a-f]{16}$/);
+assert.notEqual(hash1, hash2);
+
+const largeRows = [];
+for (let i = 0; i < 400; i += 1) {
+  largeRows.push({
+    note: i === 350 ? 'contact 010-1234-5678' : 'normal text',
+    생년월일: '1988-05-01',
+    사업자번호: '123-45-67890',
+  });
+}
+const largeFindings = Engine.scanPhi(['note', '생년월일', '사업자번호'], largeRows);
+const largeCols = new Set(largeFindings.map((f) => f.column));
+assert.ok(largeCols.has('note'), 'must detect PHI beyond row 200');
+assert.ok(largeCols.has('생년월일'), 'must detect 생년월일');
+assert.ok(largeCols.has('사업자번호'), 'must detect 사업자번호');
+assert.equal(Engine.maskValue('1988-05-01', 'dob', 's'), '1988-**-**');
+assert.equal(Engine.maskValue('123-45-67890', 'biz_no', 's'), '123-**-*****');
+
+const formulaCsv = Engine.rowsToCsv(['a', 'b', 'c', 'd'], [{
+  a: '=CMD|calc!A0',
+  b: '+SUM(1,2)',
+  c: -12.5,
+  d: '-2+3+cmd',
+}]);
+assert.ok(formulaCsv.includes("'=CMD|calc!A0"));
+assert.ok(formulaCsv.includes("'+SUM(1,2)"));
+assert.ok(formulaCsv.includes(',-12.5,'));
+assert.ok(formulaCsv.includes("'-2+3+cmd"));
+
+const safeBound = Engine.bindParams("SELECT '{{report_month}}', '{{note}}'", {
+  report_month: "2026-04' OR '1'='1",
+  note: "ok\u0000text",
+});
+assert.ok(safeBound.includes("'2026-04'"));
+assert.equal(safeBound.includes('\u0000'), false);
+assert.ok(execHtml.includes('ev.source!==window.parent'), 'generated HTML must verify parent postMessage source');
+
+// 16. Arrow HUGEINT/Int64 TypedArray decoding & sql.js regression guards
+assert.equal(Engine.decodeArrowCellValue(new Uint32Array([9258, 0, 0, 0])), 9258);
+assert.equal(Engine.decodeArrowCellValue(new Uint32Array([0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff])), -1);
+assert.equal(Engine.decodeArrowCellValue(new Uint32Array([0, 0, 1, 0])), '18446744073709551616');
+assert.equal(Engine.decodeArrowCellValue(new Int32Array([42, 0])), 42);
+assert.equal(Engine.decodeArrowCellValue(123456n), 123456);
+assert.equal(Engine.decodeArrowCellValue(new Date('2026-04-15T00:00:00Z')), '2026-04-15');
+
+const sqlJsSrc = fs.readFileSync(path.join(repoRoot, 'public/assets/sql.js'), 'utf8');
+const phiStart = sqlJsSrc.indexOf('function openPhiDialog(');
+const phiEnd = sqlJsSrc.indexOf('async function ingestParsedDatasets(');
+assert.ok(phiStart > 0 && phiEnd > phiStart);
+assert.equal(
+  sqlJsSrc.slice(phiStart, phiEnd).includes('model.failedNodes'),
+  false,
+  'openPhiDialog must not reference undefined model.failedNodes',
+);
+const subStart = sqlJsSrc.indexOf('async function submitExecutiveReportToReview(');
+assert.ok(subStart > 0);
+const subSlice = sqlJsSrc.slice(subStart, subStart + 1200);
+assert.ok(subSlice.includes("'private'"), 'submitExecutiveReportToReview must fallback to private');
+assert.ok(subSlice.includes('team_id'), 'submitExecutiveReportToReview must send team_id for team visibility');
+
+console.log('test_sql_workbench.mjs: ALL PASSED (16 suites, 0 XSS, 0 inline styles)');
