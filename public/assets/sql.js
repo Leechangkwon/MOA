@@ -983,7 +983,7 @@
             prep.targetName = e.target.value;
           },
         });
-        const executePrep = async (overwriteBase) => {
+        const executePrep = async (overwriteBase, openMappingAfter) => {
           const recipe = {
             headerRowIdx: prep.headerRowIdx,
             mergeTwoRowHeader: prep.mergeTwoRowHeader,
@@ -1049,6 +1049,9 @@
               `데이터 정리 완료: '${regInfo.name}' (${regInfo.rowCount.toLocaleString()}행 · ${regInfo.headers.length}열) 바로 조회됨`,
               false,
             );
+            if (openMappingAfter) {
+              openMaestroMappingDialog(regInfo.name);
+            }
           } catch (err) {
             setStatus(`정제 테이블 생성 실패: ${err.message}`, true);
           }
@@ -1072,10 +1075,16 @@
                 })
               : null,
             el('button', {
+              className: 'btn btn--quiet',
+              type: 'button',
+              text: '🧭 생성 후 Maestro 매핑',
+              onClick: () => executePrep(false, true),
+            }),
+            el('button', {
               className: 'btn',
               type: 'button',
               text: prep.selectedTables.size > 1 ? '선택 시트 일괄 정제 · 합쳐서 생성' : '새 정제 테이블 생성 & 조회',
-              onClick: () => executePrep(false),
+              onClick: () => executePrep(false, false),
             }),
           ]),
         );
@@ -1090,6 +1099,547 @@
       dlg.appendChild(bodyWrap);
       dlg.appendChild(footWrap);
       renderDialogContents();
+      document.body.appendChild(dlg);
+      if (typeof dlg.showModal === 'function') dlg.showModal();
+      else dlg.setAttribute('open', 'open');
+    }
+
+    function openTboxPickerDialog() {
+      const dlg = el('dialog', {
+        className: 'sql-dialog sql-dialog--wide',
+        'aria-label': '자료실 데이터 파일 불러오기',
+      });
+      const close = () => {
+        if (dlg.open) dlg.close();
+        dlg.remove();
+      };
+      let searchText = '';
+      let loading = false;
+      let items = [];
+      let errMsg = '';
+      const listHost = el('div', { className: 'sql-tbox-list' });
+      const metaBadge = el('span', { className: 'sql-pill', text: '불러오는 중…' });
+
+      const fmtSize = (bytes) => {
+        const n = Number(bytes || 0);
+        if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+        if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+        return `${n} B`;
+      };
+
+      const renderList = () => {
+        clearNode(listHost);
+        if (loading) {
+          metaBadge.textContent = '조회 중…';
+          listHost.appendChild(el('div', { className: 'sql-empty', text: '자료실 파일 목록을 불러오는 중입니다…' }));
+          return;
+        }
+        if (errMsg) {
+          metaBadge.textContent = '조회 실패';
+          listHost.appendChild(el('div', { className: 'sql-status-toast is-error', text: errMsg }));
+          return;
+        }
+        metaBadge.textContent = `${items.length}건 (clean 데이터 파일)`;
+        if (!items.length) {
+          listHost.appendChild(
+            el('div', {
+              className: 'sql-empty',
+              text: '조건에 맞는 clean CSV·XLSX·JSON·Parquet 파일이 없습니다.',
+            }),
+          );
+          return;
+        }
+        const tbl = el('table', { className: 'sql-grid' });
+        tbl.appendChild(
+          el('thead', null, [
+            el('tr', null, [
+              el('th', { text: '파일명' }),
+              el('th', { text: '폴더' }),
+              el('th', { text: '형식' }),
+              el('th', { text: '크기' }),
+              el('th', { text: '등록일' }),
+              el('th', { text: '적재' }),
+            ]),
+          ]),
+        );
+        const tbody = el('tbody');
+        for (const item of items) {
+          tbody.appendChild(
+            el('tr', null, [
+              el('td', { text: item.name || '' }),
+              el('td', { text: item.folder_name || '루트' }),
+              el('td', { text: String(item.ext || '').toUpperCase() }),
+              el('td', { text: fmtSize(item.size_bytes) }),
+              el('td', { text: String(item.created_at || '').slice(0, 10) }),
+              el('td', null, [
+                el('button', {
+                  type: 'button',
+                  className: 'btn sql-btn-sm',
+                  text: '로컬 적재',
+                  onClick: async () => {
+                    close();
+                    await importFromTbox(item.id);
+                  },
+                }),
+              ]),
+            ]),
+          );
+        }
+        tbl.appendChild(tbody);
+        listHost.appendChild(tbl);
+      };
+
+      const fetchList = async () => {
+        loading = true;
+        errMsg = '';
+        renderList();
+        try {
+          const qs = searchText.trim() ? `?q=${encodeURIComponent(searchText.trim())}` : '';
+          const data = await apiFetch(`/sql/api/tbox-files${qs}`);
+          items = Array.isArray(data.items) ? data.items : [];
+        } catch (err) {
+          errMsg = err.message || '자료실 목록 조회 오류';
+        } finally {
+          loading = false;
+          renderList();
+        }
+      };
+
+      const searchIn = el('input', {
+        type: 'search',
+        className: 'sql-input',
+        placeholder: '파일명·설명 검색…',
+        onInput: (e) => {
+          searchText = e.target.value;
+        },
+        onKeydown: (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            fetchList();
+          }
+        },
+      });
+
+      const body = el('div', { className: 'sql-dialog__body' }, [
+        el('div', { className: 'sql-toolbar' }, [
+          el('div', { className: 'sql-toolbar__group' }, [
+            searchIn,
+            el('button', {
+              type: 'button',
+              className: 'btn btn--quiet sql-btn-sm',
+              text: '검색',
+              onClick: fetchList,
+            }),
+          ]),
+          metaBadge,
+        ]),
+        el('p', {
+          className: 'help',
+          text: '보안 검사(clean)를 통과한 50MB 이하 CSV·TSV·XLSX·JSON·Parquet 파일만 브라우저 DuckDB-Wasm으로 적재됩니다.',
+        }),
+        listHost,
+      ]);
+
+      dlg.appendChild(
+        el('div', { className: 'sql-dialog__head' }, [
+          el('h3', { className: 'sql-panel__title', text: '📁 MOA 자료실 데이터 파일 불러오기' }),
+          el('button', { type: 'button', className: 'btn btn--quiet sql-btn-sm', text: '닫기', onClick: close }),
+        ]),
+      );
+      dlg.appendChild(body);
+      dlg.appendChild(
+        el('div', { className: 'sql-dialog__foot' }, [
+          el('button', { type: 'button', className: 'btn btn--quiet', text: '닫기', onClick: close }),
+        ]),
+      );
+      document.body.appendChild(dlg);
+      if (typeof dlg.showModal === 'function') dlg.showModal();
+      else dlg.setAttribute('open', 'open');
+      fetchList();
+    }
+
+    function openMaestroMappingDialog(sourceTableName) {
+      const contracts = Engine.MAESTRO_SCHEMA_CONTRACTS || {};
+      const contractList = Object.values(contracts);
+      const sourceInfo =
+        localEngine.tables.get(sourceTableName) ||
+        localEngine.tables.get(state.activeTableName) ||
+        Array.from(localEngine.tables.values())[0];
+      if (!sourceInfo || !contractList.length) {
+        setStatus('매핑할 로컬 테이블이 없습니다. 먼저 파일을 적재해 주세요.', true);
+        return;
+      }
+
+      const lowerSrc = sourceInfo.name.toLowerCase();
+      let initialContractId = 'raw_maestro_hospital_monthly';
+      if (lowerSrc.includes('bp') || lowerSrc.includes('target')) initialContractId = 'raw_maestro_bp_targets';
+      else if (lowerSrc.includes('mso')) initialContractId = 'raw_maestro_mso_pl';
+      else if (lowerSrc.includes('cash') || lowerSrc.includes('ar')) initialContractId = 'raw_maestro_cash_ar';
+      else if (lowerSrc.includes('entity') || lowerSrc.includes('map')) initialContractId = 'raw_maestro_entity_map';
+
+      const mapState = {
+        contractId: initialContractId,
+        unitScale: 1,
+        columnMap: {},
+        defaultValues: {},
+        presetTitle: `${initialContractId}_${sourceInfo.name}`,
+        selectedPresetId: '',
+      };
+      const applyAutoSuggest = () => {
+        const sug = Engine.suggestMaestroColumnMapping(mapState.contractId, sourceInfo.headers);
+        mapState.columnMap = { ...sug.columnMap };
+      };
+      applyAutoSuggest();
+
+      const extractPresetMeta = (asset) => {
+        const raw = Array.isArray(asset?.params_json) ? asset.params_json[0] : asset?.params_json;
+        return raw && raw.kind === 'maestro_import_mapping_v1' ? raw : null;
+      };
+      const mappingPresets = () => (state.assets || []).filter((a) => Boolean(extractPresetMeta(a)));
+
+      const dlg = el('dialog', {
+        className: 'sql-dialog sql-dialog--wide',
+        'aria-label': 'Maestro 표준 스키마 매핑 스튜디오',
+      });
+      const close = () => {
+        if (dlg.open) dlg.close();
+        dlg.remove();
+      };
+      const bodyWrap = el('div', { className: 'sql-dialog__body' });
+      const validationWrap = el('div');
+      const footWrap = el('div', { className: 'sql-prep-foot' });
+
+      const computeMappedAndValidation = () => {
+        const mapped = Engine.applyMaestroContractMapping(sourceInfo.headers, sourceInfo.rows, {
+          contractId: mapState.contractId,
+          unitScale: mapState.unitScale,
+          columnMap: mapState.columnMap,
+          defaultValues: mapState.defaultValues,
+        });
+        const validation = Engine.validateMaestroContract(mapState.contractId, mapped.headers, mapped.rows);
+        return { mapped, validation };
+      };
+
+      const renderValidationOnly = () => {
+        clearNode(validationWrap);
+        const { mapped, validation } = computeMappedAndValidation();
+        const statusCls = !validation.ok
+          ? 'sql-map-status sql-map-status--err'
+          : validation.warnings.length > 0
+            ? 'sql-map-status sql-map-status--warn'
+            : 'sql-map-status sql-map-status--ok';
+        const badgeText = !validation.ok
+          ? `오류 ${validation.errors.length}건 (수정 필요)`
+          : validation.warnings.length > 0
+            ? `적재 가능 · 경고 ${validation.warnings.length}건`
+            : '표준 계약 검증 통과';
+
+        const statusChildren = [
+          el('div', { className: 'sql-panel__head' }, [
+            el('strong', { text: `사전 계약 검증: ${badgeText}` }),
+            el('span', {
+              className: 'sql-pill',
+              text: `${validation.stats.rowCount.toLocaleString()}행 · 키 ${validation.stats.uniqueKeys.toLocaleString()}개 · 월 ${validation.stats.months.length}종`,
+            }),
+          ]),
+        ];
+        const msgs = [...validation.errors.map((e) => `[오류] ${e}`), ...validation.warnings.map((w) => `[주의] ${w}`)];
+        if (msgs.length) {
+          statusChildren.push(
+            el(
+              'ul',
+              { className: 'sql-map-msg-list' },
+              msgs.map((m) => el('li', { text: m })),
+            ),
+          );
+        }
+        validationWrap.appendChild(el('div', { className: statusCls }, statusChildren));
+
+        const pTbl = el('table', { className: 'sql-grid' });
+        pTbl.appendChild(
+          el('thead', null, [
+            el('tr', null, mapped.headers.map((h) => el('th', { text: h }))),
+          ]),
+        );
+        const pBody = el('tbody');
+        for (const r of mapped.rows.slice(0, 5)) {
+          pBody.appendChild(
+            el('tr', null, mapped.headers.map((h) => el('td', { text: String(r[h] ?? '') }))),
+          );
+        }
+        pTbl.appendChild(pBody);
+        validationWrap.appendChild(el('div', { className: 'sql-prep-preview-wrap' }, [pTbl]));
+
+        const loadBtn = footWrap.querySelector('[data-role="maestro-ingest-btn"]');
+        if (loadBtn) {
+          loadBtn.disabled = !validation.ok;
+        }
+      };
+
+      const renderAll = () => {
+        clearNode(bodyWrap);
+        clearNode(footWrap);
+        const contract = contracts[mapState.contractId];
+        const presets = mappingPresets();
+
+        const contractSel = el(
+          'select',
+          {
+            className: 'sql-select',
+            onChange: (e) => {
+              mapState.contractId = e.target.value;
+              mapState.defaultValues = {};
+              mapState.presetTitle = `${mapState.contractId}_${sourceInfo.name}`;
+              applyAutoSuggest();
+              renderAll();
+            },
+          },
+          contractList.map((c) =>
+            el('option', { value: c.id, text: c.label, selected: c.id === mapState.contractId }),
+          ),
+        );
+
+        const unitSel = el(
+          'select',
+          {
+            className: 'sql-select',
+            onChange: (e) => {
+              mapState.unitScale = Number(e.target.value) || 1;
+              renderValidationOnly();
+            },
+          },
+          [
+            ['1', '백만원 (기본 · ×1)'],
+            ['0.000001', '원 → 백만원 (÷1,000,000)'],
+            ['0.001', '천원 → 백만원 (÷1,000)'],
+            ['100', '억원 → 백만원 (×100)'],
+          ].map(([val, lbl]) =>
+            el('option', { value: val, text: lbl, selected: String(mapState.unitScale) === val }),
+          ),
+        );
+
+        const presetSel = el(
+          'select',
+          {
+            className: 'sql-select',
+            onChange: (e) => {
+              const id = e.target.value;
+              mapState.selectedPresetId = id;
+              const found = presets.find((p) => p.public_id === id);
+              const meta = extractPresetMeta(found);
+              if (meta) {
+                if (contracts[meta.contractId]) mapState.contractId = meta.contractId;
+                mapState.unitScale = Number(meta.unitScale) || 1;
+                mapState.columnMap = { ...(meta.columnMap || {}) };
+                mapState.defaultValues = { ...(meta.defaultValues || {}) };
+                mapState.presetTitle = found.title || mapState.presetTitle;
+                renderAll();
+              }
+            },
+          },
+          [
+            el('option', { value: '', text: `저장된 매핑 프리셋 불러오기 (${presets.length}종)`, selected: !mapState.selectedPresetId }),
+            ...presets.map((p) =>
+              el('option', { value: p.public_id, text: p.title, selected: p.public_id === mapState.selectedPresetId }),
+            ),
+          ],
+        );
+
+        bodyWrap.appendChild(
+          el('div', { className: 'sql-prep-section' }, [
+            el('div', { className: 'sql-map-grid' }, [
+              el('div', null, [
+                el('div', { className: 'sql-prep-sample', text: '1. 적재할 Maestro 표준 테이블 선택' }),
+                contractSel,
+              ]),
+              el('div', null, [
+                el('div', { className: 'sql-prep-sample', text: '2. 원본 금액 단위 변환 (표준: 백만원)' }),
+                unitSel,
+              ]),
+            ]),
+            el('div', { className: 'sql-toolbar' }, [
+              presetSel,
+              el('button', {
+                type: 'button',
+                className: 'btn btn--quiet sql-btn-sm',
+                text: '✨ 자동 매핑 추천',
+                onClick: () => {
+                  applyAutoSuggest();
+                  renderAll();
+                },
+              }),
+            ]),
+          ]),
+        );
+
+        const mapTbl = el('table', { className: 'sql-grid' });
+        mapTbl.appendChild(
+          el('thead', null, [
+            el('tr', null, [
+              el('th', { text: '표준 컬럼 (필수 여부)' }),
+              el('th', { text: '원본 시트 컬럼' }),
+              el('th', { text: '미매핑 기본값' }),
+            ]),
+          ]),
+        );
+        const mapBody = el('tbody');
+        for (const col of contract.columns) {
+          const srcSel = el(
+            'select',
+            {
+              className: 'sql-select',
+              onChange: (e) => {
+                if (e.target.value) mapState.columnMap[col.name] = e.target.value;
+                else delete mapState.columnMap[col.name];
+                renderValidationOnly();
+              },
+            },
+            [
+              el('option', { value: '', text: '(미매핑 / 기본값 사용)', selected: !mapState.columnMap[col.name] }),
+              ...sourceInfo.headers.map((sh) =>
+                el('option', { value: sh, text: sh, selected: mapState.columnMap[col.name] === sh }),
+              ),
+            ],
+          );
+          const defIn = el('input', {
+            type: 'text',
+            className: 'sql-input',
+            value:
+              mapState.defaultValues[col.name] !== undefined
+                ? String(mapState.defaultValues[col.name])
+                : String(col.defaultVal ?? ''),
+            onInput: (e) => {
+              mapState.defaultValues[col.name] = e.target.value;
+              renderValidationOnly();
+            },
+          });
+          mapBody.appendChild(
+            el('tr', null, [
+              el('td', null, [
+                el('strong', { text: col.name }),
+                el('span', {
+                  className: col.required ? 'sql-pill sql-pill--danger' : 'sql-pill',
+                  text: col.required ? ` 필수 · ${col.label}` : ` ${col.label}`,
+                }),
+              ]),
+              el('td', null, [srcSel]),
+              el('td', null, [defIn]),
+            ]),
+          );
+        }
+        mapTbl.appendChild(mapBody);
+        bodyWrap.appendChild(
+          el('div', { className: 'sql-prep-section' }, [
+            el('h4', { className: 'sql-prep-section__title', text: '3. 컬럼 매핑 및 기본값 지정' }),
+            el('div', { className: 'sql-prep-cols-wrap' }, [mapTbl]),
+          ]),
+        );
+        bodyWrap.appendChild(validationWrap);
+
+        const presetIn = el('input', {
+          type: 'text',
+          className: 'sql-input',
+          value: mapState.presetTitle,
+          placeholder: '매핑 프리셋 이름',
+          onInput: (e) => {
+            mapState.presetTitle = e.target.value;
+          },
+        });
+        footWrap.appendChild(
+          el('div', { className: 'sql-prep-foot__target' }, [
+            el('span', { className: 'sql-prep-sample', text: '프리셋명:' }),
+            presetIn,
+          ]),
+        );
+        footWrap.appendChild(
+          el('div', { className: 'sql-toolbar__group' }, [
+            el('button', { type: 'button', className: 'btn btn--quiet', text: '닫기', onClick: close }),
+            el('button', {
+              type: 'button',
+              className: 'btn btn--quiet',
+              text: '💾 매핑 프리셋 저장',
+              onClick: async () => {
+                const title = String(mapState.presetTitle || '').trim() || `${mapState.contractId} 매핑 프리셋`;
+                const vis =
+                  state.editorVisibility === 'company'
+                    ? 'company'
+                    : state.editorVisibility === 'team' && state.user && state.user.team_id
+                      ? 'team'
+                      : 'private';
+                const bodyPayload = {
+                  title,
+                  description: `Maestro 표준 스키마(${mapState.contractId}) 실데이터 매핑 프리셋`,
+                  dialect: 'duckdb',
+                  category: 'staging',
+                  tags: ['maestro-mapping', mapState.contractId],
+                  visibility: vis,
+                  params_json: [
+                    {
+                      kind: 'maestro_import_mapping_v1',
+                      contractId: mapState.contractId,
+                      unitScale: mapState.unitScale,
+                      columnMap: mapState.columnMap,
+                      defaultValues: mapState.defaultValues,
+                    },
+                  ],
+                  body: `-- MOA Maestro Import Mapping Preset\n-- Contract: ${mapState.contractId}`,
+                };
+                if (vis === 'team' && state.user && state.user.team_id) {
+                  bodyPayload.team_id = state.user.team_id;
+                }
+                try {
+                  const data = await apiFetch('/sql/api/assets', {
+                    method: 'POST',
+                    body: JSON.stringify(bodyPayload),
+                  });
+                  if (data.asset) {
+                    state.assets.unshift(data.asset);
+                    mapState.selectedPresetId = data.asset.public_id;
+                  }
+                  setStatus(`매핑 프리셋 저장 완료: ${title}`, false);
+                  renderAll();
+                } catch (err) {
+                  setStatus(`매핑 프리셋 저장 실패: ${err.message}`, true);
+                }
+              },
+            }),
+            el('button', {
+              type: 'button',
+              className: 'btn',
+              dataset: { role: 'maestro-ingest-btn' },
+              text: `✅ ${mapState.contractId} 로 적재`,
+              onClick: async () => {
+                const { mapped, validation } = computeMappedAndValidation();
+                if (!validation.ok) {
+                  setStatus(validation.errors[0] || '계약 검증 오류가 있습니다.', true);
+                  return;
+                }
+                close();
+                await ingestParsedDatasets([
+                  {
+                    tableName: mapState.contractId,
+                    sourceName: `${sourceInfo.sourceName || sourceInfo.name} → ${mapState.contractId}`,
+                    headers: mapped.headers,
+                    rows: mapped.rows,
+                  },
+                ]);
+              },
+            }),
+          ]),
+        );
+
+        renderValidationOnly();
+      };
+
+      dlg.appendChild(
+        el('div', { className: 'sql-dialog__head' }, [
+          el('h3', { className: 'sql-panel__title', text: `🧭 Maestro 표준 스키마 매핑 (${sourceInfo.name})` }),
+          el('button', { type: 'button', className: 'btn btn--quiet sql-btn-sm', text: '닫기', onClick: close }),
+        ]),
+      );
+      dlg.appendChild(bodyWrap);
+      dlg.appendChild(footWrap);
+      renderAll();
       document.body.appendChild(dlg);
       if (typeof dlg.showModal === 'function') dlg.showModal();
       else dlg.setAttribute('open', 'open');
@@ -2202,15 +2752,6 @@
         };
         const body = el('div', { className: 'sql-dialog__body' });
 
-      if (Array.isArray(model.failedNodes) && model.failedNodes.length > 0) {
-        const firstFail = model.failedNodes[0];
-        body.appendChild(
-          el('div', { className: 'sql-status-toast is-error' }, [
-            el('strong', { text: `주의: 파이프라인 실행이 '${firstFail.label || firstFail.id}' 단계에서 중단되었습니다. ` }),
-            el('span', { text: firstFail.error || 'DQ 검증 실패' }),
-          ]),
-        );
-      }
         for (const v of data.versions || []) {
           body.appendChild(
             el('div', { className: 'sql-card' }, [
@@ -2326,6 +2867,12 @@
             el('button', {
               className: 'btn btn--quiet sql-btn-sm',
               type: 'button',
+              text: '📁 자료실 불러오기',
+              onClick: openTboxPickerDialog,
+            }),
+            el('button', {
+              className: 'btn btn--quiet sql-btn-sm',
+              type: 'button',
               text: 'Google Sheets 붙여넣기',
               onClick: openPasteSheetsDialog,
             }),
@@ -2416,6 +2963,12 @@
                   type: 'button',
                   text: '정리',
                   onClick: () => openDataPrepDialog(info.name),
+                }),
+                el('button', {
+                  className: 'btn btn--quiet sql-btn-sm',
+                  type: 'button',
+                  text: '매핑',
+                  onClick: () => openMaestroMappingDialog(info.name),
                 }),
                 el('button', {
                   className: 'btn btn--quiet sql-btn-sm',
@@ -2734,6 +3287,12 @@
                 className: 'btn sql-btn-sm',
                 text: '🛠 헤더 · 데이터 정리 (시트 통합)',
                 onClick: () => openDataPrepDialog(activeTable.name),
+              }),
+              el('button', {
+                type: 'button',
+                className: 'btn btn--quiet sql-btn-sm',
+                text: '🧭 Maestro 표준 매핑',
+                onClick: () => openMaestroMappingDialog(activeTable.name),
               }),
               el('span', { className: 'sql-pill sql-pill--info', text: '다른 시트·분석 버튼을 눌러 바로 조회하세요' }),
             ]),

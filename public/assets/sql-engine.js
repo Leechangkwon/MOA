@@ -1810,6 +1810,328 @@
     };
   }
 
+  const MAESTRO_SCHEMA_CONTRACTS = {
+    raw_maestro_hospital_monthly: {
+      id: 'raw_maestro_hospital_monthly',
+      label: '병원 월간 실적 (raw_maestro_hospital_monthly)',
+      uniqueKey: ['report_month', 'brand', 'branch'],
+      columns: [
+        { name: 'report_month', label: '기준월 (YYYY-MM)', type: 'month', required: true, defaultVal: '', aliases: ['기준월', '년월', '연월', '월', 'month', 'ym', 'period', 'report_month'] },
+        { name: 'brand', label: '브랜드', type: 'text', required: true, defaultVal: '', aliases: ['브랜드', '계열사', '법인', 'brand'] },
+        { name: 'branch', label: '지점명', type: 'text', required: true, defaultVal: '', aliases: ['지점', '지점명', '의원', '병원명', 'branch', 'store'] },
+        { name: 'region', label: '권역/지역', type: 'text', required: false, defaultVal: '미분류', aliases: ['지역', '권역', '시도', 'region'] },
+        { name: 'total_revenue', label: '병원매출 (백만원)', type: 'currency', required: true, defaultVal: 0, aliases: ['병원매출', '총매출', '매출액', '매출', '합계매출', 'total_revenue', 'revenue'] },
+        { name: 'inbound_revenue', label: '인바운드 매출 (백만원)', type: 'currency', required: false, defaultVal: 0, aliases: ['인바운드매출', 'inbound매출', 'inbound_revenue'] },
+        { name: 'outbound_revenue', label: '아웃바운드 매출 (백만원)', type: 'currency', required: false, defaultVal: 0, aliases: ['아웃바운드매출', 'outbound매출', 'outbound_revenue'] },
+        { name: 'others_revenue', label: '기타 매출 (백만원)', type: 'currency', required: false, defaultVal: 0, aliases: ['기타매출', 'others_revenue'] },
+        { name: 'product_revenue', label: '제품/상품 매출 (백만원)', type: 'currency', required: false, defaultVal: 0, aliases: ['제품매출', '상품매출', 'product_revenue'] },
+        { name: 'total_customers', label: '내원 고객 수 (명)', type: 'count', required: false, defaultVal: 0, aliases: ['내원고객수', '총고객수', '내원수', '환자수', 'total_customers'] },
+        { name: 'inbound_customers', label: '인바운드 고객 수 (명)', type: 'count', required: false, defaultVal: 0, aliases: ['인바운드고객', 'inbound고객수', 'inbound_customers'] },
+        { name: 'outbound_customers', label: '아웃바운드 고객 수 (명)', type: 'count', required: false, defaultVal: 0, aliases: ['아웃바운드고객', 'outbound고객수', 'outbound_customers'] },
+        { name: 'marketing_total', label: '마케팅비 합계 (백만원)', type: 'currency', required: false, defaultVal: 0, aliases: ['마케팅비', '마케팅총비용', '광고비', '테크랩스', 'marketing_total', 'marketing'] },
+        { name: 'cpa_cost', label: 'CPA 비용 (백만원)', type: 'currency', required: false, defaultVal: 0, aliases: ['cpa', 'cpa비용', 'db광고비', 'cpa_cost'] },
+        { name: 'cpc_cost', label: 'CPC 비용 (백만원)', type: 'currency', required: false, defaultVal: 0, aliases: ['cpc', 'cpc비용', '검색광고', 'cpc_cost'] },
+        { name: 'brand_cost', label: '브랜드 광고비 (백만원)', type: 'currency', required: false, defaultVal: 0, aliases: ['브랜드광고', '브랜딩비', 'brand_cost'] },
+        { name: 'tm_cost', label: 'TM/콜센터 비용 (백만원)', type: 'currency', required: false, defaultVal: 0, aliases: ['tm비', '콜센터비', 'tm_cost'] },
+        { name: 'db_count', label: '인정 DB 수 (건)', type: 'count', required: false, defaultVal: 0, aliases: ['db수', '인정db', '리드수', 'db_count'] },
+        { name: 'consult_count', label: '상담 수 (건)', type: 'count', required: false, defaultVal: 0, aliases: ['상담수', '상담건수', '내원상담', 'consult_count'] },
+      ],
+    },
+    raw_maestro_bp_targets: {
+      id: 'raw_maestro_bp_targets',
+      label: '사업계획 BP 목표 (raw_maestro_bp_targets)',
+      uniqueKey: ['report_month', 'brand'],
+      columns: [
+        { name: 'report_month', label: '기준월 (YYYY-MM)', type: 'month', required: true, defaultVal: '', aliases: ['기준월', '년월', '연월', '월', 'month', 'ym', 'period', 'report_month'] },
+        { name: 'brand', label: '브랜드', type: 'text', required: true, defaultVal: '', aliases: ['브랜드', '계열사', '법인', 'brand'] },
+        { name: 'bp_revenue', label: 'BP 목표매출 (백만원)', type: 'currency', required: true, defaultVal: 0, aliases: ['bp매출', '목표매출', '사업계획매출', 'bp_revenue', 'target_revenue'] },
+        { name: 'bp_customers', label: 'BP 목표고객 (명)', type: 'count', required: false, defaultVal: 0, aliases: ['bp고객', '목표고객', 'bp_customers'] },
+        { name: 'bp_marketing', label: 'BP 마케팅예산 (백만원)', type: 'currency', required: false, defaultVal: 0, aliases: ['bp마케팅', '마케팅예산', 'bp_marketing'] },
+      ],
+    },
+    raw_maestro_mso_pl: {
+      id: 'raw_maestro_mso_pl',
+      label: 'MSO 손익·수수료 (raw_maestro_mso_pl)',
+      uniqueKey: ['report_month', 'brand'],
+      columns: [
+        { name: 'report_month', label: '기준월 (YYYY-MM)', type: 'month', required: true, defaultVal: '', aliases: ['기준월', '년월', '연월', '월', 'month', 'ym', 'period', 'report_month'] },
+        { name: 'brand', label: '브랜드', type: 'text', required: true, defaultVal: '', aliases: ['브랜드', '계열사', '법인', 'brand'] },
+        { name: 'net_mso_fee', label: '순 MSO 수수료 (백만원)', type: 'currency', required: true, defaultVal: 0, aliases: ['순mso수수료', 'mso수수료', '순수수료', 'net_mso_fee'] },
+        { name: 'meta_pharma_rev', label: '메타약품 매출 (백만원)', type: 'currency', required: false, defaultVal: 0, aliases: ['메타약품', '약품매출', 'meta_pharma_rev'] },
+        { name: 'mso_operating_revenue', label: 'MSO 영업수익 (백만원)', type: 'currency', required: true, defaultVal: 0, aliases: ['mso매출', 'mso영업수익', 'mso_operating_revenue'] },
+        { name: 'mso_labor_cost', label: 'MSO 인건비 (백만원)', type: 'currency', required: false, defaultVal: 0, aliases: ['mso인건비', '인건비', 'mso_labor_cost'] },
+        { name: 'mso_sga_cost', label: 'MSO 판관비 (백만원)', type: 'currency', required: false, defaultVal: 0, aliases: ['mso판관비', '판관비', 'mso_sga_cost'] },
+        { name: 'mso_operating_cost', label: 'MSO 영업비용 (백만원)', type: 'currency', required: true, defaultVal: 0, aliases: ['mso비용', 'mso영업비용', 'mso_operating_cost'] },
+        { name: 'mso_operating_profit', label: 'MSO 영업이익 (백만원)', type: 'currency', required: true, defaultVal: 0, aliases: ['mso영업이익', 'mso이익', 'mso_operating_profit'] },
+      ],
+    },
+    raw_maestro_cash_ar: {
+      id: 'raw_maestro_cash_ar',
+      label: '현금·미수금·예약 선행 (raw_maestro_cash_ar)',
+      uniqueKey: ['report_month', 'brand'],
+      columns: [
+        { name: 'report_month', label: '기준월 (YYYY-MM)', type: 'month', required: true, defaultVal: '', aliases: ['기준월', '년월', '연월', '월', 'month', 'ym', 'period', 'report_month'] },
+        { name: 'brand', label: '브랜드', type: 'text', required: true, defaultVal: '', aliases: ['브랜드', '계열사', '법인', 'brand'] },
+        { name: 'hospital_cash_balance', label: '병원 가용현금 (백만원)', type: 'currency', required: true, defaultVal: 0, aliases: ['병원현금', '병원가용현금', 'hospital_cash_balance'] },
+        { name: 'mso_cash_balance', label: 'MSO 가용현금 (백만원)', type: 'currency', required: true, defaultVal: 0, aliases: ['mso현금', 'mso가용현금', 'mso_cash_balance'] },
+        { name: 'mso_ar_balance', label: 'MSO 미수금 (백만원)', type: 'currency', required: true, defaultVal: 0, aliases: ['mso미수금', '미수금', 'mso_ar_balance'] },
+        { name: 'mso_ar_overdue_30d', label: '30일 초과 연체금 (백만원)', type: 'currency', required: false, defaultVal: 0, aliases: ['30일연체', '장기연체', '연체미수', 'mso_ar_overdue_30d'] },
+        { name: 'monthly_fixed_burn', label: '월 고정비 지출 (백만원)', type: 'currency', required: true, defaultVal: 0, aliases: ['월고정비', '고정비지출', 'burn', 'monthly_fixed_burn'] },
+        { name: 'next_month_bookings', label: '익월 확정 예약 (건)', type: 'count', required: false, defaultVal: 0, aliases: ['익월예약', '다음달예약', '예약건수', 'next_month_bookings'] },
+      ],
+    },
+    raw_maestro_entity_map: {
+      id: 'raw_maestro_entity_map',
+      label: '지점 마스터 (raw_maestro_entity_map)',
+      uniqueKey: ['brand', 'branch'],
+      columns: [
+        { name: 'brand', label: '브랜드', type: 'text', required: true, defaultVal: '', aliases: ['브랜드', '계열사', '법인', 'brand'] },
+        { name: 'branch', label: '지점명', type: 'text', required: true, defaultVal: '', aliases: ['지점', '지점명', '의원', '병원명', 'branch', 'store'] },
+        { name: 'region', label: '권역/지역', type: 'text', required: false, defaultVal: '서울', aliases: ['지역', '권역', '시도', 'region'] },
+        { name: 'open_month', label: '개원월 (YYYY-MM)', type: 'month', required: true, defaultVal: '', aliases: ['개원월', '오픈월', 'open_month'] },
+        { name: 'closed_month', label: '폐원월 (선택)', type: 'month', required: false, defaultVal: '', aliases: ['폐원월', '종료월', 'closed_month'] },
+      ],
+    },
+  };
+
+  function normalizeReportMonthValue(raw) {
+    const s = cleanHeaderCellText(raw);
+    if (!s) return '';
+    const tok = parseMonthHeaderToken(s);
+    if (tok) return tok;
+    const compact = /^(\d{4})(0[1-9]|1[0-2])$/.exec(s);
+    if (compact) return `${compact[1]}-${compact[2]}`;
+    const krShort = /^(\d{2})\s*년\s*(\d{1,2})\s*월?$/.exec(s);
+    if (krShort) {
+      const m = Number(krShort[2]);
+      if (m >= 1 && m <= 12) return `20${krShort[1]}-${String(m).padStart(2, '0')}`;
+    }
+    const ymWol = /^(\d{4})[./-](\d{1,2})\s*월$/.exec(s);
+    if (ymWol) {
+      const y = Number(ymWol[1]);
+      const m = Number(ymWol[2]);
+      if (y >= 1990 && y <= 2100 && m >= 1 && m <= 12) return `${y}-${String(m).padStart(2, '0')}`;
+    }
+    return '';
+  }
+
+  function normalizeContractToken(s) {
+    return String(s || '').toLowerCase().replace(/[\s_()[\]\-./·:]/g, '');
+  }
+
+  function suggestMaestroColumnMapping(contractId, sourceHeaders) {
+    const contract = MAESTRO_SCHEMA_CONTRACTS[contractId];
+    if (!contract) return { columnMap: {}, matchedCount: 0, requiredTotal: 0, requiredMatched: 0 };
+    const headers = Array.isArray(sourceHeaders) ? sourceHeaders : [];
+    const normSrc = headers.map((h) => ({ raw: h, norm: normalizeContractToken(h) }));
+    const columnMap = {};
+    const used = new Set();
+
+    // Pass 1: exact normalized match against name or aliases
+    for (const col of contract.columns) {
+      const candidates = [col.name, ...(col.aliases || [])].map(normalizeContractToken).filter(Boolean);
+      const exact = normSrc.find((s) => !used.has(s.raw) && candidates.includes(s.norm));
+      if (exact) {
+        columnMap[col.name] = exact.raw;
+        used.add(exact.raw);
+      }
+    }
+
+    // Pass 2: substring match for unmatched columns
+    for (const col of contract.columns) {
+      if (columnMap[col.name]) continue;
+      const candidates = [col.name, ...(col.aliases || [])].map(normalizeContractToken).filter((c) => c.length >= 2);
+      const fuzzy = normSrc.find(
+        (s) => !used.has(s.raw) && candidates.some((cand) => s.norm.includes(cand) || (s.norm.length >= 2 && cand.includes(s.norm))),
+      );
+      if (fuzzy) {
+        columnMap[col.name] = fuzzy.raw;
+        used.add(fuzzy.raw);
+      }
+    }
+
+    const reqCols = contract.columns.filter((c) => c.required);
+    return {
+      columnMap,
+      matchedCount: Object.keys(columnMap).length,
+      requiredTotal: reqCols.length,
+      requiredMatched: reqCols.filter((c) => Boolean(columnMap[c.name])).length,
+    };
+  }
+
+  function applyMaestroContractMapping(sourceHeaders, sourceRows, profile) {
+    const p = profile || {};
+    const contract = MAESTRO_SCHEMA_CONTRACTS[p.contractId];
+    if (!contract) {
+      return { contractId: p.contractId || '', headers: [], rows: [], invalidMonthCount: 0 };
+    }
+    const columnMap = p.columnMap || {};
+    const defaultValues = p.defaultValues || {};
+    const scaleRaw = Number(p.unitScale);
+    const unitScale = Number.isFinite(scaleRaw) && scaleRaw > 0 ? scaleRaw : 1;
+    const outHeaders = contract.columns.map((c) => c.name);
+    const outRows = [];
+    let invalidMonthCount = 0;
+
+    for (const srcRow of sourceRows || []) {
+      const hasAnyMapped = contract.columns.some((col) => {
+        const srcCol = columnMap[col.name];
+        return srcCol && cleanHeaderCellText(srcRow[srcCol]) !== '';
+      });
+      if (!hasAnyMapped) continue;
+
+      const rec = {};
+      for (const col of contract.columns) {
+        const srcCol = columnMap[col.name];
+        const hasSrcVal = srcCol && cleanHeaderCellText(srcRow[srcCol]) !== '';
+        const fallbackDef =
+          defaultValues[col.name] !== undefined && String(defaultValues[col.name]).trim() !== ''
+            ? defaultValues[col.name]
+            : col.defaultVal;
+        const rawVal = hasSrcVal ? srcRow[srcCol] : fallbackDef;
+
+        if (col.type === 'month') {
+          const rawStr = cleanHeaderCellText(rawVal);
+          if (!rawStr) {
+            rec[col.name] = '';
+          } else {
+            const normYm = normalizeReportMonthValue(rawStr);
+            if (!normYm) invalidMonthCount += 1;
+            rec[col.name] = normYm;
+          }
+        } else if (col.type === 'currency') {
+          const cleaned = cleanNumericCell(rawVal);
+          if (cleaned === '') {
+            rec[col.name] = col.required ? '' : 0;
+          } else {
+            const scaled = Number(cleaned) * (hasSrcVal ? unitScale : 1);
+            rec[col.name] = Math.round(scaled * 100) / 100;
+          }
+        } else if (col.type === 'count') {
+          const cleaned = cleanNumericCell(rawVal);
+          rec[col.name] = cleaned === '' ? (col.required ? '' : 0) : Math.round(Number(cleaned));
+        } else {
+          rec[col.name] = cleanHeaderCellText(rawVal);
+        }
+      }
+      outRows.push(rec);
+    }
+
+    return {
+      contractId: contract.id,
+      headers: outHeaders,
+      rows: outRows,
+      invalidMonthCount,
+    };
+  }
+
+  function validateMaestroContract(contractId, headers, rows) {
+    const contract = MAESTRO_SCHEMA_CONTRACTS[contractId];
+    if (!contract) {
+      return {
+        ok: false,
+        errors: [`알 수 없는 Maestro 표준 계약: ${contractId}`],
+        warnings: [],
+        stats: { rowCount: 0, uniqueKeys: 0, months: [] },
+      };
+    }
+
+    const errors = [];
+    const warnings = [];
+    const hSet = new Set(headers || []);
+    const list = Array.isArray(rows) ? rows : [];
+    if (list.length === 0) {
+      errors.push('매핑 결과 행이 0건입니다. 필수 열과 데이터를 확인하세요.');
+    }
+
+    for (const col of contract.columns) {
+      if (col.required && !hSet.has(col.name)) {
+        errors.push(`필수 표준 컬럼 누락: ${col.name} (${col.label})`);
+      }
+    }
+
+    for (const col of contract.columns) {
+      if (col.required) {
+        let missing = 0;
+        for (const r of list) {
+          const v = r[col.name];
+          if (v === '' || v === null || v === undefined) missing += 1;
+        }
+        if (missing > 0) {
+          errors.push(`필수 값 누락 (${col.label}): ${missing}행`);
+        }
+      }
+      if (col.type === 'month') {
+        let badMonth = 0;
+        for (const r of list) {
+          const v = String(r[col.name] || '').trim();
+          if ((col.required || v !== '') && !/^\d{4}-(0[1-9]|1[0-2])$/.test(v)) {
+            badMonth += 1;
+          }
+        }
+        if (badMonth > 0) {
+          errors.push(`연월 형식 오류 (${col.label}): ${badMonth}행이 YYYY-MM 형식이 아닙니다.`);
+        }
+      }
+    }
+
+    const seenKeys = new Set();
+    const dupSamples = [];
+    let dupCount = 0;
+    const monthSet = new Set();
+    for (const r of list) {
+      if (r.report_month && /^\d{4}-\d{2}$/.test(String(r.report_month))) {
+        monthSet.add(String(r.report_month));
+      }
+      const key = (contract.uniqueKey || []).map((k) => String(r[k] ?? '').trim()).join(' | ');
+      if (seenKeys.has(key)) {
+        dupCount += 1;
+        if (dupSamples.length < 3) dupSamples.push(key);
+      } else {
+        seenKeys.add(key);
+      }
+    }
+    if (dupCount > 0) {
+      errors.push(`중복 키(${contract.uniqueKey.join('+')}) ${dupCount}건 발견: ${dupSamples.join(', ')}`);
+    }
+
+    // Scale anomaly & negative revenue checks
+    const primaryCurCol = contract.columns.find((c) => c.type === 'currency' && c.required);
+    if (primaryCurCol && list.length > 0) {
+      const absVals = list
+        .map((r) => Number(r[primaryCurCol.name]))
+        .filter((n) => Number.isFinite(n) && n !== 0)
+        .map((n) => Math.abs(n))
+        .sort((a, b) => a - b);
+      if (absVals.length > 0) {
+        const median = absVals[Math.floor(absVals.length / 2)];
+        if (median >= 50000) {
+          warnings.push('수치가 매우 큽니다(원 단위 데이터 의심). 단위 변환을 원→백만원(÷1,000,000)으로 설정해 주세요.');
+        } else if (median > 0 && median < 1) {
+          warnings.push('수치가 매우 작습니다(억원 단위 의심). 단위 변환을 억원→백만원(×100)으로 확인해 주세요.');
+        }
+      }
+    }
+
+    if (hSet.has('total_revenue')) {
+      const negCount = list.filter((r) => Number(r.total_revenue) < 0).length;
+      if (negCount > 0) {
+        warnings.push(`병원매출(total_revenue)이 음수인 행이 ${negCount}건 있습니다.`);
+      }
+    }
+
+    return {
+      ok: errors.length === 0,
+      errors,
+      warnings,
+      stats: {
+        rowCount: list.length,
+        uniqueKeys: seenKeys.size,
+        months: Array.from(monthSet).sort(),
+      },
+    };
+  }
+
   function fmtNum(v, decimals) {
     const n = Number(v);
     if (!Number.isFinite(n)) return '-';
@@ -2663,6 +2985,11 @@
     mergePreparedDatasets,
     detectMonthColumns,
     unpivotWideMatrix,
+    MAESTRO_SCHEMA_CONTRACTS,
+    normalizeReportMonthValue,
+    suggestMaestroColumnMapping,
+    applyMaestroContractMapping,
+    validateMaestroContract,
     buildExecutiveReportModel,
     generateExecutiveReportHtml,
     buildSmartRecipes,

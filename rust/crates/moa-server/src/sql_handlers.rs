@@ -6,14 +6,14 @@
 use std::collections::{HashMap, HashSet};
 
 use axum::body::Body;
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::header::{
     CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_SECURITY_POLICY, CONTENT_TYPE,
     RETRY_AFTER, X_CONTENT_TYPE_OPTIONS,
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
-use moa_core::authz::{can_admin, can_community_write, ROLE_GUEST};
+use moa_core::authz::{can_admin, can_community_write, can_read_item, LEVEL_PRIVATE, ROLE_GUEST};
 use moa_core::security::csrf_token;
 use moa_core::storage::storage_path_for;
 use moa_core::RequestContext;
@@ -1613,6 +1613,111 @@ pub async fn delete_sql_pipeline(
     }
 }
 
+#[derive(Deserialize)]
+pub struct TboxFilesQuery {
+    pub q: Option<String>,
+}
+
+pub fn is_tbox_file_sql_eligible(
+    scan_status: &str,
+    exec_content: bool,
+    ext: &str,
+    size_bytes: i64,
+) -> bool {
+    scan_status == "clean"
+        && !exec_content
+        && is_allowed_data_ext(ext)
+        && size_bytes >= 0
+        && (size_bytes as usize) <= MAX_TBOX_DATA_BYTES
+}
+
+/// 자료실(`/tbox/`)에서 SQL 워크벤치로 불러올 수 있는 클린 데이터 파일 목록을 반환한다.
+pub async fn list_tbox_files_for_sql(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Query(params): Query<TboxFilesQuery>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "GET /sql/api/tbox-files",
+        false,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_sql_app(&sess.user) {
+        return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
+    }
+    let Ok(perms) = load_user_perms(&state, &sess.user.role).await else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "서버 오류");
+    };
+    let q_trimmed: Option<String> = params
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(100).collect());
+
+    let Ok(rows) = state
+        .db
+        .list_active_files(None, q_trimmed.as_deref(), "created_at", "desc")
+        .await
+    else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "자료실 목록 조회 오류");
+    };
+    let priv_file_ids: HashSet<i64> = state
+        .db
+        .visible_private_file_ids(sess.user.id)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+
+    let eligible: Vec<Value> = rows
+        .into_iter()
+        .filter(|f| {
+            is_tbox_file_sql_eligible(&f.scan_status, f.exec_content, &f.ext, f.size_bytes)
+                && ((f.access_level == LEVEL_PRIVATE && priv_file_ids.contains(&f.id))
+                    || (f.access_level != LEVEL_PRIVATE
+                        && can_read_item(
+                            &sess.user.role,
+                            sess.user.id,
+                            sess.user.team_id,
+                            &perms,
+                            &f.access_level,
+                            f.team_id,
+                            f.uploaded_by,
+                        )))
+        })
+        .take(100)
+        .map(|f| {
+            json!({
+                "id": f.public_id,
+                "name": f.original_name,
+                "ext": f.ext,
+                "size_bytes": f.size_bytes,
+                "folder_name": f.folder_name,
+                "access_level": f.access_level,
+                "created_at": f.created_at,
+            })
+        })
+        .collect();
+
+    let total = eligible.len();
+    no_store_json(
+        StatusCode::OK,
+        json!({
+            "items": eligible,
+            "total": total,
+        }),
+    )
+}
+
 /// 자료실(`/tbox/`)의 읽기 가능한 데이터 파일(CSV·TSV·XLSX·JSON·Parquet)을 브라우저 DuckDB-Wasm로 안전하게 전달한다.
 pub async fn get_tbox_file_for_sql(
     State(state): State<AppState>,
@@ -1794,5 +1899,22 @@ mod tests {
             ]
         });
         assert!(validate_dag_json(&cyclic).is_err());
+    }
+
+    #[test]
+    fn validates_tbox_file_sql_eligibility() {
+        assert!(is_tbox_file_sql_eligible("clean", false, "xlsx", 1024));
+        assert!(is_tbox_file_sql_eligible("clean", false, "CSV", 0));
+        assert!(!is_tbox_file_sql_eligible("pending", false, "csv", 1024));
+        assert!(!is_tbox_file_sql_eligible("infected", false, "csv", 1024));
+        assert!(!is_tbox_file_sql_eligible("clean", true, "csv", 1024));
+        assert!(!is_tbox_file_sql_eligible("clean", false, "html", 1024));
+        assert!(!is_tbox_file_sql_eligible("clean", false, "csv", -1));
+        assert!(!is_tbox_file_sql_eligible(
+            "clean",
+            false,
+            "csv",
+            (MAX_TBOX_DATA_BYTES + 1) as i64
+        ));
     }
 }

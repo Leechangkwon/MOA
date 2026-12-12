@@ -532,4 +532,66 @@ const subSlice = sqlJsSrc.slice(subStart, subStart + 1200);
 assert.ok(subSlice.includes("'private'"), 'submitExecutiveReportToReview must fallback to private');
 assert.ok(subSlice.includes('team_id'), 'submitExecutiveReportToReview must send team_id for team visibility');
 
-console.log('test_sql_workbench.mjs: ALL PASSED (16 suites, 0 XSS, 0 inline styles)');
+// 17. Maestro Import Mapping & Pre-flight Contract Validator
+assert.equal(Engine.normalizeReportMonthValue('2026.4'), '2026-04');
+assert.equal(Engine.normalizeReportMonthValue('2026/04'), '2026-04');
+assert.equal(Engine.normalizeReportMonthValue('26년 4월'), '2026-04');
+assert.equal(Engine.normalizeReportMonthValue('202604'), '2026-04');
+assert.equal(Engine.normalizeReportMonthValue('2026-04-20'), '2026-04');
+assert.equal(Engine.normalizeReportMonthValue('bad'), '');
+
+const wonHeaders = ['기준월', '브랜드', '지점명', '병원매출', '테크랩스'];
+const wonRows = [
+  {
+    기준월: '26년 4월',
+    브랜드: '리팅&셀팅',
+    지점명: '강남본점',
+    병원매출: '1,250,000,000',
+    테크랩스: '380,000,000',
+  },
+];
+const sugWon = Engine.suggestMaestroColumnMapping('raw_maestro_hospital_monthly', wonHeaders);
+assert.equal(sugWon.requiredMatched, sugWon.requiredTotal, 'all required columns must auto-map');
+const mappedWon = Engine.applyMaestroContractMapping(wonHeaders, wonRows, {
+  contractId: 'raw_maestro_hospital_monthly',
+  columnMap: sugWon.columnMap,
+  unitScale: 0.000001,
+});
+assert.equal(mappedWon.rows[0].report_month, '2026-04');
+assert.equal(mappedWon.rows[0].total_revenue, 1250);
+assert.equal(mappedWon.rows[0].marketing_total, 380);
+const valWon = Engine.validateMaestroContract('raw_maestro_hospital_monthly', mappedWon.headers, mappedWon.rows);
+assert.equal(valWon.ok, true);
+assert.equal(valWon.warnings.length, 0);
+
+// Duplicate composite key detection
+const dupVal = Engine.validateMaestroContract(
+  'raw_maestro_hospital_monthly',
+  mappedWon.headers,
+  [mappedWon.rows[0], { ...mappedWon.rows[0] }],
+);
+assert.equal(dupVal.ok, false);
+assert.ok(dupVal.errors.some((e) => e.includes('중복 키')));
+
+// Unscaled Won-unit scale warning
+const unscaledWon = Engine.applyMaestroContractMapping(wonHeaders, wonRows, {
+  contractId: 'raw_maestro_hospital_monthly',
+  columnMap: sugWon.columnMap,
+  unitScale: 1,
+});
+const unscaledVal = Engine.validateMaestroContract('raw_maestro_hospital_monthly', unscaledWon.headers, unscaledWon.rows);
+assert.equal(unscaledVal.ok, true);
+assert.ok(unscaledVal.warnings.some((w) => w.includes('원 단위')));
+
+// Verify every contract aligns with Maestro synthetic tables
+const maestroSyn = Pack.buildSyntheticMaestroMsoDatasets();
+for (const [cid, contract] of Object.entries(Engine.MAESTRO_SCHEMA_CONTRACTS)) {
+  const ds = maestroSyn.find((d) => d.tableName === cid);
+  assert.ok(ds, `Missing synthetic table for contract ${cid}`);
+  const dsHeaderSet = new Set(ds.headers);
+  for (const col of contract.columns) {
+    assert.ok(dsHeaderSet.has(col.name), `Contract ${cid} column ${col.name} must exist in synthetic dataset`);
+  }
+}
+
+console.log('test_sql_workbench.mjs: ALL PASSED (17 suites, 0 XSS, 0 inline styles)');

@@ -1021,3 +1021,53 @@
   color: var(--fg, #132f54);
   font-weight: 700;
 }
+
+.sql-tbox-list {
+  max-height: 360px;
+  overflow: auto;
+  border: 1px solid var(--border, #cbd5e1);
+  border-radius: 8px;
+  margin-top: 8px;
+}
+
+.sql-map-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+@media (max-width: 780px) {
+  .sql-map-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.sql-map-status {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border, #cbd5e1);
+  font-size: 12px;
+  line-height: 1.5;
+  margin-bottom: 10px;
+}
+
+.sql-map-status--ok {
+  border-color: rgba(22, 163, 74, 0.45);
+  background: rgba(22, 163, 74, 0.1);
+}
+
+.sql-map-status--warn {
+  border-color: rgba(217, 119, 6, 0.45);
+  background: rgba(217, 119, 6, 0.12);
+}
+
+.sql-map-status--err {
+  border-color: rgba(220, 38, 38, 0.45);
+  background: rgba(220, 38, 38, 0.1);
+}
+
+.sql-map-msg-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
