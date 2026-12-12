@@ -137,6 +137,51 @@ pub struct NewSqlPipelineInput<'a> {
     pub actor_id: i64,
 }
 
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct SqlPipelineRunRow {
+    pub id: i64,
+    pub public_id: Uuid,
+    pub pipeline_id: Option<i64>,
+    pub pipeline_key: String,
+    pub pipeline_title: String,
+    pub report_month: String,
+    pub status: String,
+    pub node_count: i32,
+    pub dq_passed: i32,
+    pub dq_warned: i32,
+    pub dq_failed: i32,
+    pub had_unmasked_phi: bool,
+    pub sources_json: Value,
+    pub summary_json: Value,
+    pub review_doc_public_id: Option<Uuid>,
+    pub visibility: String,
+    pub team_id: Option<i64>,
+    pub team_name: Option<String>,
+    pub executed_by: i64,
+    pub executor_username: String,
+    pub executor_display_name: Option<String>,
+    pub executed_at: DateTime<Utc>,
+}
+
+pub struct NewSqlPipelineRunInput<'a> {
+    pub pipeline_id: Option<i64>,
+    pub pipeline_key: &'a str,
+    pub pipeline_title: &'a str,
+    pub report_month: &'a str,
+    pub status: &'a str,
+    pub node_count: i32,
+    pub dq_passed: i32,
+    pub dq_warned: i32,
+    pub dq_failed: i32,
+    pub had_unmasked_phi: bool,
+    pub sources_json: &'a Value,
+    pub summary_json: &'a Value,
+    pub review_doc_public_id: Option<Uuid>,
+    pub visibility: &'a str,
+    pub team_id: Option<i64>,
+    pub executed_by: i64,
+}
+
 impl Database {
     pub async fn list_sql_assets(
         &self,
@@ -652,5 +697,100 @@ impl Database {
         .execute(&self.pool)
         .await?;
         Ok(res.rows_affected() > 0)
+    }
+
+    pub async fn list_sql_pipeline_runs(
+        &self,
+        viewer_id: i64,
+        is_admin: bool,
+        team_id: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<SqlPipelineRunRow>, sqlx::Error> {
+        let capped = limit.clamp(1, 200);
+        sqlx::query_as::<_, SqlPipelineRunRow>(
+            "SELECT r.id, r.public_id, r.pipeline_id, r.pipeline_key, r.pipeline_title,
+                    r.report_month, r.status, r.node_count, r.dq_passed, r.dq_warned,
+                    r.dq_failed, r.had_unmasked_phi, r.sources_json, r.summary_json,
+                    r.review_doc_public_id, r.visibility, r.team_id,
+                    t.name AS team_name, r.executed_by,
+                    u.username AS executor_username, u.display_name AS executor_display_name,
+                    r.executed_at
+             FROM public.sql_pipeline_runs r
+             JOIN public.users u ON u.id = r.executed_by
+             LEFT JOIN public.teams t ON t.id = r.team_id
+             WHERE (
+                    $2 = true
+                    OR r.executed_by = $1
+                    OR r.visibility = 'company'
+                    OR (r.visibility = 'team' AND $3::bigint IS NOT NULL AND r.team_id = $3)
+               )
+             ORDER BY r.executed_at DESC, r.id DESC
+             LIMIT $4",
+        )
+        .bind(viewer_id)
+        .bind(is_admin)
+        .bind(team_id)
+        .bind(capped)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    pub async fn find_sql_pipeline_run_by_public_id(
+        &self,
+        public_id: Uuid,
+    ) -> Result<Option<SqlPipelineRunRow>, sqlx::Error> {
+        sqlx::query_as::<_, SqlPipelineRunRow>(
+            "SELECT r.id, r.public_id, r.pipeline_id, r.pipeline_key, r.pipeline_title,
+                    r.report_month, r.status, r.node_count, r.dq_passed, r.dq_warned,
+                    r.dq_failed, r.had_unmasked_phi, r.sources_json, r.summary_json,
+                    r.review_doc_public_id, r.visibility, r.team_id,
+                    t.name AS team_name, r.executed_by,
+                    u.username AS executor_username, u.display_name AS executor_display_name,
+                    r.executed_at
+             FROM public.sql_pipeline_runs r
+             JOIN public.users u ON u.id = r.executed_by
+             LEFT JOIN public.teams t ON t.id = r.team_id
+             WHERE r.public_id = $1",
+        )
+        .bind(public_id)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    pub async fn insert_sql_pipeline_run(
+        &self,
+        input: &NewSqlPipelineRunInput<'_>,
+    ) -> Result<SqlPipelineRunRow, sqlx::Error> {
+        let public_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO public.sql_pipeline_runs
+                (pipeline_id, pipeline_key, pipeline_title, report_month, status,
+                 node_count, dq_passed, dq_warned, dq_failed, had_unmasked_phi,
+                 sources_json, summary_json, review_doc_public_id,
+                 visibility, team_id, executed_by)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+             RETURNING public_id",
+        )
+        .bind(input.pipeline_id)
+        .bind(input.pipeline_key)
+        .bind(input.pipeline_title)
+        .bind(input.report_month)
+        .bind(input.status)
+        .bind(input.node_count)
+        .bind(input.dq_passed)
+        .bind(input.dq_warned)
+        .bind(input.dq_failed)
+        .bind(input.had_unmasked_phi)
+        .bind(input.sources_json)
+        .bind(input.summary_json)
+        .bind(input.review_doc_public_id)
+        .bind(input.visibility)
+        .bind(input.team_id)
+        .bind(input.executed_by)
+        .fetch_one(&self.pool)
+        .await?;
+
+        self.find_sql_pipeline_run_by_public_id(public_id)
+            .await?
+            .ok_or(sqlx::Error::RowNotFound)
     }
 }

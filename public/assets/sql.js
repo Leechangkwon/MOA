@@ -137,6 +137,7 @@
       pipelineNodeStatus: {},
       pipelineRunOutput: null,
       lastSubmittedReview: null,
+      pipelineRuns: [],
       // Glossary filters
       glossSearch: '',
       glossDomain: 'all',
@@ -176,6 +177,12 @@
         state.assets = data.assets || [];
         state.glossaries = data.glossaries || [];
         state.pipelines = data.pipelines || [];
+        try {
+          const runsData = await apiFetch('/sql/api/pipeline-runs');
+          state.pipelineRuns = Array.isArray(runsData.runs) ? runsData.runs : [];
+        } catch (_) {
+          state.pipelineRuns = [];
+        }
       } catch (err) {
         setStatus(`초기 데이터를 불러오지 못했습니다: ${err.message}`, true);
       }
@@ -2120,6 +2127,67 @@
       return svg;
     }
 
+    async function recordPipelineRunAudit(pipe, runOut, reviewDocPublicId) {
+      if (!pipe && !reviewDocPublicId) return null;
+      try {
+        const dqs = runOut?.dqResults || [];
+        const nodes = runOut?.nodeResults || [];
+        const errNodes = nodes.filter((n) => n.status === 'fail').length;
+        const dqFailed = dqs.filter((d) => !d.passed).length;
+        const dqWarned = dqs.filter((d) => d.severity === 'warn').length;
+        const dqPassed = dqs.filter((d) => d.passed && d.severity !== 'warn').length;
+        const status = errNodes > 0 || dqFailed > 0 ? 'fail' : dqWarned > 0 ? 'warn' : 'ok';
+        const hadUnmasked = Array.from(localEngine.tables.values()).some((t) => Boolean(t.hasUnmaskedPhi));
+        const sourcesJson = Array.from(localEngine.tables.values())
+          .slice(0, 30)
+          .map((t) => ({
+            table: t.name,
+            rows: Number(t.rowCount || 0),
+            phi_unmasked: Boolean(t.hasUnmaskedPhi),
+          }));
+        const summaryJson = runOut && pipe
+          ? Engine.buildExecutiveSnapshotSummary(buildReportModelFromPipelineRun(pipe, runOut))
+          : {};
+        const vis =
+          state.editorVisibility === 'company'
+            ? 'company'
+            : state.editorVisibility === 'team' && state.user && state.user.team_id
+              ? 'team'
+              : 'private';
+        const payload = {
+          pipeline_public_id: pipe?.public_id || null,
+          pipeline_key: String(pipe?.key || '').slice(0, 120),
+          pipeline_title: String(pipe?.title || 'Maestro 대표 보고 파이프라인').slice(0, 200),
+          report_month: String(state.paramValues?.report_month || '').slice(0, 20),
+          status,
+          node_count: Math.min(nodes.length || (pipe?.dag?.nodes || []).length || 0, 200),
+          dq_passed: dqPassed,
+          dq_warned: dqWarned,
+          dq_failed: dqFailed,
+          had_unmasked_phi: hadUnmasked,
+          sources_json: sourcesJson,
+          summary_json: summaryJson,
+          review_doc_public_id: reviewDocPublicId || null,
+          visibility: vis,
+        };
+        if (vis === 'team' && state.user && state.user.team_id) {
+          payload.team_id = state.user.team_id;
+        }
+        const data = await apiFetch('/sql/api/pipeline-runs', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        if (data.run) {
+          state.pipelineRuns.unshift(data.run);
+          if (state.pipelineRuns.length > 50) state.pipelineRuns.length = 50;
+          return data.run;
+        }
+      } catch (_) {
+        // Non-blocking audit log
+      }
+      return null;
+    }
+
     async function submitExecutiveReportToReview(model) {
       if (!checkUnmaskedExportWarning({ hardBlock: true })) return null;
       try {
@@ -2150,6 +2218,9 @@
         }
         const doc = data.doc || {};
         state.lastSubmittedReview = { public_id: doc.public_id, title: doc.title };
+        if (doc.public_id) {
+          await recordPipelineRunAudit(state.activePipeline, state.pipelineRunOutput, doc.public_id);
+        }
         setStatus(`문서 리뷰 상신 완료! /review/${doc.public_id} 에서 대표님 검토 및 Excalidraw 피드백을 받을 수 있습니다.`, false);
         render();
         return doc;
@@ -2160,6 +2231,11 @@
     }
 
     function openExecutiveReportPreviewDialog(model) {
+      const baseModel = JSON.parse(JSON.stringify(model));
+      const whatIfState = { mktDeltaPctPts: 0, rampBoostPct: 0, arCollectionPct: 0 };
+      let editingAsks = false;
+      const getActiveModel = () => Engine.simulateExecutiveWhatIf(baseModel, whatIfState);
+
       const dlg = el('dialog', { className: 'sql-dialog sql-dialog--wide', 'aria-label': '대표 보고서 미리보기' });
       const close = () => {
         if (dlg.open) dlg.close();
@@ -2227,13 +2303,74 @@
 
       body.appendChild(el('div', { className: 'sql-report-slide-tabs' }, [tab1Btn, tab2Btn, tab3Btn, tab4Btn, tabAllBtn]));
 
-      // Slide 1 Header & KPI cards
+      // Slide 1 Header & Lineage / Snapshot Diff Bar & KPI cards
+      const dqPassCount = (model.dqResults || []).filter((d) => d.passed).length;
+      const dqTotalCount = (model.dqResults || []).length;
       slide1Wrap.appendChild(
         el('div', { className: 'sql-report-slide-head' }, [
           el('h4', { className: 'sql-prep-section__title', text: `Slide 1 · ${model.title} (${model.reportMonth} · 단위: ${model.unitLabel})` }),
-          el('span', { className: 'sql-pill sql-pill--info', text: `생성 ${model.generatedAt}` }),
+          el('div', { className: 'sql-toolbar__group' }, [
+            el('span', { className: 'sql-pill sql-pill--ok', text: `DQ ${dqPassCount}/${dqTotalCount} · 로컬 테이블 ${localEngine.tables.size}종` }),
+            el('span', { className: 'sql-pill sql-pill--info', text: `생성 ${model.generatedAt}` }),
+          ]),
         ]),
       );
+
+      const diffBarHost = el('div', { className: 'sql-diff-bar' });
+      const SNAPSHOT_KEY = 'moa_sql_exec_snapshot_v1';
+      const renderDiffBar = () => {
+        clearNode(diffBarHost);
+        let prevSnap = null;
+        try {
+          const raw = localStorage.getItem(SNAPSHOT_KEY);
+          if (raw) prevSnap = JSON.parse(raw);
+        } catch (_) {}
+        const curSnap = Engine.buildExecutiveSnapshotSummary(getActiveModel());
+        const diff = Engine.diffExecutiveSnapshots(prevSnap, curSnap);
+        const leftGroup = el('div', { className: 'sql-toolbar__group' });
+        if (diff.hasPrev) {
+          leftGroup.appendChild(el('strong', { text: `이전 스냅샷(${diff.prevReportMonth || '직전'}) 대비:` }));
+          leftGroup.appendChild(
+            el('span', {
+              className: `sql-pill ${diff.revDeltaEok >= 0 ? 'sql-pill--ok' : 'sql-pill--warn'}`,
+              text: `매출 ${diff.revDeltaEok >= 0 ? '+' : ''}${diff.revDeltaEok}${model.unitLabel}`,
+            }),
+          );
+          leftGroup.appendChild(
+            el('span', {
+              className: `sql-pill ${diff.cashDeltaEok >= 0 ? 'sql-pill--ok' : 'sql-pill--warn'}`,
+              text: `총현금 ${diff.cashDeltaEok >= 0 ? '+' : ''}${diff.cashDeltaEok}${model.unitLabel}`,
+            }),
+          );
+          if (diff.newCritical.length > 0) {
+            leftGroup.appendChild(el('span', { className: 'sql-pill sql-pill--danger', text: `신규 CRITICAL: ${diff.newCritical.join(', ')}` }));
+          }
+          if (diff.resolvedCritical.length > 0) {
+            leftGroup.appendChild(el('span', { className: 'sql-pill sql-pill--ok', text: `해소: ${diff.resolvedCritical.join(', ')}` }));
+          }
+        } else {
+          leftGroup.appendChild(el('span', { className: 'sql-prep-sample', text: '전월/직전 스냅샷 비교를 위해 현재 보고 수치를 브라우저 스냅샷으로 저장할 수 있습니다.' }));
+        }
+        diffBarHost.appendChild(leftGroup);
+        diffBarHost.appendChild(
+          el('button', {
+            type: 'button',
+            className: 'btn btn--quiet sql-btn-sm',
+            text: '📌 현재 스냅샷 저장',
+            onClick: () => {
+              try {
+                localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(Engine.buildExecutiveSnapshotSummary(getActiveModel())));
+                setStatus('현재 보고서 스냅샷을 저장했습니다 (다음 실행 시 변동 비교 표시).', false);
+                renderDiffBar();
+              } catch (err) {
+                setStatus(`스냅샷 저장 실패: ${err.message}`, true);
+              }
+            },
+          }),
+        );
+      };
+      renderDiffBar();
+      slide1Wrap.appendChild(diffBarHost);
 
       const kpiGrid = el('div', { className: 'sql-report-kpi-grid' });
       for (const k of model.kpis || []) {
@@ -2440,6 +2577,67 @@
       }
       slide3Wrap.appendChild(slide3TopGrid);
 
+      const branchDrillHost = el('div');
+      const runBranchDrilldown = async (r) => {
+        clearNode(branchDrillHost);
+        if (!localEngine.tables.has('stg_maestro_kpi_clean')) {
+          branchDrillHost.appendChild(
+            el('div', { className: 'sql-drilldown-box' }, [
+              el('strong', { text: `${r.brand} · ${r.branch} 드릴다운 불가: stg_maestro_kpi_clean 테이블이 필요합니다.` }),
+            ]),
+          );
+          return;
+        }
+        const escSql = (s) => String(s || '').replace(/'/g, "''");
+        const q = `SELECT report_month, ROUND(SUM(total_revenue) / 100.0, 1) AS rev_eok, ROUND(SUM(marketing_total) / NULLIF(SUM(total_revenue), 0) * 100, 1) AS mkt_pct, ROUND(SUM(total_customers), 0) AS cust_cnt, ROUND(SUM(db_count), 0) AS db_cnt FROM stg_maestro_kpi_clean WHERE brand = '${escSql(r.brand)}' AND branch = '${escSql(r.branch)}' GROUP BY 1 ORDER BY 1 DESC LIMIT 6`;
+        try {
+          const res = await localEngine.runQuery(q, { transpileBigQuery: false });
+          const tbl = el('table', { className: 'sql-grid' });
+          tbl.appendChild(
+            el('thead', null, [
+              el('tr', null, [
+                el('th', { text: '기준월' }),
+                el('th', { text: '매출(억)' }),
+                el('th', { text: '마케팅비율(%)' }),
+                el('th', { text: '내원고객(명)' }),
+                el('th', { text: 'DB수(건)' }),
+              ]),
+            ]),
+          );
+          const tb = el('tbody');
+          for (const row of res.rows || []) {
+            tb.appendChild(
+              el('tr', null, [
+                el('td', { text: row.report_month || '' }),
+                el('td', { text: Number(row.rev_eok || 0).toFixed(1) }),
+                el('td', { text: `${Number(row.mkt_pct || 0).toFixed(1)}%` }),
+                el('td', { text: Number(row.cust_cnt || 0).toLocaleString('ko-KR') }),
+                el('td', { text: Number(row.db_cnt || 0).toLocaleString('ko-KR') }),
+              ]),
+            );
+          }
+          tbl.appendChild(tb);
+          branchDrillHost.appendChild(
+            el('div', { className: 'sql-drilldown-box' }, [
+              el('div', { className: 'sql-panel__head' }, [
+                el('strong', { text: `🔍 ${r.brand} · ${r.branch} 최근 6개월 추이 드릴다운` }),
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn--quiet sql-btn-sm',
+                  text: '닫기',
+                  onClick: () => clearNode(branchDrillHost),
+                }),
+              ]),
+              el('div', { className: 'sql-prep-preview-wrap' }, [tbl]),
+            ]),
+          );
+        } catch (err) {
+          branchDrillHost.appendChild(
+            el('div', { className: 'sql-status-toast is-error', text: `지점 드릴다운 오류: ${err.message}` }),
+          );
+        }
+      };
+
       if ((model.branchAlertRows || []).length > 0) {
         slide3Wrap.appendChild(el('h5', { className: 'sql-card__title', text: '지점별 이상 징후 자동 탐지 (YoY -10%+ · 마케팅 38%+ 경보)' }));
         const abTbl = el('table', { className: 'sql-grid' });
@@ -2455,6 +2653,7 @@
               el('th', { text: '마케팅%' }),
               el('th', { text: '객단가(만)' }),
               el('th', { text: '이상 원인 요약' }),
+              el('th', { text: '드릴다운' }),
             ]),
           ]),
         );
@@ -2473,135 +2672,286 @@
               el('td', { text: `${Number(r.mkt_ratio_pct || 0).toFixed(1)}%` }),
               el('td', { text: Number(r.arpu_manwon || 0).toFixed(1) }),
               el('td', { text: r.alert_reason || '' }),
+              el('td', null, [
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn--quiet sql-btn-sm',
+                  text: '추이',
+                  onClick: () => runBranchDrilldown(r),
+                }),
+              ]),
             ]),
           );
         }
         abTbl.appendChild(atb);
         slide3Wrap.appendChild(el('div', { className: 'sql-prep-preview-wrap' }, [abTbl]));
+        slide3Wrap.appendChild(branchDrillHost);
       }
 
-      // Slide 4: Cash, AR, Rolling 3M Forecast (IBCS), and CEO Decision Asks
+      // Slide 4: Cash, AR, Rolling 3M Forecast (IBCS), What-If Simulator, and CEO Decision Asks
       slide4Wrap.appendChild(
         el('div', { className: 'sql-report-slide-head' }, [
           el('h4', { className: 'sql-prep-section__title', text: 'Slide 4 · 현금·미수 · 향후 3개월 예측 & 대표 의사결정 안건' }),
         ]),
       );
-      if ((model.dataGapNotes || []).length > 0) {
-        slide4Wrap.appendChild(
-          el('div', { className: 'sql-report-gap-note', text: `원천 연동 Gap 안내: ${model.dataGapNotes.join(' · ')}` }),
-        );
-      }
-      const cashKpiGrid = el('div', { className: 'sql-report-kpi-grid' });
-      for (const k of model.cashKpis || []) {
-        cashKpiGrid.appendChild(
-          el('div', { className: `sql-report-kpi tone-${k.tone || 'up'}` }, [
-            el('div', { className: 'sql-report-kpi__lbl', text: k.label }),
-            el('div', { className: 'sql-report-kpi__val', text: k.value }),
-            el('div', { className: 'sql-report-kpi__sub', text: k.delta }),
-          ]),
-        );
-      }
-      slide4Wrap.appendChild(cashKpiGrid);
 
-      const fcGrid = el('div', { className: 'sql-report-charts' }, [
-        el('div', { className: 'sql-report-chart-box' }, [
-          el('h5', { className: 'sql-report-chart-box__title', text: model.forecastChart?.title || 'IBCS 3개월 예측 vs BP' }),
-          renderRollingForecastSvgDom(model.forecastChart),
-        ]),
-      ]);
-      if ((model.forecastRows || []).length > 0) {
-        const fcTbl = el('table', { className: 'sql-grid' });
-        fcTbl.appendChild(
-          el('thead', null, [
-            el('tr', null, [
-              el('th', { text: '월' }),
-              el('th', { text: '구분' }),
-              el('th', { text: 'Base(억)' }),
-              el('th', { text: 'Bear~Bull' }),
-              el('th', { text: 'BP목표' }),
-              el('th', { text: 'BP편차' }),
-              el('th', { text: 'MSO OP(E)' }),
-            ]),
-          ]),
-        );
-        const ftb = el('tbody');
-        for (const r of model.forecastRows) {
-          const dv = Number(r.var_vs_bp_eok || 0);
-          ftb.appendChild(
-            el('tr', { className: String(r.row_type) === 'Forecast' ? 'sql-report-row-hi' : '' }, [
-              el('td', { text: r.period || '' }),
-              el('td', { text: r.row_type || '' }),
-              el('td', { text: Number(r.base_rev_eok || 0).toFixed(1) }),
-              el('td', { text: `${Number(r.bear_rev_eok || 0).toFixed(1)}~${Number(r.bull_rev_eok || 0).toFixed(1)}` }),
-              el('td', { text: Number(r.bp_rev_eok || 0).toFixed(1) }),
-              el('td', { text: `${dv >= 0 ? '+' : ''}${dv.toFixed(1)}` }),
-              el('td', { text: Number(r.mso_op_base_eok || 0).toFixed(1) }),
+      const mktLbl = el('span', { text: '0.0%p' });
+      const rampLbl = el('span', { text: '0%' });
+      const arLbl = el('span', { text: '0%' });
+      const slide4DynHost = el('div');
+
+      const renderSlide4Dynamic = () => {
+        clearNode(slide4DynHost);
+        const curModel = getActiveModel();
+        if (curModel.whatIfMeta?.active) {
+          slide4DynHost.appendChild(
+            el('div', { className: 'sql-report-gap-note', text: `What-If 시뮬레이션 반영: ${curModel.whatIfMeta.summary}` }),
+          );
+        }
+        if ((curModel.dataGapNotes || []).length > 0) {
+          slide4DynHost.appendChild(
+            el('div', { className: 'sql-report-gap-note', text: `원천 연동 Gap 안내: ${curModel.dataGapNotes.join(' · ')}` }),
+          );
+        }
+        const cashKpiGrid = el('div', { className: 'sql-report-kpi-grid' });
+        for (const k of curModel.cashKpis || []) {
+          cashKpiGrid.appendChild(
+            el('div', { className: `sql-report-kpi tone-${k.tone || 'up'}` }, [
+              el('div', { className: 'sql-report-kpi__lbl', text: k.label }),
+              el('div', { className: 'sql-report-kpi__val', text: k.value }),
+              el('div', { className: 'sql-report-kpi__sub', text: k.delta }),
             ]),
           );
         }
-        fcTbl.appendChild(ftb);
-        fcGrid.appendChild(el('div', { className: 'sql-prep-preview-wrap' }, [fcTbl]));
-      }
-      slide4Wrap.appendChild(fcGrid);
+        slide4DynHost.appendChild(cashKpiGrid);
 
-      if ((model.cashArRows || []).length > 0) {
-        slide4Wrap.appendChild(el('h5', { className: 'sql-card__title', text: '브랜드별 가용현금 · MSO 미수금 · 익월 예약 선행지표' }));
-        const caTbl = el('table', { className: 'sql-grid' });
-        caTbl.appendChild(
-          el('thead', null, [
-            el('tr', null, [
-              el('th', { text: '브랜드' }),
-              el('th', { text: '병원현금' }),
-              el('th', { text: 'MSO현금' }),
-              el('th', { text: '총현금' }),
-              el('th', { text: 'MSO미수' }),
-              el('th', { text: '30일연체' }),
-              el('th', { text: 'Runway(월)' }),
-              el('th', { text: '익월예약(건)' }),
-              el('th', { text: '상태' }),
-            ]),
+        const fcGrid = el('div', { className: 'sql-report-charts' }, [
+          el('div', { className: 'sql-report-chart-box' }, [
+            el('h5', { className: 'sql-report-chart-box__title', text: curModel.forecastChart?.title || 'IBCS 3개월 예측 vs BP' }),
+            renderRollingForecastSvgDom(curModel.forecastChart),
           ]),
-        );
-        const ctb = el('tbody');
-        for (const r of model.cashArRows) {
-          ctb.appendChild(
-            el('tr', { className: r.highlight ? 'sql-report-row-hi' : '' }, [
-              el('td', { text: r.brand || '' }),
-              el('td', { text: Number(r.hospital_cash_eok || 0).toFixed(1) }),
-              el('td', { text: Number(r.mso_cash_eok || 0).toFixed(1) }),
-              el('td', { text: Number(r.total_cash_eok || 0).toFixed(1) }),
-              el('td', { text: Number(r.mso_ar_eok || 0).toFixed(1) }),
-              el('td', { text: Number(r.overdue_30d_eok || 0).toFixed(1) }),
-              el('td', { text: Number(r.runway_months || 0).toFixed(1) }),
-              el('td', { text: Number(r.next_month_bookings || 0).toLocaleString('ko-KR') }),
-              el('td', { text: r.data_status || '' }),
-            ]),
-          );
-        }
-        caTbl.appendChild(ctb);
-        slide4Wrap.appendChild(el('div', { className: 'sql-prep-preview-wrap' }, [caTbl]));
-      }
-
-      if ((model.decisionAsks || []).length > 0) {
-        slide4Wrap.appendChild(el('h5', { className: 'sql-card__title', text: '대표 의사결정 요청 (Decision Ask · Minto 결론 우선)' }));
-        const decGrid = el('div', { className: 'sql-report-decision-grid' });
-        for (const d of model.decisionAsks) {
-          const pr = String(d.priority || '');
-          const pCls = /긴급|P1/.test(pr) ? 'sql-pill--danger' : /주의|P2/.test(pr) ? 'sql-pill--warn' : 'sql-pill--ok';
-          decGrid.appendChild(
-            el('div', { className: 'sql-report-decision-card' }, [
-              el('div', { className: 'sql-report-decision-head' }, [
-                el('span', { className: `sql-pill ${pCls}`, text: pr }),
-                el('strong', { text: d.topic || '' }),
+        ]);
+        if ((curModel.forecastRows || []).length > 0) {
+          const fcTbl = el('table', { className: 'sql-grid' });
+          fcTbl.appendChild(
+            el('thead', null, [
+              el('tr', null, [
+                el('th', { text: '월' }),
+                el('th', { text: '구분' }),
+                el('th', { text: 'Base(억)' }),
+                el('th', { text: 'Bear~Bull' }),
+                el('th', { text: 'BP목표' }),
+                el('th', { text: 'BP편차' }),
+                el('th', { text: 'MSO OP(E)' }),
               ]),
-              el('p', { className: 'sql-report-decision-line', text: `현황: ${d.situation || ''}` }),
-              el('p', { className: 'sql-report-decision-line', text: `검토안: ${d.options || ''}` }),
-              el('p', { className: 'sql-report-decision-ask', text: `요청 (${d.owner || ''}): ${d.ask || ''}` }),
             ]),
           );
+          const ftb = el('tbody');
+          for (const r of curModel.forecastRows) {
+            const dv = Number(r.var_vs_bp_eok || 0);
+            ftb.appendChild(
+              el('tr', { className: String(r.row_type) === 'Forecast' ? 'sql-report-row-hi' : '' }, [
+                el('td', { text: r.period || '' }),
+                el('td', { text: r.row_type || '' }),
+                el('td', { text: Number(r.base_rev_eok || 0).toFixed(1) }),
+                el('td', { text: `${Number(r.bear_rev_eok || 0).toFixed(1)}~${Number(r.bull_rev_eok || 0).toFixed(1)}` }),
+                el('td', { text: Number(r.bp_rev_eok || 0).toFixed(1) }),
+                el('td', { text: `${dv >= 0 ? '+' : ''}${dv.toFixed(1)}` }),
+                el('td', { text: Number(r.mso_op_base_eok || 0).toFixed(1) }),
+              ]),
+            );
+          }
+          fcTbl.appendChild(ftb);
+          fcGrid.appendChild(el('div', { className: 'sql-prep-preview-wrap' }, [fcTbl]));
         }
-        slide4Wrap.appendChild(decGrid);
-      }
+        slide4DynHost.appendChild(fcGrid);
+
+        if ((curModel.cashArRows || []).length > 0) {
+          slide4DynHost.appendChild(el('h5', { className: 'sql-card__title', text: '브랜드별 가용현금 · MSO 미수금 · 익월 예약 선행지표' }));
+          const caTbl = el('table', { className: 'sql-grid' });
+          caTbl.appendChild(
+            el('thead', null, [
+              el('tr', null, [
+                el('th', { text: '브랜드' }),
+                el('th', { text: '병원현금' }),
+                el('th', { text: 'MSO현금' }),
+                el('th', { text: '총현금' }),
+                el('th', { text: 'MSO미수' }),
+                el('th', { text: '30일연체' }),
+                el('th', { text: 'Runway(월)' }),
+                el('th', { text: '익월예약(건)' }),
+                el('th', { text: '상태' }),
+              ]),
+            ]),
+          );
+          const ctb = el('tbody');
+          for (const r of curModel.cashArRows) {
+            ctb.appendChild(
+              el('tr', { className: r.highlight ? 'sql-report-row-hi' : '' }, [
+                el('td', { text: r.brand || '' }),
+                el('td', { text: Number(r.hospital_cash_eok || 0).toFixed(1) }),
+                el('td', { text: Number(r.mso_cash_eok || 0).toFixed(1) }),
+                el('td', { text: Number(r.total_cash_eok || 0).toFixed(1) }),
+                el('td', { text: Number(r.mso_ar_eok || 0).toFixed(1) }),
+                el('td', { text: Number(r.overdue_30d_eok || 0).toFixed(1) }),
+                el('td', { text: Number(r.runway_months || 0).toFixed(1) }),
+                el('td', { text: Number(r.next_month_bookings || 0).toLocaleString('ko-KR') }),
+                el('td', { text: r.data_status || '' }),
+              ]),
+            );
+          }
+          caTbl.appendChild(ctb);
+          slide4DynHost.appendChild(el('div', { className: 'sql-prep-preview-wrap' }, [caTbl]));
+        }
+
+        if ((baseModel.decisionAsks || []).length > 0) {
+          slide4DynHost.appendChild(
+            el('div', { className: 'sql-panel__head' }, [
+              el('h5', { className: 'sql-card__title', text: '대표 의사결정 요청 (Decision Ask · Minto 결론 우선)' }),
+              el('button', {
+                type: 'button',
+                className: 'btn btn--quiet sql-btn-sm',
+                text: editingAsks ? '✓ 안건 편집 완료' : '✏️ 안건 편집',
+                onClick: () => {
+                  editingAsks = !editingAsks;
+                  renderSlide4Dynamic();
+                },
+              }),
+            ]),
+          );
+          const decGrid = el('div', { className: 'sql-report-decision-grid' });
+          for (let i = 0; i < baseModel.decisionAsks.length; i += 1) {
+            const d = baseModel.decisionAsks[i];
+            if (editingAsks) {
+              decGrid.appendChild(
+                el('div', { className: 'sql-report-decision-card' }, [
+                  el('label', { text: '우선순위' }),
+                  el('input', {
+                    type: 'text',
+                    className: 'sql-input',
+                    value: d.priority || '',
+                    onInput: (e) => { d.priority = e.target.value; },
+                  }),
+                  el('label', { text: '안건 제목' }),
+                  el('input', {
+                    type: 'text',
+                    className: 'sql-input',
+                    value: d.topic || '',
+                    onInput: (e) => { d.topic = e.target.value; },
+                  }),
+                  el('label', { text: '담당 부서/책임자' }),
+                  el('input', {
+                    type: 'text',
+                    className: 'sql-input',
+                    value: d.owner || '',
+                    onInput: (e) => { d.owner = e.target.value; },
+                  }),
+                  el('label', { text: '대표 결정 요청사항' }),
+                  el('input', {
+                    type: 'text',
+                    className: 'sql-input',
+                    value: d.ask || '',
+                    onInput: (e) => { d.ask = e.target.value; },
+                  }),
+                ]),
+              );
+            } else {
+              const pr = String(d.priority || '');
+              const pCls = /긴급|P1/.test(pr) ? 'sql-pill--danger' : /주의|P2/.test(pr) ? 'sql-pill--warn' : 'sql-pill--ok';
+              decGrid.appendChild(
+                el('div', { className: 'sql-report-decision-card' }, [
+                  el('div', { className: 'sql-report-decision-head' }, [
+                    el('span', { className: `sql-pill ${pCls}`, text: pr }),
+                    el('strong', { text: d.topic || '' }),
+                  ]),
+                  el('p', { className: 'sql-report-decision-line', text: `현황: ${d.situation || ''}` }),
+                  el('p', { className: 'sql-report-decision-line', text: `검토안: ${d.options || ''}` }),
+                  el('p', { className: 'sql-report-decision-ask', text: `요청 (${d.owner || ''}): ${d.ask || ''}` }),
+                ]),
+              );
+            }
+          }
+          slide4DynHost.appendChild(decGrid);
+        }
+      };
+
+      const mktRange = el('input', {
+        type: 'range',
+        min: '-4',
+        max: '4',
+        step: '0.5',
+        value: '0',
+        onInput: (e) => {
+          whatIfState.mktDeltaPctPts = Number(e.target.value) || 0;
+          mktLbl.textContent = `${whatIfState.mktDeltaPctPts >= 0 ? '+' : ''}${whatIfState.mktDeltaPctPts.toFixed(1)}%p`;
+          renderSlide4Dynamic();
+        },
+      });
+      const rampRange = el('input', {
+        type: 'range',
+        min: '-15',
+        max: '25',
+        step: '1',
+        value: '0',
+        onInput: (e) => {
+          whatIfState.rampBoostPct = Number(e.target.value) || 0;
+          rampLbl.textContent = `${whatIfState.rampBoostPct >= 0 ? '+' : ''}${whatIfState.rampBoostPct.toFixed(0)}%`;
+          renderSlide4Dynamic();
+        },
+      });
+      const arRange = el('input', {
+        type: 'range',
+        min: '0',
+        max: '100',
+        step: '10',
+        value: '0',
+        onInput: (e) => {
+          whatIfState.arCollectionPct = Number(e.target.value) || 0;
+          arLbl.textContent = `${whatIfState.arCollectionPct.toFixed(0)}%`;
+          renderSlide4Dynamic();
+        },
+      });
+
+      slide4Wrap.appendChild(
+        el('div', { className: 'sql-whatif-box' }, [
+          el('div', { className: 'sql-panel__head' }, [
+            el('strong', { text: '🎛 경영진 What-If 민감도 시뮬레이터 (예측·MSO 이익·Runway 실시간 반영)' }),
+            el('button', {
+              type: 'button',
+              className: 'btn btn--quiet sql-btn-sm',
+              text: '초기화',
+              onClick: () => {
+                whatIfState.mktDeltaPctPts = 0;
+                whatIfState.rampBoostPct = 0;
+                whatIfState.arCollectionPct = 0;
+                mktRange.value = '0';
+                rampRange.value = '0';
+                arRange.value = '0';
+                mktLbl.textContent = '0.0%p';
+                rampLbl.textContent = '0%';
+                arLbl.textContent = '0%';
+                renderSlide4Dynamic();
+              },
+            }),
+          ]),
+          el('div', { className: 'sql-whatif-grid' }, [
+            el('div', { className: 'sql-whatif-item' }, [
+              el('label', null, ['마케팅비율 변동: ', mktLbl]),
+              mktRange,
+            ]),
+            el('div', { className: 'sql-whatif-item' }, [
+              el('label', null, ['신규점 램프업 속도: ', rampLbl]),
+              rampRange,
+            ]),
+            el('div', { className: 'sql-whatif-item' }, [
+              el('label', null, ['30일+ 연체 회수율: ', arLbl]),
+              arRange,
+            ]),
+          ]),
+        ]),
+      );
+      renderSlide4Dynamic();
+      slide4Wrap.appendChild(slide4DynHost);
 
       body.appendChild(slide1Wrap);
       body.appendChild(slide2Wrap);
@@ -2626,7 +2976,8 @@
             text: '새 탭에서 전체 보기 (인쇄/PDF)',
             onClick: () => {
               if (!checkUnmaskedExportWarning()) return;
-              const html = Engine.generateExecutiveReportHtml(model);
+              const active = getActiveModel();
+              const html = Engine.generateExecutiveReportHtml(active);
               const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
               window.open(url, '_blank', 'noopener');
               setTimeout(() => URL.revokeObjectURL(url), 10000);
@@ -2638,11 +2989,27 @@
             text: 'HTML 내려받기',
             onClick: () => {
               if (!checkUnmaskedExportWarning()) return;
-              const html = Engine.generateExecutiveReportHtml(model);
+              const active = getActiveModel();
+              const html = Engine.generateExecutiveReportHtml(active);
               downloadBlob(
-                `maestro_ceo_report_${model.reportMonth || 'latest'}.html`,
+                `maestro_ceo_report_${active.reportMonth || 'latest'}.html`,
                 new Blob([html], { type: 'text/html;charset=utf-8' }),
               );
+            },
+          }),
+          el('button', {
+            className: 'btn btn--quiet',
+            type: 'button',
+            text: '📋 경보·안건 요약 복사',
+            onClick: async () => {
+              if (!checkUnmaskedExportWarning({ hardBlock: true })) return;
+              const md = Engine.buildExecutiveAlertMarkdown(getActiveModel());
+              try {
+                await navigator.clipboard.writeText(md);
+                setStatus('이상 경보 및 의사결정 요약 마크다운을 클립보드에 복사했습니다 (MOA 업무·메신저 공유용).', false);
+              } catch (_) {
+                setStatus('클립보드 복사에 실패했습니다. 브라우저 권한을 확인하세요.', true);
+              }
             },
           }),
           el('button', {
@@ -2650,7 +3017,7 @@
             type: 'button',
             text: '📤 문서 리뷰(/review/)로 제출',
             onClick: async () => {
-              const doc = await submitExecutiveReportToReview(model);
+              const doc = await submitExecutiveReportToReview(getActiveModel());
               if (doc) close();
             },
           }),
@@ -3769,6 +4136,7 @@
                     failCount > 0,
                   );
                 }
+                await recordPipelineRunAudit(pipe, out, null);
                 render();
               },
             }),
@@ -3880,6 +4248,66 @@
 
       wrap.appendChild(el('p', { className: 'sql-card__desc', text: pipe.description || '' }));
 
+      // 월말 마감 5단계 체크리스트
+      const srcNodesAll = (dag.nodes || []).filter((n) => n.layer === 'source');
+      const srcLoadedAll =
+        srcNodesAll.length > 0 &&
+        srcNodesAll.every((n) => localEngine.tables.has(Engine.normalizeTableName(n.tableName || n.id)));
+      const anyUnmaskedPhi = Array.from(localEngine.tables.values()).some((t) => Boolean(t.hasUnmaskedPhi));
+      const runOut = state.pipelineRunOutput;
+      const runFailCnt = runOut
+        ? runOut.nodeResults.filter((n) => n.status === 'fail').length +
+          runOut.dqResults.filter((d) => !d.passed).length
+        : -1;
+      const closingSteps = [
+        {
+          step: '1. 원천 데이터 적재',
+          done: srcLoadedAll,
+          warn: false,
+          desc: srcLoadedAll ? `L0 ${srcNodesAll.length}종 준비 완료` : `필요 테이블 ${srcNodesAll.length}종 적재 대기`,
+        },
+        {
+          step: '2. PHI 비식별 확인',
+          done: localEngine.tables.size > 0 && !anyUnmaskedPhi,
+          warn: anyUnmaskedPhi,
+          desc: anyUnmaskedPhi ? '미마스킹 PHI 경고 — 수정 필요' : localEngine.tables.size > 0 ? '미마스킹 0건 (안전)' : '적재 대기',
+        },
+        {
+          step: '3. DAG · DQ 검증',
+          done: Boolean(runOut) && runFailCnt === 0,
+          warn: Boolean(runOut) && runFailCnt > 0,
+          desc: !runOut
+            ? '실행 전'
+            : runFailCnt === 0
+              ? `DQ ${runOut.dqResults.length}건 통과`
+              : `오류/실패 ${runFailCnt}건`,
+        },
+        {
+          step: '4. 대표 보고서 확인',
+          done: Boolean(runOut) && runFailCnt === 0,
+          warn: false,
+          desc: Boolean(runOut) && runFailCnt === 0 ? '4슬라이드 미리보기·What-If 가능' : 'DAG 통과 후 활성화',
+        },
+        {
+          step: '5. /review/ 상신 · 이력',
+          done: Boolean(state.lastSubmittedReview?.public_id),
+          warn: false,
+          desc: state.lastSubmittedReview?.public_id ? '상신 및 감사 기록 완료' : '미제출',
+        },
+      ];
+      wrap.appendChild(
+        el(
+          'div',
+          { className: 'sql-closing-grid', 'aria-label': '월말 마감 5단계 체크리스트' },
+          closingSteps.map((cs) =>
+            el('div', { className: `sql-closing-item${cs.done ? ' is-done' : cs.warn ? ' is-warn' : ''}` }, [
+              el('strong', { text: cs.step }),
+              el('div', { className: 'sql-prep-sample', text: cs.desc }),
+            ]),
+          ),
+        ),
+      );
+
       const layers = [
         { key: 'source', title: 'L0. Source (원천)' },
         { key: 'staging', title: 'L1. Staging (정제)' },
@@ -3966,6 +4394,66 @@
         }
         dqTbl.appendChild(tb);
         wrap.appendChild(el('div', { className: 'sql-result-wrap' }, [dqTbl]));
+      }
+
+      wrap.appendChild(el('h4', { className: 'sql-panel__title', text: `최근 파이프라인 실행 감사 이력 (${state.pipelineRuns.length})` }));
+      if (!state.pipelineRuns.length) {
+        wrap.appendChild(
+          el('div', {
+            className: 'sql-empty',
+            text: '기록된 파이프라인 실행 이력이 없습니다. DAG를 실행하면 원시 데이터 없이 기준월·DQ·요약 메타만 자동 기록됩니다.',
+          }),
+        );
+      } else {
+        const rTbl = el('table', { className: 'sql-grid' });
+        rTbl.appendChild(
+          el('thead', null, [
+            el('tr', null, [
+              el('th', { text: '실행일시' }),
+              el('th', { text: '기준월' }),
+              el('th', { text: '파이프라인' }),
+              el('th', { text: '판정 / DQ' }),
+              el('th', { text: 'PHI' }),
+              el('th', { text: '실행자' }),
+              el('th', { text: '문서 리뷰' }),
+            ]),
+          ]),
+        );
+        const rtb = el('tbody');
+        for (const run of state.pipelineRuns.slice(0, 20)) {
+          const stCls = run.status === 'fail' ? 'sql-pill--danger' : run.status === 'warn' ? 'sql-pill--warn' : 'sql-pill--ok';
+          rtb.appendChild(
+            el('tr', null, [
+              el('td', { text: String(run.executed_at || '').slice(0, 16).replace('T', ' ') }),
+              el('td', { text: run.report_month || '-' }),
+              el('td', { text: run.pipeline_title || '' }),
+              el('td', null, [
+                el('span', {
+                  className: `sql-pill ${stCls}`,
+                  text: `${String(run.status || 'ok').toUpperCase()} (PASS ${run.dq_passed ?? 0} / WARN ${run.dq_warned ?? 0} / FAIL ${run.dq_failed ?? 0})`,
+                }),
+              ]),
+              el('td', null, [
+                el('span', {
+                  className: `sql-pill ${run.had_unmasked_phi ? 'sql-pill--danger' : 'sql-pill--ok'}`,
+                  text: run.had_unmasked_phi ? '미마스킹 경고' : '안전',
+                }),
+              ]),
+              el('td', { text: run.executor_name || '' }),
+              el('td', null, [
+                run.review_doc_public_id
+                  ? el('a', {
+                      className: 'btn btn--quiet sql-btn-sm',
+                      href: `/review/${encodeURIComponent(run.review_doc_public_id)}`,
+                      text: '리뷰 열기 ↗',
+                    })
+                  : el('span', { className: 'sql-prep-sample', text: '-' }),
+              ]),
+            ]),
+          );
+        }
+        rTbl.appendChild(rtb);
+        wrap.appendChild(el('div', { className: 'sql-result-wrap' }, [rTbl]));
       }
       return wrap;
     }

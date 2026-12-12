@@ -610,6 +610,11 @@ pub fn build_router(state: AppState) -> Router {
                         .delete(sql_handlers::delete_sql_pipeline),
                 )
                 .route(
+                    "/sql/api/pipeline-runs",
+                    get(sql_handlers::get_sql_pipeline_runs)
+                        .post(sql_handlers::post_sql_pipeline_run),
+                )
+                .route(
                     "/sql/api/tbox-files",
                     get(sql_handlers::list_tbox_files_for_sql),
                 )

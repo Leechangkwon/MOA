@@ -20,8 +20,8 @@ use moa_core::RequestContext;
 use moa_db::audit::AuditInput;
 use moa_db::models::UserRow;
 use moa_db::sql::{
-    NewSqlAssetInput, NewSqlGlossaryInput, NewSqlPipelineInput, SqlAssetRow, SqlGlossaryRow,
-    SqlPipelineRow, UpdateSqlAssetInput,
+    NewSqlAssetInput, NewSqlGlossaryInput, NewSqlPipelineInput, NewSqlPipelineRunInput,
+    SqlAssetRow, SqlGlossaryRow, SqlPipelineRow, SqlPipelineRunRow, UpdateSqlAssetInput,
 };
 use moa_web::html::escape_html;
 use moa_web::shell::{render_module_shell, ModuleShellExtra, ShellModule, ShellOptions};
@@ -105,6 +105,10 @@ pub fn is_valid_glossary_domain(v: &str) -> bool {
 
 pub fn is_valid_visibility(v: &str) -> bool {
     ALLOWED_VISIBILITIES.contains(&v)
+}
+
+pub fn is_valid_run_status(v: &str) -> bool {
+    matches!(v, "ok" | "warn" | "fail")
 }
 
 pub fn is_allowed_data_ext(ext: &str) -> bool {
@@ -1614,6 +1618,260 @@ pub async fn delete_sql_pipeline(
 }
 
 #[derive(Deserialize)]
+pub struct PipelineRunCreateBody {
+    pub pipeline_public_id: Option<String>,
+    pub pipeline_key: Option<String>,
+    pub pipeline_title: Option<String>,
+    pub report_month: Option<String>,
+    pub status: Option<String>,
+    pub node_count: Option<i32>,
+    pub dq_passed: Option<i32>,
+    pub dq_warned: Option<i32>,
+    pub dq_failed: Option<i32>,
+    pub had_unmasked_phi: Option<bool>,
+    pub sources_json: Option<Value>,
+    pub summary_json: Option<Value>,
+    pub review_doc_public_id: Option<String>,
+    pub visibility: Option<String>,
+    pub team_id: Option<i64>,
+}
+
+pub async fn get_sql_pipeline_runs(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "GET /sql/api/pipeline-runs",
+        false,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_sql_app(&sess.user) {
+        return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
+    }
+    match state
+        .db
+        .list_sql_pipeline_runs(sess.user.id, can_admin(&sess.user.role), sess.user.team_id, 50)
+        .await
+    {
+        Ok(runs) => {
+            let items: Vec<Value> = runs
+                .into_iter()
+                .map(|r: SqlPipelineRunRow| {
+                    json!({
+                        "public_id": r.public_id,
+                        "pipeline_key": r.pipeline_key,
+                        "pipeline_title": r.pipeline_title,
+                        "report_month": r.report_month,
+                        "status": r.status,
+                        "node_count": r.node_count,
+                        "dq_passed": r.dq_passed,
+                        "dq_warned": r.dq_warned,
+                        "dq_failed": r.dq_failed,
+                        "had_unmasked_phi": r.had_unmasked_phi,
+                        "sources_json": r.sources_json,
+                        "summary_json": r.summary_json,
+                        "review_doc_public_id": r.review_doc_public_id,
+                        "visibility": r.visibility,
+                        "team_name": r.team_name,
+                        "executor_name": r.executor_display_name.unwrap_or(r.executor_username),
+                        "executed_at": r.executed_at,
+                    })
+                })
+                .collect();
+            no_store_json(StatusCode::OK, json!({ "runs": items }))
+        }
+        Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "실행 이력 조회 오류"),
+    }
+}
+
+pub async fn post_sql_pipeline_run(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Json(input): Json<PipelineRunCreateBody>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "POST /sql/api/pipeline-runs",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_sql_app(&sess.user) {
+        return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
+    }
+    let pipeline_title = input.pipeline_title.as_deref().unwrap_or("").trim();
+    if pipeline_title.is_empty() || pipeline_title.chars().count() > 200 {
+        return json_err(StatusCode::BAD_REQUEST, "파이프라인 제목은 1~200자여야 합니다");
+    }
+    let pipeline_key = input.pipeline_key.as_deref().unwrap_or("").trim();
+    if pipeline_key.chars().count() > 120 {
+        return json_err(StatusCode::BAD_REQUEST, "파이프라인 키는 120자 이하여야 합니다");
+    }
+    let report_month = input.report_month.as_deref().unwrap_or("").trim();
+    if report_month.chars().count() > 20 {
+        return json_err(StatusCode::BAD_REQUEST, "기준월 형식이 올바르지 않습니다");
+    }
+    let status = input.status.as_deref().unwrap_or("ok").trim();
+    if !is_valid_run_status(status) {
+        return json_err(StatusCode::BAD_REQUEST, "실행 상태는 ok, warn, fail 중 하나여야 합니다");
+    }
+    let node_count = input.node_count.unwrap_or(0);
+    if !(0..=200).contains(&node_count) {
+        return json_err(StatusCode::BAD_REQUEST, "노드 수 범위가 올바르지 않습니다");
+    }
+    let dq_passed = input.dq_passed.unwrap_or(0).max(0);
+    let dq_warned = input.dq_warned.unwrap_or(0).max(0);
+    let dq_failed = input.dq_failed.unwrap_or(0).max(0);
+    let had_unmasked_phi = input.had_unmasked_phi.unwrap_or(false);
+
+    let sources_json = input.sources_json.unwrap_or_else(|| json!([]));
+    if !sources_json.is_array() || sources_json.to_string().len() > 16384 {
+        return json_err(StatusCode::BAD_REQUEST, "sources_json 형식 또는 크기 오류");
+    }
+    let summary_json = input.summary_json.unwrap_or_else(|| json!({}));
+    if !summary_json.is_object() || summary_json.to_string().len() > 16384 {
+        return json_err(StatusCode::BAD_REQUEST, "summary_json 형식 또는 크기 오류");
+    }
+
+    let review_doc_public_id = match input
+        .review_doc_public_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => match Uuid::parse_str(raw) {
+            Ok(u) => Some(u),
+            Err(_) => return json_err(StatusCode::BAD_REQUEST, "review_doc_public_id 형식 오류"),
+        },
+        None => None,
+    };
+
+    let pipeline_id = match input
+        .pipeline_public_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => {
+            let Ok(pid) = Uuid::parse_str(raw) else {
+                return json_err(StatusCode::BAD_REQUEST, "pipeline_public_id 형식 오류");
+            };
+            match state.db.find_sql_pipeline_by_public_id(pid).await {
+                Ok(Some(p))
+                    if can_read_scoped(
+                        &sess.user,
+                        p.created_by,
+                        &p.visibility,
+                        p.team_id,
+                        p.archived_at.is_some(),
+                    ) =>
+                {
+                    Some(p.id)
+                }
+                _ => None,
+            }
+        }
+        None => None,
+    };
+
+    let (visibility, team_id) = match resolve_team_scope(
+        &state,
+        &sess.user,
+        input.visibility.as_deref().unwrap_or("private"),
+        input.team_id,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(msg) => return json_err(StatusCode::BAD_REQUEST, msg),
+    };
+
+    match state
+        .db
+        .insert_sql_pipeline_run(&NewSqlPipelineRunInput {
+            pipeline_id,
+            pipeline_key,
+            pipeline_title,
+            report_month,
+            status,
+            node_count,
+            dq_passed,
+            dq_warned,
+            dq_failed,
+            had_unmasked_phi,
+            sources_json: &sources_json,
+            summary_json: &summary_json,
+            review_doc_public_id,
+            visibility: &visibility,
+            team_id,
+            executed_by: sess.user.id,
+        })
+        .await
+    {
+        Ok(r) => {
+            write_sql_audit(
+                &state,
+                &ctx,
+                &sess.user,
+                "sql.pipeline.run",
+                Some("sql_pipeline_run"),
+                Some(r.id),
+                Some(&r.pipeline_title),
+                "allow",
+                Some(&json!({
+                    "report_month": r.report_month,
+                    "status": r.status,
+                    "dq_passed": r.dq_passed,
+                    "dq_failed": r.dq_failed,
+                    "had_unmasked_phi": r.had_unmasked_phi,
+                })),
+                &format!("SQL 파이프라인 실행 이력 기록: {} ({})", r.pipeline_title, r.report_month),
+            )
+            .await;
+            no_store_json(
+                StatusCode::CREATED,
+                json!({
+                    "run": {
+                        "public_id": r.public_id,
+                        "pipeline_key": r.pipeline_key,
+                        "pipeline_title": r.pipeline_title,
+                        "report_month": r.report_month,
+                        "status": r.status,
+                        "node_count": r.node_count,
+                        "dq_passed": r.dq_passed,
+                        "dq_warned": r.dq_warned,
+                        "dq_failed": r.dq_failed,
+                        "had_unmasked_phi": r.had_unmasked_phi,
+                        "sources_json": r.sources_json,
+                        "summary_json": r.summary_json,
+                        "review_doc_public_id": r.review_doc_public_id,
+                        "visibility": r.visibility,
+                        "team_name": r.team_name,
+                        "executor_name": r.executor_display_name.unwrap_or(r.executor_username),
+                        "executed_at": r.executed_at,
+                    }
+                }),
+            )
+        }
+        Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "실행 이력 저장 실패"),
+    }
+}
+
+#[derive(Deserialize)]
 pub struct TboxFilesQuery {
     pub q: Option<String>,
 }
@@ -1916,5 +2174,14 @@ mod tests {
             "csv",
             (MAX_TBOX_DATA_BYTES + 1) as i64
         ));
+    }
+
+    #[test]
+    fn validates_pipeline_run_statuses() {
+        assert!(is_valid_run_status("ok"));
+        assert!(is_valid_run_status("warn"));
+        assert!(is_valid_run_status("fail"));
+        assert!(!is_valid_run_status("error"));
+        assert!(!is_valid_run_status(""));
     }
 }
