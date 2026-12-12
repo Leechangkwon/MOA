@@ -594,4 +594,35 @@ for (const [cid, contract] of Object.entries(Engine.MAESTRO_SCHEMA_CONTRACTS)) {
   }
 }
 
-console.log('test_sql_workbench.mjs: ALL PASSED (17 suites, 0 XSS, 0 inline styles)');
+// 18. CEO Report v2: What-If simulator, Snapshot Diff, Alert Markdown, HTML banner
+const wiBase = execModel;
+const wiZero = Engine.simulateExecutiveWhatIf(wiBase, { mktDeltaPctPts: 0, rampBoostPct: 0, arCollectionPct: 0 });
+assert.equal(wiZero.whatIfMeta.active, false);
+
+const wiSim = Engine.simulateExecutiveWhatIf(wiBase, { mktDeltaPctPts: -2, rampBoostPct: 10, arCollectionPct: 50 });
+assert.equal(wiSim.whatIfMeta.active, true);
+// Immutability: original model untouched
+assert.equal(wiBase.forecastRows[1].base_rev_eok, 191.0);
+assert.equal(wiBase.cashArRows[0].overdue_30d_eok, 4.5);
+// Simulated values updated: 191 * 1.1 = 210.1, overdue 4.5 * 0.5 = 2.25 -> 2.3 collected, overdue 2.2
+assert.equal(wiSim.forecastRows[1].base_rev_eok, 210.1);
+assert.equal(wiSim.cashArRows[0].overdue_30d_eok, 2.2);
+assert.equal(wiSim.cashArRows[0].total_cash_eok, 128.8);
+assert.ok(wiSim.cashArRows[0].runway_months >= 4.2);
+
+const snapPrev = Engine.buildExecutiveSnapshotSummary(wiBase);
+const snapCur = Engine.buildExecutiveSnapshotSummary(wiSim);
+const snapDiff = Engine.diffExecutiveSnapshots(snapPrev, snapCur);
+assert.equal(snapDiff.hasPrev, true);
+assert.equal(snapDiff.cashDeltaEok, 2.3);
+
+const alertMd = Engine.buildExecutiveAlertMarkdown(wiSim);
+assert.ok(alertMd.includes('CRITICAL'));
+assert.ok(alertMd.includes('What-If'));
+assert.ok(alertMd.includes('강남본점'));
+assert.ok(alertMd.includes('대표 의사결정 요청'));
+
+const wiHtml = Engine.generateExecutiveReportHtml(wiSim);
+assert.ok(wiHtml.includes('What-If 민감도 시뮬레이션 적용'));
+
+console.log('test_sql_workbench.mjs: ALL PASSED (18 suites, 0 XSS, 0 inline styles)');

@@ -2555,59 +2555,13 @@
     };
 
     // Slide 4: Cash/AR/Bookings/Forecast KPIs + Rolling 3M Chart + Decision Asks
-    const cashTotalRow =
-      cashArRows.find((r) => r.highlight || /합계/.test(String(r.brand || ''))) ||
-      cashArRows.reduce(
-        (acc, r) => ({
-          total_cash_eok: acc.total_cash_eok + Number(r.total_cash_eok || 0),
-          mso_ar_eok: acc.mso_ar_eok + Number(r.mso_ar_eok || 0),
-          overdue_30d_eok: acc.overdue_30d_eok + Number(r.overdue_30d_eok || 0),
-          next_month_bookings: acc.next_month_bookings + Number(r.next_month_bookings || 0),
-          runway_months: Math.max(acc.runway_months, Number(r.runway_months || 0)),
-          booking_mom_pct: Number(r.booking_mom_pct || acc.booking_mom_pct || 0),
-          data_status: r.data_status || acc.data_status,
-        }),
-        { total_cash_eok: 0, mso_ar_eok: 0, overdue_30d_eok: 0, next_month_bookings: 0, runway_months: 0, booking_mom_pct: 0, data_status: '' },
-      );
-    const hasCash = Number(cashTotalRow.total_cash_eok || 0) > 0;
-    const hasBook = Number(cashTotalRow.next_month_bookings || 0) > 0;
-    const fcNext3 = forecastRows.filter((r) => String(r.row_type || '') === 'Forecast');
-    const fcSumBase = fcNext3.reduce((s, r) => s + Number(r.base_rev_eok || 0), 0);
-    const fcSumBp = fcNext3.reduce((s, r) => s + Number(r.bp_rev_eok || 0), 0);
-    const fcGap = fcSumBase - fcSumBp;
-    const fcGapPct = fcSumBp > 0 ? (fcGap / fcSumBp) * 100 : 0;
-    const arOverduePct = Number(cashTotalRow.mso_ar_eok || 0) > 0 ? (Number(cashTotalRow.overdue_30d_eok || 0) / Number(cashTotalRow.mso_ar_eok)) * 100 : 0;
-
-    const cashKpis = [
-      {
-        label: '총 가용현금 / Runway',
-        value: hasCash ? `${fmtNum(cashTotalRow.total_cash_eok, 1)}${unitLabel}` : '원천 연동 예정',
-        delta: hasCash ? `고정비 기준 Runway ${fmtNum(cashTotalRow.runway_months, 1)}개월` : '은행 잔액·ERP 시재 연동 필요',
-        tone: hasCash && Number(cashTotalRow.runway_months || 0) < 3 ? 'down' : 'up',
-      },
-      {
-        label: 'MSO 정산/미수 · 30일 연체',
-        value: Number(cashTotalRow.mso_ar_eok || 0) > 0 ? `${fmtNum(cashTotalRow.mso_ar_eok, 1)}${unitLabel}` : '원천 연동 예정',
-        delta: Number(cashTotalRow.mso_ar_eok || 0) > 0
-          ? `30일+ 연체 ${fmtNum(cashTotalRow.overdue_30d_eok, 1)}${unitLabel} (${fmtPct(arOverduePct, 1)})`
-          : '세금계산서 수금일 Aging 연동 필요',
-        tone: Number(cashTotalRow.overdue_30d_eok || 0) > 0 ? 'warn' : 'up',
-      },
-      {
-        label: '익월 사전 예약 잔량 (선행)',
-        value: hasBook ? `${fmtNum(cashTotalRow.next_month_bookings, 0)}건` : '원천 연동 예정',
-        delta: hasBook
-          ? `전월비 ${Number(cashTotalRow.booking_mom_pct || 0) >= 0 ? '+' : ''}${fmtPct(cashTotalRow.booking_mom_pct, 1)}`
-          : 'CRM/EMR 익월 예약건 연동 필요',
-        tone: Number(cashTotalRow.booking_mom_pct || 0) < -5 ? 'warn' : 'up',
-      },
-      {
-        label: '향후 3개월 예측 vs BP',
-        value: fcNext3.length ? `${fmtNum(fcSumBase, 1)}${unitLabel}` : '예측 대기',
-        delta: fcSumBp > 0 ? `BP ${fmtNum(fcSumBp, 1)}${unitLabel} (${fcGap >= 0 ? '+' : ''}${fmtPct(fcGapPct, 1)})` : 'BP 월별 기준 대기',
-        tone: fcSumBp > 0 && fcGap < 0 ? 'warn' : 'up',
-      },
-    ];
+    const cashSummary = computeSlide4CashSummary(unitLabel, cashArRows, forecastRows);
+    const cashKpis = cashSummary.cashKpis;
+    const fcNext3 = cashSummary.fcNext3;
+    const fcSumBase = cashSummary.fcSumBase;
+    const fcSumBp = cashSummary.fcSumBp;
+    const fcGap = cashSummary.fcGap;
+    const fcGapPct = cashSummary.fcGapPct;
 
     const forecastChart = {
       title: `최근 3M 실적 + 향후 3M Rolling 예측 vs BP (${unitLabel})`,
@@ -2616,7 +2570,8 @@
     };
 
     const worstBranch = branchAlertRows.find((r) => r.alert_level === 'CRITICAL') || branchAlertRows.find((r) => r.alert_level === 'WARN');
-    const overdueBrand = cashArRows.find((r) => !r.highlight && Number(r.overdue_30d_eok || 0) > 0);
+    const overdueBrand = cashSummary.overdueBrand;
+    const cashArRowsForAsks = cashArRows;
     const defaultAsks = [];
     if (worstBranch) {
       defaultAsks.push({
@@ -2704,6 +2659,236 @@
       decisionAsks,
       dataGapNotes,
     };
+  }
+
+  function round1(v) {
+    return Math.round(Number(v || 0) * 10) / 10;
+  }
+
+  function computeSlide4CashSummary(unitLabel, cashArRows, forecastRows) {
+    const listCash = Array.isArray(cashArRows) ? cashArRows : [];
+    const listFc = Array.isArray(forecastRows) ? forecastRows : [];
+    const cashTotalRow =
+      listCash.find((r) => r.highlight || /합계/.test(String(r.brand || ''))) ||
+      listCash.reduce(
+        (acc, r) => ({
+          total_cash_eok: acc.total_cash_eok + Number(r.total_cash_eok || 0),
+          mso_ar_eok: acc.mso_ar_eok + Number(r.mso_ar_eok || 0),
+          overdue_30d_eok: acc.overdue_30d_eok + Number(r.overdue_30d_eok || 0),
+          next_month_bookings: acc.next_month_bookings + Number(r.next_month_bookings || 0),
+          runway_months: Math.max(acc.runway_months, Number(r.runway_months || 0)),
+          booking_mom_pct: Number(r.booking_mom_pct || acc.booking_mom_pct || 0),
+          data_status: r.data_status || acc.data_status,
+        }),
+        { total_cash_eok: 0, mso_ar_eok: 0, overdue_30d_eok: 0, next_month_bookings: 0, runway_months: 0, booking_mom_pct: 0, data_status: '' },
+      );
+    const hasCash = Number(cashTotalRow.total_cash_eok || 0) > 0;
+    const hasBook = Number(cashTotalRow.next_month_bookings || 0) > 0;
+    const fcNext3 = listFc.filter((r) => String(r.row_type || '') === 'Forecast');
+    const fcSumBase = fcNext3.reduce((s, r) => s + Number(r.base_rev_eok || 0), 0);
+    const fcSumBp = fcNext3.reduce((s, r) => s + Number(r.bp_rev_eok || 0), 0);
+    const fcGap = fcSumBase - fcSumBp;
+    const fcGapPct = fcSumBp > 0 ? (fcGap / fcSumBp) * 100 : 0;
+    const arOverduePct =
+      Number(cashTotalRow.mso_ar_eok || 0) > 0
+        ? (Number(cashTotalRow.overdue_30d_eok || 0) / Number(cashTotalRow.mso_ar_eok)) * 100
+        : 0;
+
+    const cashKpis = [
+      {
+        label: '총 가용현금 / Runway',
+        value: hasCash ? `${fmtNum(cashTotalRow.total_cash_eok, 1)}${unitLabel}` : '원천 연동 예정',
+        delta: hasCash ? `고정비 기준 Runway ${fmtNum(cashTotalRow.runway_months, 1)}개월` : '은행 잔액·ERP 시재 연동 필요',
+        tone: hasCash && Number(cashTotalRow.runway_months || 0) < 3 ? 'down' : 'up',
+      },
+      {
+        label: 'MSO 정산/미수 · 30일 연체',
+        value: Number(cashTotalRow.mso_ar_eok || 0) > 0 ? `${fmtNum(cashTotalRow.mso_ar_eok, 1)}${unitLabel}` : '원천 연동 예정',
+        delta:
+          Number(cashTotalRow.mso_ar_eok || 0) > 0
+            ? `30일+ 연체 ${fmtNum(cashTotalRow.overdue_30d_eok, 1)}${unitLabel} (${fmtPct(arOverduePct, 1)})`
+            : '세금계산서 수금일 Aging 연동 필요',
+        tone: Number(cashTotalRow.overdue_30d_eok || 0) > 0 ? 'warn' : 'up',
+      },
+      {
+        label: '익월 사전 예약 잔량 (선행)',
+        value: hasBook ? `${fmtNum(cashTotalRow.next_month_bookings, 0)}건` : '원천 연동 예정',
+        delta: hasBook
+          ? `전월비 ${Number(cashTotalRow.booking_mom_pct || 0) >= 0 ? '+' : ''}${fmtPct(cashTotalRow.booking_mom_pct, 1)}`
+          : 'CRM/EMR 익월 예약건 연동 필요',
+        tone: Number(cashTotalRow.booking_mom_pct || 0) < -5 ? 'warn' : 'up',
+      },
+      {
+        label: '향후 3개월 예측 vs BP',
+        value: fcNext3.length ? `${fmtNum(fcSumBase, 1)}${unitLabel}` : '예측 대기',
+        delta:
+          fcSumBp > 0
+            ? `BP ${fmtNum(fcSumBp, 1)}${unitLabel} (${fcGap >= 0 ? '+' : ''}${fmtPct(fcGapPct, 1)})`
+            : 'BP 월별 기준 대기',
+        tone: fcSumBp > 0 && fcGap < 0 ? 'warn' : 'up',
+      },
+    ];
+    const overdueBrand = listCash.find((r) => !r.highlight && Number(r.overdue_30d_eok || 0) > 0);
+    return { cashKpis, cashTotalRow, fcNext3, fcSumBase, fcSumBp, fcGap, fcGapPct, overdueBrand };
+  }
+
+  function simulateExecutiveWhatIf(model, adjustments) {
+    const clone = JSON.parse(JSON.stringify(model || {}));
+    const adj = adjustments || {};
+    const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, Number.isFinite(Number(n)) ? Number(n) : 0));
+    const mktDeltaPctPts = clamp(adj.mktDeltaPctPts, -5, 5);
+    const rampBoostPct = clamp(adj.rampBoostPct, -20, 30);
+    const arCollectionPct = clamp(adj.arCollectionPct, 0, 100);
+
+    if (mktDeltaPctPts === 0 && rampBoostPct === 0 && arCollectionPct === 0) {
+      clone.whatIfMeta = {
+        active: false,
+        mktDeltaPctPts: 0,
+        rampBoostPct: 0,
+        arCollectionPct: 0,
+        summary: '',
+      };
+      return clone;
+    }
+
+    const scale = 1 + rampBoostPct / 100;
+    clone.forecastRows = (clone.forecastRows || []).map((r) => {
+      if (String(r.row_type || '') !== 'Forecast') return r;
+      const origBase = Number(r.base_rev_eok || 0);
+      const base = round1(origBase * scale);
+      const bull = round1(Number(r.bull_rev_eok || origBase) * scale);
+      const bear = round1(Number(r.bear_rev_eok || origBase) * scale);
+      const revDelta = base - origBase;
+      const bpRev = Number(r.bp_rev_eok || 0);
+      const varVsBp = round1(base - bpRev);
+      const msoOp = round1(Number(r.mso_op_base_eok || 0) - base * (mktDeltaPctPts / 100) * 0.35 + revDelta * 0.13);
+      return {
+        ...r,
+        base_rev_eok: base,
+        bull_rev_eok: bull,
+        bear_rev_eok: bear,
+        var_vs_bp_eok: varVsBp,
+        mso_op_base_eok: msoOp,
+      };
+    });
+
+    clone.cashArRows = (clone.cashArRows || []).map((r) => {
+      const origOverdue = Number(r.overdue_30d_eok || 0);
+      const collected = round1(origOverdue * (arCollectionPct / 100));
+      const hospCash = Number(r.hospital_cash_eok ?? r.hospital_cash_balance ?? 0);
+      const newMsoCash = round1(Number(r.mso_cash_eok || 0) + collected);
+      const origTotalCash = Number(r.total_cash_eok || hospCash + Number(r.mso_cash_eok || 0));
+      const newTotalCash = round1(hospCash + newMsoCash);
+      const newOverdue = round1(Math.max(0, origOverdue - collected));
+      const origRunway = Number(r.runway_months || 0);
+      const newRunway = origTotalCash > 0 && origRunway > 0 ? round1(origRunway * (newTotalCash / origTotalCash)) : origRunway;
+      const msoAr = Number(r.mso_ar_eok || 0);
+      const newOverdueRatio = msoAr > 0 ? round1((newOverdue / msoAr) * 100) : 0;
+      return {
+        ...r,
+        mso_cash_eok: newMsoCash,
+        total_cash_eok: newTotalCash,
+        overdue_30d_eok: newOverdue,
+        overdue_ratio_pct: newOverdueRatio,
+        runway_months: newRunway,
+      };
+    });
+
+    if (clone.forecastChart) {
+      clone.forecastChart = { ...clone.forecastChart, rows: clone.forecastRows };
+    }
+    const recomputed = computeSlide4CashSummary(clone.unitLabel || '억원', clone.cashArRows, clone.forecastRows);
+    clone.cashKpis = recomputed.cashKpis;
+    clone.whatIfMeta = {
+      active: true,
+      mktDeltaPctPts,
+      rampBoostPct,
+      arCollectionPct,
+      summary: `마케팅비율 ${mktDeltaPctPts >= 0 ? '+' : ''}${mktDeltaPctPts.toFixed(1)}%p · 신규점 램프업 ${rampBoostPct >= 0 ? '+' : ''}${rampBoostPct.toFixed(0)}% · 30일 연체 회수 ${arCollectionPct.toFixed(0)}%`,
+    };
+    return clone;
+  }
+
+  function buildExecutiveSnapshotSummary(model) {
+    const m = model || {};
+    const revRow = (m.summaryRows || []).find((r) => r.highlight) || (m.summaryRows || [])[0] || {};
+    const msoSumRow = (m.msoPlRows || []).find((r) => r.highlight || /합계/.test(String(r.brand || ''))) || {};
+    const cashSum = computeSlide4CashSummary(m.unitLabel || '억원', m.cashArRows, m.forecastRows);
+    const criticalBranches = (m.branchAlertRows || [])
+      .filter((r) => String(r.alert_level || '') === 'CRITICAL')
+      .map((r) => `${r.brand || ''}·${r.branch || ''}`.replace(/^·|·$/g, ''));
+
+    return {
+      reportMonth: String(m.reportMonth || ''),
+      capturedAt: new Date().toISOString().slice(0, 19).replace('T', ' '),
+      curRevEok: round1(revRow.cur_month || 0),
+      yoyPct: round1(revRow.yoy_pct || 0),
+      bpAttainPct: round1(revRow.bp_attain_pct || 0),
+      msoOpEok: round1(msoSumRow.mso_op || 0),
+      totalCashEok: round1(cashSum.cashTotalRow.total_cash_eok || 0),
+      overdue30dEok: round1(cashSum.cashTotalRow.overdue_30d_eok || 0),
+      runwayMonths: round1(cashSum.cashTotalRow.runway_months || 0),
+      criticalBranches,
+      forecastGapEok: round1(cashSum.fcGap || 0),
+    };
+  }
+
+  function diffExecutiveSnapshots(prevSnap, curSnap) {
+    if (!prevSnap || typeof prevSnap !== 'object' || !curSnap || typeof curSnap !== 'object') {
+      return {
+        hasPrev: false,
+        revDeltaEok: 0,
+        bpDeltaPctPts: 0,
+        cashDeltaEok: 0,
+        runwayDeltaMonths: 0,
+        newCritical: [],
+        resolvedCritical: [],
+      };
+    }
+    const prevSet = new Set(Array.isArray(prevSnap.criticalBranches) ? prevSnap.criticalBranches : []);
+    const curSet = new Set(Array.isArray(curSnap.criticalBranches) ? curSnap.criticalBranches : []);
+    return {
+      hasPrev: true,
+      prevReportMonth: String(prevSnap.reportMonth || ''),
+      revDeltaEok: round1(Number(curSnap.curRevEok || 0) - Number(prevSnap.curRevEok || 0)),
+      bpDeltaPctPts: round1(Number(curSnap.bpAttainPct || 0) - Number(prevSnap.bpAttainPct || 0)),
+      cashDeltaEok: round1(Number(curSnap.totalCashEok || 0) - Number(prevSnap.totalCashEok || 0)),
+      runwayDeltaMonths: round1(Number(curSnap.runwayMonths || 0) - Number(prevSnap.runwayMonths || 0)),
+      newCritical: Array.from(curSet).filter((b) => !prevSet.has(b)),
+      resolvedCritical: Array.from(prevSet).filter((b) => !curSet.has(b)),
+    };
+  }
+
+  function buildExecutiveAlertMarkdown(model) {
+    const m = model || {};
+    const snap = buildExecutiveSnapshotSummary(m);
+    const unit = m.unitLabel || '억원';
+    const alerts = (m.branchAlertRows || []).filter((r) => r.alert_level === 'CRITICAL' || r.alert_level === 'WARN');
+    const asks = m.decisionAsks || [];
+
+    const lines = [
+      `## [MOA 경영 브리프] ${m.reportMonth || ''} 병원·MSO 실적 및 의사결정 요약`,
+      `- 당월 매출: **${fmtNum(snap.curRevEok, 1)}${unit}** (YoY ${snap.yoyPct >= 0 ? '+' : ''}${fmtPct(snap.yoyPct, 1)}, BP 달성률 ${fmtPct(snap.bpAttainPct, 1)})`,
+      `- MSO 영업이익: **${fmtNum(snap.msoOpEok, 1)}${unit}** · 총현금 **${fmtNum(snap.totalCashEok, 1)}${unit}** (Runway ${fmtNum(snap.runwayMonths, 1)}개월 · 30일 연체 ${fmtNum(snap.overdue30dEok, 1)}${unit})`,
+    ];
+    if (m.whatIfMeta?.active && m.whatIfMeta.summary) {
+      lines.push(`- 적용 시뮬레이션(What-If): ${m.whatIfMeta.summary}`);
+    }
+    lines.push('');
+    lines.push('### 1. 이상 징후 경보 지점');
+    if (alerts.length === 0) {
+      lines.push('- CRITICAL/WARN 경보 지점 없음');
+    } else {
+      for (const a of alerts.slice(0, 8)) {
+        lines.push(`- **[${a.alert_level}] ${a.brand} · ${a.branch}**: ${fmtNum(a.cur_rev_eok, 1)}${unit} (YoY ${fmtPct(a.yoy_pct, 1)}, MKT ${fmtPct(a.mkt_ratio_pct, 1)}) — ${a.alert_reason || ''}`);
+      }
+    }
+    lines.push('');
+    lines.push('### 2. 대표 의사결정 요청 (Decision Ask)');
+    for (const d of asks) {
+      lines.push(`- **[${d.priority || 'P2'}] ${d.topic || ''}** (${d.owner || '기획실'}): ${d.ask || ''}`);
+    }
+    return lines.join('\n');
   }
 
   function generateExecutiveReportHtml(modelInput) {
@@ -2862,16 +3047,22 @@
     const gapBannerHtml = (m.dataGapNotes || []).length
       ? `<div class="gap-banner"><strong>원천 연동 Gap 안내:</strong> ${m.dataGapNotes.map((g) => escapeHtmlText(g)).join(' · ')}</div>`
       : '';
+    const whatIfBannerHtml = m.whatIfMeta?.active
+      ? `<div class="gap-banner"><strong>What-If 민감도 시뮬레이션 적용:</strong> ${escapeHtmlText(m.whatIfMeta.summary || '')}</div>`
+      : '';
+    const dqTotal = (m.dqResults || []).length;
+    const dqPass = (m.dqResults || []).filter((d) => d.passed).length;
+    const lineageText = `DQ ${dqPass}/${dqTotal} 통과 · ${m.whatIfMeta?.active ? 'What-If 시뮬레이션' : '실측/표준 집계'}`;
 
     return [
       '<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8">',
       `<title>${escapeHtmlText(m.title)}</title>`,
       '<style>',
-      '@page{size:A4 landscape;margin:10mm}',
+      '@page{size:A4 landscape;margin:8mm}',
       '*{box-sizing:border-box}body{margin:0;padding:18px;background:#eef2f7;color:#111827;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;line-height:1.4}',
-      '.slide{background:#ffffff;max-width:1180px;margin:0 auto 20px auto;padding:22px 26px;border-radius:10px;box-shadow:0 4px 18px rgba(15,23,42,.08);page-break-after:always}',
+      '.slide{background:#ffffff;max-width:1180px;margin:0 auto 20px auto;padding:22px 26px;border-radius:10px;box-shadow:0 4px 18px rgba(15,23,42,.08);page-break-after:always;overflow-x:auto}',
       '.slide:last-of-type{page-break-after:auto}',
-      '.hd{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2px solid #132f54;padding-bottom:10px;margin-bottom:14px}',
+      '.hd{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap;border-bottom:2px solid #132f54;padding-bottom:10px;margin-bottom:14px}',
       '.hd h1{margin:0;font-size:21px;color:#132f54;letter-spacing:-0.02em}',
       '.hd .sub{margin:3px 0 0;font-size:12px;color:#475569}',
       '.hd .meta{text-align:right;font-size:11.5px;color:#475569}',
@@ -2890,7 +3081,7 @@
       '.chart-card{border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#ffffff}',
       '.chart-card h3{margin:0;padding:6px 10px;background:#132f54;color:#ffffff;font-size:12px;text-align:center}',
       '.comm-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}',
-      '.comm-box{border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;background:#f8fafc;font-size:11.5px}',
+      '.comm-box{border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;background:#f8fafc;font-size:11.5px;overflow-x:auto}',
       '.comm-box h4{margin:0 0 6px;font-size:12.5px;color:#132f54}',
       '.comm-box ul{margin:0;padding-left:16px}.comm-box li{margin-bottom:4px}',
       '.sec-title{margin:12px 0 6px;font-size:14px;color:#132f54;border-left:4px solid #132f54;padding-left:8px}',
@@ -2903,12 +3094,13 @@
       '.decision-line{margin:3px 0;color:#334155}',
       '.decision-ask{margin:5px 0 0;color:#132f54;font-weight:700}',
       '.gap-banner{font-size:11px;color:#92400e;background:#fffbeb;border:1px solid #fcd34d;border-radius:6px;padding:7px 10px;margin-bottom:10px}',
-      '@media(max-width:900px){.decision-grid{grid-template-columns:1fr}}',
+      '@media(max-width:900px){.decision-grid,.charts-grid,.comm-grid{grid-template-columns:1fr}.kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}',
+      '@media(max-width:720px){body{padding:8px}.slide{padding:14px 12px}.kpi-grid{grid-template-columns:1fr}.hd .meta{text-align:left}}',
       '.slide-nav{max-width:1180px;margin:0 auto 12px auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap}',
       '.slide-nav button{border:1px solid #cbd5e1;background:#ffffff;color:#1e293b;padding:6px 12px;border-radius:999px;font-size:12px;font-weight:700;cursor:pointer}',
       '.slide-nav button.is-active{background:#132f54;border-color:#132f54;color:#ffffff}',
       '.slide.is-hidden{display:none}',
-      '@media print{body{background:#fff;padding:0}.slide-nav{display:none}.slide{box-shadow:none;margin:0;padding:10px 14px;border-radius:0}.slide.is-hidden{display:block !important}}',
+      '@media print{body{background:#fff;padding:0}.slide-nav{display:none}.slide{box-shadow:none;margin:0;padding:8px 12px;border-radius:0}.slide.is-hidden{display:block !important}}',
       '</style></head><body>',
       '<nav class="slide-nav" aria-label="슬라이드 전환">',
       '<button type="button" data-slide="1">Slide 1 · 경영실적</button>',
@@ -2918,7 +3110,7 @@
       '<button type="button" data-slide="all">전체 보기 (1~4)</button>',
       '</nav>',
       '<section class="slide" id="slide-1" data-label="1. 병원·MSO 경영실적 요약">',
-      `<div class="hd"><div><h1>${escapeHtmlText(m.title)}</h1><p class="sub">실적보고 – 병원 및 MSO 재무·운영 KPI 요약 (단위: ${escapeHtmlText(m.unitLabel)})</p></div><div class="meta"><div>보고 기준월: <strong>${escapeHtmlText(m.reportMonth)}</strong></div><div>생성: ${escapeHtmlText(m.generatedAt)}</div></div></div>`,
+      `<div class="hd"><div><h1>${escapeHtmlText(m.title)}</h1><p class="sub">실적보고 – 병원 및 MSO 재무·운영 KPI 요약 (단위: ${escapeHtmlText(m.unitLabel)})</p></div><div class="meta"><div>보고 기준월: <strong>${escapeHtmlText(m.reportMonth)}</strong></div><div>${escapeHtmlText(lineageText)} · ${escapeHtmlText(m.generatedAt)}</div></div></div>`,
       `<div class="kpi-grid">${kpiCardsHtml}</div>`,
       '<table><thead><tr><th rowspan="2">항목</th><th colspan="3">당월 실적 (Monthly)</th><th colspan="3">연간 누적 (YTD)</th><th colspan="3">연간 전망 vs 사업계획(BP)</th></tr>',
       '<tr><th>당월</th><th>전년동월</th><th class="col-yoy">YoY</th><th>당년 YTD</th><th>전년 YTD</th><th class="col-yoy">YoY</th><th>연환산</th><th>목표(BP)</th><th>달성률</th></tr></thead>',
@@ -2951,6 +3143,7 @@
       '</section>',
       '<section class="slide" id="slide-4" data-label="4. 현금·미수 · 3개월 예측 · 의사결정">',
       `<div class="hd"><div><h1>현금·미수 · 향후 3개월 예측 &amp; 대표 의사결정 안건</h1><p class="sub">IBCS Rolling Forecast(실적 vs 예측 vs BP) · 현금/정산 리스크 · Minto 결론 우선 안건</p></div><div class="meta"><div>보고 기준월: <strong>${escapeHtmlText(m.reportMonth)}</strong></div><div>Minto Pyramid · IBCS Standard</div></div></div>`,
+      whatIfBannerHtml,
       gapBannerHtml,
       `<div class="kpi-grid">${cashKpisHtml}</div>`,
       '<div class="charts-grid">',
@@ -2991,6 +3184,10 @@
     applyMaestroContractMapping,
     validateMaestroContract,
     buildExecutiveReportModel,
+    simulateExecutiveWhatIf,
+    buildExecutiveSnapshotSummary,
+    diffExecutiveSnapshots,
+    buildExecutiveAlertMarkdown,
     generateExecutiveReportHtml,
     buildSmartRecipes,
     buildGuidedGroupQuery,
