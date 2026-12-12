@@ -192,13 +192,19 @@ pub fn extract_client_ip(
         {
             return Some(cf_ip);
         }
-        if let Some(xff_ip) = headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.split(',').next())
-            .and_then(|s| s.trim().parse::<IpAddr>().ok())
-        {
-            return Some(xff_ip);
+        if let Some(xff_raw) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+            let mut last_valid: Option<IpAddr> = None;
+            for part in xff_raw.rsplit(',') {
+                if let Ok(ip) = part.trim().parse::<IpAddr>() {
+                    last_valid = Some(ip);
+                    if !trusted_proxies.iter().any(|p| p == &ip) {
+                        return Some(ip);
+                    }
+                }
+            }
+            if let Some(ip) = last_valid {
+                return Some(ip);
+            }
         }
     }
     Some(peer)
@@ -774,5 +780,17 @@ mod tests {
         assert!(http_cookie.contains("tbox_session=tok123"));
         assert!(http_cookie.contains("Max-Age=28800"));
         assert!(!http_cookie.contains("Secure"));
+    }
+
+    #[test]
+    fn extract_client_ip_picks_rightmost_untrusted_xff_hop() {
+        let mut h = HeaderMap::new();
+        h.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("1.2.3.4, 198.51.100.7, 127.0.0.1"),
+        );
+        let trusted = vec!["127.0.0.1".parse::<IpAddr>().unwrap()];
+        let resolved = extract_client_ip(&h, Some("127.0.0.1".parse().unwrap()), &trusted);
+        assert_eq!(resolved, Some("198.51.100.7".parse().unwrap()));
     }
 }

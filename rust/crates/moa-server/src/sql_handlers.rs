@@ -1189,6 +1189,9 @@ pub async fn patch_sql_glossary(
         .as_deref()
         .map(str::trim)
         .unwrap_or(existing.code.as_str());
+    if code.chars().count() > 80 {
+        return json_err(StatusCode::BAD_REQUEST, "코드는 80자 이하여야 합니다");
+    }
     let domain = input
         .domain
         .as_deref()
@@ -1202,15 +1205,24 @@ pub async fn patch_sql_glossary(
         .as_deref()
         .map(str::trim)
         .unwrap_or(existing.definition.as_str());
+    if definition.chars().count() > 4000 {
+        return json_err(StatusCode::BAD_REQUEST, "정의는 4000자 이하여야 합니다");
+    }
     let formula_sql = input
         .formula_sql
         .as_deref()
         .unwrap_or(existing.formula_sql.as_str());
+    if formula_sql.chars().count() > 20000 {
+        return json_err(StatusCode::BAD_REQUEST, "계산식 SQL은 20,000자 이하여야 합니다");
+    }
     let owner_note = input
         .owner_note
         .as_deref()
         .map(str::trim)
         .unwrap_or(existing.owner_note.as_str());
+    if owner_note.chars().count() > 1000 {
+        return json_err(StatusCode::BAD_REQUEST, "비고는 1000자 이하여야 합니다");
+    }
     let (visibility, team_id) = match resolve_team_scope(
         &state,
         &sess.user,
@@ -1244,7 +1256,22 @@ pub async fn patch_sql_glossary(
         )
         .await
     {
-        Ok(g) => no_store_json(StatusCode::OK, json!({ "glossary": g })),
+        Ok(g) => {
+            write_sql_audit(
+                &state,
+                &ctx,
+                &sess.user,
+                "sql.glossary.update",
+                Some("sql_glossary"),
+                Some(g.id),
+                Some(&g.term),
+                "allow",
+                Some(&json!({ "domain": g.domain, "visibility": g.visibility })),
+                &format!("KPI/용어 수정: {}", g.term),
+            )
+            .await;
+            no_store_json(StatusCode::OK, json!({ "glossary": g }))
+        }
         Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "KPI 수정 실패"),
     }
 }
@@ -1283,7 +1310,22 @@ pub async fn delete_sql_glossary(
         return json_err(StatusCode::FORBIDDEN, "삭제 권한이 없습니다");
     }
     match state.db.archive_sql_glossary(existing.id, sess.user.id).await {
-        Ok(true) => no_store_json(StatusCode::OK, json!({ "ok": true })),
+        Ok(true) => {
+            write_sql_audit(
+                &state,
+                &ctx,
+                &sess.user,
+                "sql.glossary.archive",
+                Some("sql_glossary"),
+                Some(existing.id),
+                Some(&existing.term),
+                "allow",
+                None,
+                &format!("KPI/용어 보관: {}", existing.term),
+            )
+            .await;
+            no_store_json(StatusCode::OK, json!({ "ok": true }))
+        }
         _ => json_err(StatusCode::INTERNAL_SERVER_ERROR, "삭제 실패"),
     }
 }
@@ -1457,6 +1499,9 @@ pub async fn patch_sql_pipeline(
         .as_deref()
         .map(str::trim)
         .unwrap_or(existing.description.as_str());
+    if description.chars().count() > 2000 {
+        return json_err(StatusCode::BAD_REQUEST, "설명은 2000자 이하여야 합니다");
+    }
     let dag_json = input.dag_json.unwrap_or_else(|| existing.dag_json.clone());
     if dag_json.to_string().len() > 262144 {
         return json_err(StatusCode::BAD_REQUEST, "DAG 크기는 256KiB 이하여야 합니다");
@@ -1494,7 +1539,22 @@ pub async fn patch_sql_pipeline(
         )
         .await
     {
-        Ok(p) => no_store_json(StatusCode::OK, json!({ "pipeline": p })),
+        Ok(p) => {
+            write_sql_audit(
+                &state,
+                &ctx,
+                &sess.user,
+                "sql.pipeline.update",
+                Some("sql_pipeline"),
+                Some(p.id),
+                Some(&p.title),
+                "allow",
+                Some(&json!({ "visibility": p.visibility })),
+                &format!("SQL 파이프라인 수정: {}", p.title),
+            )
+            .await;
+            no_store_json(StatusCode::OK, json!({ "pipeline": p }))
+        }
         Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "파이프라인 수정 실패"),
     }
 }
@@ -1533,7 +1593,22 @@ pub async fn delete_sql_pipeline(
         return json_err(StatusCode::FORBIDDEN, "삭제 권한이 없습니다");
     }
     match state.db.archive_sql_pipeline(existing.id, sess.user.id).await {
-        Ok(true) => no_store_json(StatusCode::OK, json!({ "ok": true })),
+        Ok(true) => {
+            write_sql_audit(
+                &state,
+                &ctx,
+                &sess.user,
+                "sql.pipeline.archive",
+                Some("sql_pipeline"),
+                Some(existing.id),
+                Some(&existing.title),
+                "allow",
+                None,
+                &format!("SQL 파이프라인 보관: {}", existing.title),
+            )
+            .await;
+            no_store_json(StatusCode::OK, json!({ "ok": true }))
+        }
         _ => json_err(StatusCode::INTERNAL_SERVER_ERROR, "삭제 실패"),
     }
 }

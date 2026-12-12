@@ -11,6 +11,8 @@ use hmac::{Hmac, Mac};
 use serde_json::json;
 use sha2::Sha256;
 
+use moa_core::authz::ROLE_GUEST;
+
 use crate::middleware::{
     check_consent_gate, check_forced_gate, parse_design_prefs, redirect_found,
     resolve_session_with_ip, RequestContext,
@@ -117,6 +119,35 @@ pub fn inject_design_attrs_into_html(body: &[u8], design_attrs: &str) -> Vec<u8>
     }
 }
 
+fn expected_app_origin(app_url: &str) -> String {
+    let trimmed = app_url.trim().trim_end_matches('/');
+    if let Some(rest) = trimmed.strip_prefix("https://") {
+        let host = rest.split(&['/', '?', '#'][..]).next().unwrap_or("");
+        format!("https://{host}").to_ascii_lowercase()
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        let host = rest.split(&['/', '?', '#'][..]).next().unwrap_or("");
+        format!("http://{host}").to_ascii_lowercase()
+    } else {
+        trimmed.to_ascii_lowercase()
+    }
+}
+
+pub fn is_same_origin_request(headers: &HeaderMap, app_url: &str) -> bool {
+    if let Some(sfs) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+        let low = sfs.trim().to_ascii_lowercase();
+        if !low.is_empty() && !matches!(low.as_str(), "same-origin" | "none") {
+            return false;
+        }
+    }
+    if let Some(origin) = headers.get("origin").and_then(|v| v.to_str().ok()) {
+        let orig_low = origin.trim().trim_end_matches('/').to_ascii_lowercase();
+        if orig_low != expected_app_origin(app_url) {
+            return false;
+        }
+    }
+    true
+}
+
 pub async fn erp_root_redirect() -> Response {
     redirect_found("/erp/")
 }
@@ -151,6 +182,29 @@ pub async fn proxy_erp(
         }
         return redirect_found("/tbox/login?to=erp");
     };
+    if sess.user.role == ROLE_GUEST {
+        if is_api {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "게스트 계정은 ERP에 접근할 수 없습니다" })),
+            )
+                .into_response();
+        }
+        return (
+            StatusCode::FORBIDDEN,
+            "<!DOCTYPE html><html lang=\"ko\"><body><p>게스트 계정은 ERP에 접근할 수 없습니다.</p></body></html>",
+        )
+            .into_response();
+    }
+    if !matches!(parts.method.as_str(), "GET" | "HEAD" | "OPTIONS")
+        && !is_same_origin_request(&headers, &state.config.app_url)
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "교차 출처(Cross-Origin) 요청이 거부되었습니다" })),
+        )
+            .into_response();
+    }
 
     let route_pattern = format!("{} /erp{}", parts.method, stripped_path);
     if let Some(blocked) =
@@ -412,5 +466,21 @@ mod tests {
 
         let non_html = b"body { color: #000; }";
         assert_eq!(inject_design_attrs_into_html(non_html, attrs), non_html);
+    }
+
+    #[test]
+    fn enforces_same_origin_on_erp_mutations() {
+        let mut ok_h = HeaderMap::new();
+        ok_h.insert("origin", HeaderValue::from_static("https://moa.qaredi.com"));
+        ok_h.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        assert!(is_same_origin_request(&ok_h, "https://moa.qaredi.com"));
+
+        let mut evil_origin = HeaderMap::new();
+        evil_origin.insert("origin", HeaderValue::from_static("https://evil.example"));
+        assert!(!is_same_origin_request(&evil_origin, "https://moa.qaredi.com"));
+
+        let mut cross_site = HeaderMap::new();
+        cross_site.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert!(!is_same_origin_request(&cross_site, "https://moa.qaredi.com"));
     }
 }

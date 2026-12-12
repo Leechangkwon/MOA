@@ -226,7 +226,7 @@
     }
     var verNo = app.activeVersion.version_no;
     var kind = app.activeVersion.file_kind;
-    var verKey = String(verNo) + ':' + kind + ':' + String(app.htmlNonce);
+    var verKey = String(verNo) + ':' + kind + ':' + String(page.page_no) + ':' + String(app.htmlNonce);
 
     if (page.image_rel_path) {
       app.iframeEl = null;
@@ -253,7 +253,7 @@
       app.underlayWrap.replaceChildren();
       var frame = document.createElement('iframe');
       frame.className = 'review-underlay-iframe';
-      frame.setAttribute('sandbox', 'allow-scripts');
+      frame.setAttribute('sandbox', '');
       frame.setAttribute('referrerpolicy', 'no-referrer');
       frame.setAttribute('title', app.doc.title || 'HTML 슬라이드 미리보기');
       frame.src =
@@ -261,7 +261,9 @@
         encodeURIComponent(DOC_ID) +
         '/versions/' +
         String(verNo) +
-        '/raw-html?r=' +
+        '/raw-html?page=' +
+        String(page.page_no) +
+        '&r=' +
         String(app.htmlNonce);
       app.iframeEl = frame;
       app.iframeVersionKey = verKey;

@@ -58,16 +58,29 @@ use crate::middleware::{
 use crate::review_engine::{
     apply_html_block_edits, atomic_write_review_file, build_review_report_outputs,
     extract_html_page_blocks, is_valid_review_status, is_valid_visibility,
-    prepare_review_version_files, safe_review_resolve, sanitize_review_elements_batch,
-    sha256_bytes_hex, validate_review_upload, HtmlBlockPatchInput, MAX_REVIEW_UPLOAD_BYTES,
+    prepare_review_version_files, render_single_html_slide, safe_review_resolve,
+    sanitize_review_elements_batch, sanitize_uploaded_html, sha256_bytes_hex,
+    validate_review_upload, HtmlBlockPatchInput, MAX_REVIEW_UPLOAD_BYTES,
 };
 use crate::router::{no_store_html, to_page_user, AppState};
 
 type HmacSha256 = Hmac<Sha256>;
 
-const REVIEW_BOARD_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'";
+fn review_board_csp(app_url: &str) -> String {
+    let trimmed = app_url.trim().trim_end_matches('/');
+    let ws_origin = if let Some(host) = trimmed.strip_prefix("https://") {
+        format!("'self' wss://{host}")
+    } else if let Some(host) = trimmed.strip_prefix("http://") {
+        format!("'self' ws://{host}")
+    } else {
+        "'self'".to_string()
+    };
+    format!(
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; connect-src {ws_origin}; frame-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'"
+    )
+}
 
-const RAW_HTML_SANDBOX_CSP: &str = "sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline' data:; img-src data:; font-src data:; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; frame-ancestors 'self'";
+const RAW_HTML_SANDBOX_CSP: &str = "sandbox; default-src 'none'; style-src 'unsafe-inline' data:; img-src data:; font-src data:; script-src 'none'; connect-src 'none'; form-action 'none'; frame-ancestors 'self'";
 
 fn json_err(status: StatusCode, msg: &str) -> Response {
     let mut res = (status, Json(json!({ "error": msg }))).into_response();
@@ -474,10 +487,9 @@ pub async fn review_board_page(
         &body,
     );
     let mut res = no_store_html(StatusCode::OK, html);
-    res.headers_mut().insert(
-        CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(REVIEW_BOARD_CSP),
-    );
+    if let Ok(hv) = HeaderValue::from_str(&review_board_csp(&state.config.app_url)) {
+        res.headers_mut().insert(CONTENT_SECURITY_POLICY, hv);
+    }
     res
 }
 
@@ -1228,11 +1240,17 @@ pub async fn post_review_version(
     no_store_json(StatusCode::CREATED, json!({ "version": ver_row }))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct RawHtmlQuery {
+    pub page: Option<i32>,
+}
+
 pub async fn get_review_raw_html(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
     headers: HeaderMap,
     Path((doc_id, ver)): Path<(String, i32)>,
+    Query(q): Query<RawHtmlQuery>,
 ) -> Response {
     let sess = match require_gated_api_session(
         &state,
@@ -1259,9 +1277,20 @@ pub async fn get_review_raw_html(
     let Ok(path) = safe_review_resolve(&state.config.storage_dir, &ver_row.stored_rel_path) else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "저장 경로 오류");
     };
-    let Ok(bytes) = tokio::fs::read(&path).await else {
+    let Ok(raw_bytes) = tokio::fs::read(&path).await else {
         return json_err(StatusCode::NOT_FOUND, "HTML 원본을 읽을 수 없습니다");
     };
+
+    let sliced = raw_bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&raw_bytes);
+    let Ok(html_src) = std::str::from_utf8(sliced) else {
+        return json_err(StatusCode::BAD_REQUEST, "UTF-8 HTML이 아닙니다");
+    };
+    let sanitized = sanitize_uploaded_html(html_src);
+    let rendered = match q.page {
+        Some(p) if p >= 1 => render_single_html_slide(&sanitized, p),
+        _ => sanitized,
+    };
+    let bytes = rendered.into_bytes();
 
     let len = bytes.len();
     let mut res = Response::new(Body::from(bytes));
@@ -1369,8 +1398,17 @@ pub async fn get_review_version_download(
     let Ok(path) = safe_review_resolve(&state.config.storage_dir, &ver_row.stored_rel_path) else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "저장 경로 오류");
     };
-    let Ok(bytes) = tokio::fs::read(&path).await else {
+    let Ok(raw_bytes) = tokio::fs::read(&path).await else {
         return json_err(StatusCode::NOT_FOUND, "파일을 읽을 수 없습니다");
+    };
+    let bytes = if ver_row.file_kind == "html" {
+        let sliced = raw_bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&raw_bytes);
+        match std::str::from_utf8(sliced) {
+            Ok(txt) => sanitize_uploaded_html(txt).into_bytes(),
+            Err(_) => raw_bytes,
+        }
+    } else {
+        raw_bytes
     };
 
     let len = bytes.len();
@@ -2276,6 +2314,27 @@ pub async fn delete_review_comment(
     if target.archived_at.is_some() {
         return json_err(StatusCode::NOT_FOUND, "보관된 문서입니다");
     }
+    let synthetic_doc = ReviewDocRow {
+        id: target.doc_id,
+        public_id: target.doc_public_id,
+        title: String::new(),
+        description: String::new(),
+        visibility: target.visibility.clone(),
+        team_id: target.team_id,
+        team_name: None,
+        source_kind: String::new(),
+        source_ref: None,
+        current_version: 1,
+        created_by: target.doc_created_by,
+        owner_username: String::new(),
+        owner_display_name: None,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+        archived_at: target.archived_at,
+    };
+    if !can_edit_doc(&sess.user, &synthetic_doc) {
+        return json_err(StatusCode::FORBIDDEN, "코멘트를 삭제할 권한이 없습니다");
+    }
     if target.author_id != sess.user.id
         && target.doc_created_by != sess.user.id
         && !can_admin(&sess.user.role)
@@ -2283,7 +2342,23 @@ pub async fn delete_review_comment(
         return json_err(StatusCode::FORBIDDEN, "코멘트를 삭제할 권한이 없습니다");
     }
     match state.db.delete_review_comment(cid).await {
-        Ok(true) => no_store_json(StatusCode::OK, json!({ "deleted": true })),
+        Ok(true) => {
+            write_review_audit(
+                &state,
+                &ctx,
+                &sess.user,
+                "review.comment.delete",
+                Some("review_comment"),
+                Some(cid),
+                None,
+                "allow",
+                None,
+                Some(&json!({ "doc_id": target.doc_public_id })),
+                "문서 리뷰 페이지 코멘트 삭제",
+            )
+            .await;
+            no_store_json(StatusCode::OK, json!({ "deleted": true }))
+        }
         _ => json_err(StatusCode::NOT_FOUND, "코멘트를 찾을 수 없습니다"),
     }
 }

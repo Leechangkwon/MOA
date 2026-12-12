@@ -283,14 +283,39 @@ pub fn validate_review_upload(
                 return Err("PPTX 내부 항목 수가 너무 많습니다");
             }
             let mut has_presentation = false;
+            let mut total_uncompressed: u64 = 0;
             for i in 0..zip.len() {
-                let entry = zip.by_index(i).map_err(|_| "PPTX 항목을 읽을 수 없습니다")?;
-                let ename = entry.name();
+                let mut entry = zip.by_index(i).map_err(|_| "PPTX 항목을 읽을 수 없습니다")?;
+                let ename = entry.name().to_string();
+                let ename_low = ename.to_ascii_lowercase();
                 if ename.starts_with('/') || ename.starts_with('\\') || ename.contains("..") {
                     return Err("PPTX 경로가 올바르지 않습니다");
                 }
-                if ename == "ppt/presentation.xml" {
+                if ename_low.contains("vbaproject.bin") || ename_low.ends_with(".vba") {
+                    return Err("매크로가 포함된 PPTX 파일은 업로드할 수 없습니다");
+                }
+                let esize = entry.size();
+                if esize > 64 * 1024 * 1024 {
+                    return Err("PPTX 내부 단일 항목 크기가 허용 한도를 초과했습니다");
+                }
+                total_uncompressed = total_uncompressed.saturating_add(esize);
+                if total_uncompressed > 150 * 1024 * 1024 {
+                    return Err("PPTX 압축 해제 크기가 허용 한도를 초과했습니다");
+                }
+                if ename_low == "ppt/presentation.xml" {
                     has_presentation = true;
+                }
+                if ename_low.ends_with(".rels") {
+                    let mut rel_xml = String::new();
+                    let _ = entry.by_ref().take(256 * 1024).read_to_string(&mut rel_xml);
+                    let rel_low = rel_xml.to_ascii_lowercase();
+                    if rel_low.contains("targetmode=\"external\"")
+                        && (rel_low.contains("file:")
+                            || rel_low.contains("smb:")
+                            || rel_low.contains("\\\\\\\\"))
+                    {
+                        return Err("외부 로컬 경로 참조가 포함된 PPTX는 업로드할 수 없습니다");
+                    }
                 }
             }
             if !has_presentation {
@@ -634,6 +659,277 @@ pub fn extract_html_pages(html: &str) -> Vec<ExtractedPage> {
         });
     }
     out
+}
+
+fn is_dangerous_uri_val(raw_val: &str) -> bool {
+    let compact: String = decode_basic_entities(raw_val)
+        .chars()
+        .filter(|c| !c.is_whitespace() && !c.is_control())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if compact.starts_with("javascript:") || compact.starts_with("vbscript:") {
+        return true;
+    }
+    if compact.starts_with("data:") {
+        return !(compact.starts_with("data:image/") || compact.starts_with("data:font/"));
+    }
+    false
+}
+
+fn sanitize_open_tag(tag_name: &str, attr_slice: &str, self_close: bool) -> String {
+    let mut out = String::with_capacity(tag_name.len() + attr_slice.len() + 4);
+    out.push('<');
+    out.push_str(tag_name);
+
+    let bytes = attr_slice.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let name_start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'/'
+        {
+            i += 1;
+        }
+        let attr_name = attr_slice[name_start..i].trim();
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let mut raw_val: Option<&str> = None;
+        let mut val_quoted: Option<&str> = None;
+        if i < bytes.len() && bytes[i] == b'=' {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                let q = bytes[i];
+                let q_start = i;
+                i += 1;
+                let v_start = i;
+                while i < bytes.len() && bytes[i] != q {
+                    i += 1;
+                }
+                raw_val = Some(&attr_slice[v_start..i]);
+                if i < bytes.len() && bytes[i] == q {
+                    i += 1;
+                }
+                val_quoted = Some(&attr_slice[q_start..i]);
+            } else {
+                let v_start = i;
+                while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                raw_val = Some(&attr_slice[v_start..i]);
+            }
+        }
+        if attr_name.is_empty() || attr_name == "/" {
+            continue;
+        }
+        let attr_low = attr_name.to_ascii_lowercase();
+        if attr_low.starts_with("on") || attr_low == "srcdoc" {
+            continue;
+        }
+        let is_uri_attr = matches!(
+            attr_low.as_str(),
+            "href" | "src" | "xlink:href" | "action" | "formaction" | "poster" | "data"
+        );
+        if is_uri_attr {
+            if let Some(v) = raw_val {
+                if is_dangerous_uri_val(v) {
+                    continue;
+                }
+            }
+        }
+        out.push(' ');
+        out.push_str(attr_name);
+        if let Some(vq) = val_quoted {
+            out.push('=');
+            out.push_str(vq);
+        } else if let Some(v) = raw_val {
+            out.push('=');
+            out.push('"');
+            out.push_str(&escape_html(v));
+            out.push('"');
+        }
+    }
+    if self_close {
+        out.push_str("/>");
+    } else {
+        out.push('>');
+    }
+    out
+}
+
+/// Strips active script tags, event handlers (`on*`), `srcdoc`, dangerous URIs, and
+/// nested frame/plugin elements from user-uploaded HTML before sandbox serving or download.
+pub fn sanitize_uploaded_html(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    let mut out = String::with_capacity(raw.len());
+    let mut pos = 0usize;
+
+    while pos < raw.len() {
+        let Some(rel) = raw[pos..].find('<') else {
+            out.push_str(&raw[pos..]);
+            break;
+        };
+        let lt = pos + rel;
+        out.push_str(&raw[pos..lt]);
+
+        if lower[lt..].starts_with("<!--") {
+            if let Some(end_rel) = lower[lt + 4..].find("-->") {
+                pos = lt + 4 + end_rel + 3;
+            } else {
+                break;
+            }
+            continue;
+        }
+
+        if lower[lt..].starts_with("<!") || lower[lt..].starts_with("<?") {
+            if let Some(gt) = find_tag_close(raw, lt + 2) {
+                if lower[lt..].starts_with("<!doctype") {
+                    out.push_str(&raw[lt..=gt]);
+                }
+                pos = gt + 1;
+            } else {
+                break;
+            }
+            continue;
+        }
+
+        let is_close = raw.as_bytes().get(lt + 1) == Some(&b'/');
+        let name_start = lt + if is_close { 2 } else { 1 };
+        let mut name_end = name_start;
+        let bytes = raw.as_bytes();
+        while name_end < bytes.len()
+            && (bytes[name_end].is_ascii_alphanumeric()
+                || matches!(bytes[name_end], b'-' | b'_' | b':'))
+        {
+            name_end += 1;
+        }
+        if name_end == name_start {
+            out.push_str("&lt;");
+            pos = lt + 1;
+            continue;
+        }
+        let tag_name = &raw[name_start..name_end];
+        let tag_low = &lower[name_start..name_end];
+        let Some(gt) = find_tag_close(raw, name_end) else {
+            break;
+        };
+
+        if matches!(
+            tag_low,
+            "script" | "iframe" | "object" | "applet" | "foreignobject"
+        ) {
+            if is_close {
+                pos = gt + 1;
+                continue;
+            }
+            let close_pat = format!("</{tag_low}");
+            if let Some(close_rel) = lower[gt + 1..].find(&close_pat) {
+                let close_start = gt + 1 + close_rel;
+                if let Some(close_gt) = find_tag_close(raw, close_start + close_pat.len()) {
+                    pos = close_gt + 1;
+                    continue;
+                }
+            }
+            break;
+        }
+
+        if matches!(tag_low, "embed" | "base") {
+            pos = gt + 1;
+            continue;
+        }
+
+        if !is_close && tag_low == "meta" && lower[lt..=gt].contains("refresh") {
+            pos = gt + 1;
+            continue;
+        }
+
+        if is_close {
+            out.push_str("</");
+            out.push_str(tag_name);
+            out.push('>');
+            pos = gt + 1;
+            continue;
+        }
+
+        if tag_low == "style" {
+            let mut attr_slice = &raw[name_end..gt];
+            let self_close = attr_slice.trim_end().ends_with('/');
+            if self_close {
+                attr_slice = attr_slice.trim_end().strip_suffix('/').unwrap_or(attr_slice);
+            }
+            out.push_str(&sanitize_open_tag(tag_name, attr_slice, self_close));
+            if !self_close {
+                if let Some(end_rel) = lower[gt + 1..].find("</style>") {
+                    let css_body = &raw[gt + 1..gt + 1 + end_rel];
+                    let css_low = &lower[gt + 1..gt + 1 + end_rel];
+                    if css_low.contains("expression(") || css_low.contains("-moz-binding") {
+                        out.push_str("/* blocked unsafe css */");
+                    } else {
+                        out.push_str(css_body);
+                    }
+                    out.push_str("</style>");
+                    pos = gt + 1 + end_rel + "</style>".len();
+                    continue;
+                }
+            }
+            pos = gt + 1;
+            continue;
+        }
+
+        let mut attr_slice = &raw[name_end..gt];
+        let self_close = attr_slice.trim_end().ends_with('/');
+        if self_close {
+            attr_slice = attr_slice.trim_end().strip_suffix('/').unwrap_or(attr_slice);
+        }
+        out.push_str(&sanitize_open_tag(tag_name, attr_slice, self_close));
+        pos = gt + 1;
+    }
+
+    out
+}
+
+/// Extracts `<head>` styles and a single 1-based `<section class="slide">` slice so
+/// `/review/` can switch HTML slides purely server-side without `allow-scripts`.
+pub fn render_single_html_slide(sanitized_html: &str, page_no: i32) -> String {
+    let ranges = page_ranges_for_html(sanitized_html);
+    if page_no < 1 || (page_no as usize) > ranges.len() {
+        return sanitized_html.to_string();
+    }
+    let (start, end) = ranges[(page_no - 1) as usize];
+    let lower = sanitized_html.to_ascii_lowercase();
+    if let (Some(hs), Some(he)) = (lower.find("<head"), lower.find("</head>")) {
+        if he > hs {
+            let head_slice = &sanitized_html[hs..he + "</head>".len()];
+            return format!(
+                "<!DOCTYPE html><html lang=\"ko\">{head_slice}<body>{}</body></html>",
+                &sanitized_html[start..end]
+            );
+        }
+    }
+    if let (Some(ss), Some(se)) = (lower.find("<style"), lower.find("</style>")) {
+        if se > ss {
+            return format!(
+                "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\">{}</head><body>{}</body></html>",
+                &sanitized_html[ss..se + "</style>".len()],
+                &sanitized_html[start..end]
+            );
+        }
+    }
+    format!(
+        "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\"></head><body>{}</body></html>",
+        &sanitized_html[start..end]
+    )
 }
 
 fn is_leaf_editable_inner(inner: &str) -> bool {
@@ -1680,5 +1976,51 @@ mod tests {
         let mut bad_col = good;
         bad_col["strokeColor"] = json!("javascript:alert(1)");
         assert!(sanitize_review_element(&bad_col).is_err());
+    }
+
+    #[test]
+    fn sanitizes_uploaded_html_and_slices_single_slide() {
+        let dirty = r#"<!doctype html><html><head><style>.slide{color:#111}</style></head><body><script>window.__xss=1</script><iframe src="https://evil.test"></iframe><section class="slide" data-label="S1"><h1 onclick="alert(1)">Slide 1</h1><a href="javascript:alert(2)">bad</a><img src=x onerror=alert(3)></section><section class="slide" data-label="S2"><h2>Slide 2</h2></section></body></html>"#;
+        let clean = sanitize_uploaded_html(dirty);
+        assert!(!clean.to_ascii_lowercase().contains("<script"));
+        assert!(!clean.to_ascii_lowercase().contains("<iframe"));
+        assert!(!clean.to_ascii_lowercase().contains("onclick"));
+        assert!(!clean.to_ascii_lowercase().contains("onerror"));
+        assert!(!clean.to_ascii_lowercase().contains("javascript:"));
+        assert!(clean.contains(".slide{color:#111}"));
+        assert!(clean.contains("Slide 1"));
+        assert!(clean.contains("Slide 2"));
+
+        let s2 = render_single_html_slide(&clean, 2);
+        assert!(s2.contains(".slide{color:#111}"));
+        assert!(s2.contains("Slide 2"));
+        assert!(!s2.contains("Slide 1"));
+    }
+
+    #[test]
+    fn rejects_pptx_with_vba_macro_or_external_file_rels() {
+        let mut macro_zip = Vec::new();
+        {
+            let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut macro_zip));
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("ppt/presentation.xml", opts).unwrap();
+            zw.write_all(b"<p:presentation/>").unwrap();
+            zw.start_file("ppt/vbaProject.bin", opts).unwrap();
+            zw.write_all(b"VBA_MACRO").unwrap();
+            zw.finish().unwrap();
+        }
+        assert!(validate_review_upload("macro.pptx", &macro_zip).is_err());
+
+        let mut ext_rels_zip = Vec::new();
+        {
+            let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut ext_rels_zip));
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("ppt/presentation.xml", opts).unwrap();
+            zw.write_all(b"<p:presentation/>").unwrap();
+            zw.start_file("ppt/_rels/presentation.xml.rels", opts).unwrap();
+            zw.write_all(b"<Relationships><Relationship Id=\"r1\" TargetMode=\"External\" Target=\"file://attacker/share\"/></Relationships>").unwrap();
+            zw.finish().unwrap();
+        }
+        assert!(validate_review_upload("link.pptx", &ext_rels_zip).is_err());
     }
 }

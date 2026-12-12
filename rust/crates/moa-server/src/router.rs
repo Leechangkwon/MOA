@@ -550,58 +550,9 @@ pub fn build_router(state: AppState) -> Router {
             "/review/api/docs/{id}/versions/{ver}/pages/{num}/meta",
             patch(review_handlers::patch_review_page_meta),
         )
-        .route(
-            "/review/api/docs/{id}/versions/{ver}/pages/{num}/comments",
-            get(review_handlers::get_review_page_comments)
-                .post(review_handlers::post_review_page_comment),
-        )
-        .route(
-            "/review/api/comments/{cid}",
-            patch(review_handlers::patch_review_comment)
-                .delete(review_handlers::delete_review_comment),
-        )
-        // P4.5: SQL Workbench & Hospital Data Orchestration (/sql/)
+        // P4.5: SQL Workbench HTML shell
         .route("/sql", get(sql_handlers::sql_root_redirect))
         .route("/sql/", get(sql_handlers::sql_index_page))
-        .route("/sql/api/bootstrap", get(sql_handlers::get_sql_bootstrap))
-        .route(
-            "/sql/api/assets",
-            get(sql_handlers::get_sql_assets).post(sql_handlers::post_sql_asset),
-        )
-        .route(
-            "/sql/api/assets/{id}",
-            get(sql_handlers::get_sql_asset_detail)
-                .patch(sql_handlers::patch_sql_asset)
-                .delete(sql_handlers::delete_sql_asset),
-        )
-        .route(
-            "/sql/api/assets/{id}/versions",
-            get(sql_handlers::get_sql_asset_versions),
-        )
-        .route(
-            "/sql/api/assets/{id}/restore/{ver}",
-            post(sql_handlers::post_sql_asset_restore),
-        )
-        .route(
-            "/sql/api/glossaries",
-            get(sql_handlers::get_sql_glossaries).post(sql_handlers::post_sql_glossary),
-        )
-        .route(
-            "/sql/api/glossaries/{id}",
-            patch(sql_handlers::patch_sql_glossary).delete(sql_handlers::delete_sql_glossary),
-        )
-        .route(
-            "/sql/api/pipelines",
-            get(sql_handlers::get_sql_pipelines).post(sql_handlers::post_sql_pipeline),
-        )
-        .route(
-            "/sql/api/pipelines/{id}",
-            patch(sql_handlers::patch_sql_pipeline).delete(sql_handlers::delete_sql_pipeline),
-        )
-        .route(
-            "/sql/api/tbox-files/{id}/raw",
-            get(sql_handlers::get_tbox_file_for_sql),
-        )
         .route("/assets", any(legacy_assets_redirect))
         .route("/assets/", any(legacy_assets_redirect))
         .route("/assets/{*path}", any(legacy_assets_redirect))
@@ -609,6 +560,63 @@ pub fn build_router(state: AppState) -> Router {
         .nest_service("/tbox/assets", public_assets_service)
         .fallback(not_found_fallback)
         .with_state(state.clone())
+        .merge(
+            Router::new()
+                .route(
+                    "/review/api/docs/{id}/versions/{ver}/pages/{num}/comments",
+                    get(review_handlers::get_review_page_comments)
+                        .post(review_handlers::post_review_page_comment),
+                )
+                .route(
+                    "/review/api/comments/{cid}",
+                    patch(review_handlers::patch_review_comment)
+                        .delete(review_handlers::delete_review_comment),
+                )
+                .route("/sql/api/bootstrap", get(sql_handlers::get_sql_bootstrap))
+                .route(
+                    "/sql/api/assets",
+                    get(sql_handlers::get_sql_assets).post(sql_handlers::post_sql_asset),
+                )
+                .route(
+                    "/sql/api/assets/{id}",
+                    get(sql_handlers::get_sql_asset_detail)
+                        .patch(sql_handlers::patch_sql_asset)
+                        .delete(sql_handlers::delete_sql_asset),
+                )
+                .route(
+                    "/sql/api/assets/{id}/versions",
+                    get(sql_handlers::get_sql_asset_versions),
+                )
+                .route(
+                    "/sql/api/assets/{id}/restore/{ver}",
+                    post(sql_handlers::post_sql_asset_restore),
+                )
+                .route(
+                    "/sql/api/glossaries",
+                    get(sql_handlers::get_sql_glossaries).post(sql_handlers::post_sql_glossary),
+                )
+                .route(
+                    "/sql/api/glossaries/{id}",
+                    patch(sql_handlers::patch_sql_glossary)
+                        .delete(sql_handlers::delete_sql_glossary),
+                )
+                .route(
+                    "/sql/api/pipelines",
+                    get(sql_handlers::get_sql_pipelines).post(sql_handlers::post_sql_pipeline),
+                )
+                .route(
+                    "/sql/api/pipelines/{id}",
+                    patch(sql_handlers::patch_sql_pipeline)
+                        .delete(sql_handlers::delete_sql_pipeline),
+                )
+                .route(
+                    "/sql/api/tbox-files/{id}/raw",
+                    get(sql_handlers::get_tbox_file_for_sql),
+                )
+                .with_state(state.clone())
+                .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
+                .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024)),
+        )
         .merge(moa_community::p4_router(
             state.db.clone(),
             Arc::new(state.config.clone()),
