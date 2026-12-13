@@ -532,6 +532,13 @@ const subSlice = sqlJsSrc.slice(subStart, subStart + 1200);
 assert.ok(subSlice.includes("'private'"), 'submitExecutiveReportToReview must fallback to private');
 assert.ok(subSlice.includes('team_id'), 'submitExecutiveReportToReview must send team_id for team visibility');
 
+const mapStart = sqlJsSrc.indexOf('async function openMaestroMappingDialog(');
+const mapEnd = sqlJsSrc.indexOf('async function handleLocalFiles(');
+assert.ok(mapStart > 0 && mapEnd > mapStart, 'openMaestroMappingDialog must be async');
+const mapSlice = sqlJsSrc.slice(mapStart, mapEnd);
+assert.equal(mapSlice.includes('sourceInfo.rows'), false, 'openMaestroMappingDialog must not read undefined sourceInfo.rows');
+assert.ok(mapSlice.includes('localEngine.queryRaw'), 'openMaestroMappingDialog must load rows via localEngine.queryRaw');
+
 // 17. Maestro Import Mapping & Pre-flight Contract Validator
 assert.equal(Engine.normalizeReportMonthValue('2026.4'), '2026-04');
 assert.equal(Engine.normalizeReportMonthValue('2026/04'), '2026-04');

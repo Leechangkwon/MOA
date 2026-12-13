@@ -125,5 +125,14 @@
   - `tests/sql/bench_sql_50k.mjs`: 50,000행(1,389개 지점×36개월 합성 원 단위 데이터) 기준 `scanPhi=2.1ms`, `mapValidate=192~210ms`, `rowsToCsv=61~63ms`, `reportHtml(What-If+4슬라이드)=3ms`, `heap=46.4MB` (`BENCH_50K: ALL OK`)
   - `tests/sql/run_sql_regression.mjs`: `node --check` 4종 + `tests/sql/test_sql_workbench.mjs`(18 스위트, 0 XSS, 0 인라인 스타일) + `tests/review/test_review_ui.mjs` + `tests/sql/bench_sql_50k.mjs` 순차 실행(`SQL_REGRESSION_SUITE: ALL PASSED`)
   - 라이브 API 보안·격리 검증(`http://127.0.0.1:8080`, 합성 계정 3종 종료 시 완전 정리): Guest `403` (`/sql/api/tbox-files`, `GET/POST /sql/api/pipeline-runs`), Member `GET /sql/api/tbox-files` `200` (`Cache-Control: no-store`), CSRF 누락 `403`, 잘못된 `status` `400`, `private` 실행 이력 `201 Created` 및 타 사용자 격리 확인, `BASELINE == POST_CLEANUP` (`users=11, files=156, sql_assets=1, sql_pipelines=0, sql_pipeline_runs=0, review_documents=2`)
-  - 린트·헬스: `/srv/moa/scripts/security_lint.sh /srv/moa` (**금지 패턴 0건**), `https://moa.qaredi.com/tbox/api/health` (`200`), `cloud/sql-workbench` 브랜치 정리 완료 (`a1dde86e`, `8110e428`, `7724faa6`, `df74e98b`, `08c30b17`, Block 5 커밋 — `deploy/production-state.json` 미수정 유지, 원격 push·정식 운영 배포 대기)
-  - **미검증 항목**: PC 재시작 후 Hub 창 미연결(`HUB_WINDOW_REQUIRED`) 및 WSL2 Chromium 미설치로 Block 2~4 신기능 UI(자료실 선택 모달·Maestro 표준 매핑·월말 마감 체크리스트·What-If·드릴다운·`390×844` 모바일 뷰포트)의 실제 브라우저 렌더링 및 실물 휴대폰/Safari 검증은 미실시 (기존 Block 1·4슬라이드·PHI 차단·`/review/` 샌드박스 실브라우저 E2E는 재시작 전 통과 완료)
+  - 린트·헬스: `/srv/moa/scripts/security_lint.sh /srv/moa` (**금지 패턴 0건**), `https://moa.qaredi.com/tbox/api/health` (`200`), `cloud/sql-workbench` 브랜치 정리 완료 (`a1dde86e`, `8110e428`, `7724faa6`, `df74e98b`, `08c30b17`, `fd650919` — `deploy/production-state.json` 미수정 유지)
+  - **Chrome DevTools 실브라우저 Desktop(`1440×900`) · Mobile(`390×844`) E2E 검증 및 라이브 UI 수정 2건 (`2026-12-13T22:42+09:00`)**:
+    - **수정 1 (`public/assets/sql.js` `openMaestroMappingDialog`)**: `localEngine.tables` 메타에 존재하지 않는 `sourceInfo.rows` 참조(`0행` 표시)를 `localEngine.queryRaw('SELECT * FROM ...')` 비동기 조회로 교체해 CSV·XLSX·Sheets·Parquet·Data Prep 전 테이블 실데이터 매핑 복구
+    - **수정 2 (`public/assets/sql.css` `.sql-dialog__foot`)**: `flex-wrap: wrap;` 추가로 `390×844` 모바일 모달 하단 버튼 넘침 해소
+    - **재검증 결과 (`https://moa.qaredi.com/sql/`, `pkdkak1` 인증, MOA JS 오류 `0`건)**:
+      1. `📁 자료실 불러오기`: `GET /sql/api/tbox-files` `200`, `29건 (clean 데이터 파일)` 모달 정상 렌더링
+      2. `🧭 Maestro 표준 매핑`: 5종 팩 적재 후 **`사전 계약 검증: 표준 계약 검증 통과`**(`400행 · 키 400개 · 월 28종`), 5행 미리보기 및 적재 버튼 활성화 확인
+      3. `월말 마감 5단계 체크리스트` · 실행 이력: 전체 DAG(DQ `20/20` PASS) → `POST /sql/api/pipeline-runs` **`201`**, 1~4단계 `.is-done`, 감사 이력 즉시 표시 확인
+      4. `📊 대표 보고서 미리보기`: Slide 1 리니지(`DQ 20/20`)·스냅샷 저장 비교 바, Slide 3 `강남본점` CRITICAL 최근 6개월 드릴다운, Slide 4 30일 연체 회수 `50%` What-If(현금 `172.9→176.0억`, 연체 `6.2→3.1억`)·Decision Ask 인라인 편집·초기화 확인
+      5. 모바일 뷰포트(`390×844`): Slide 4 미리보기(`.sql-dialog__foot` 버튼 줄바꿈 포함) 및 월말 마감 5단계 체크리스트 정상 스택 확인 (`run_sql_regression.mjs` 18 스위트 + 50k 벤치 + `security_lint.sh` 0건 통과)
+    - **미검증 항목**: 실물 휴대폰(iOS Safari / Android) 및 스크린리더 검증은 미실시 (`deploy/production-state.json` 미수정)

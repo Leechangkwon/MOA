@@ -1265,7 +1265,7 @@
       fetchList();
     }
 
-    function openMaestroMappingDialog(sourceTableName) {
+    async function openMaestroMappingDialog(sourceTableName) {
       const contracts = Engine.MAESTRO_SCHEMA_CONTRACTS || {};
       const contractList = Object.values(contracts);
       const sourceInfo =
@@ -1275,6 +1275,14 @@
       if (!sourceInfo || !contractList.length) {
         setStatus('매핑할 로컬 테이블이 없습니다. 먼저 파일을 적재해 주세요.', true);
         return;
+      }
+
+      let sourceRows = [];
+      try {
+        const qr = await localEngine.queryRaw(`SELECT * FROM ${Engine.quoteIdent(sourceInfo.name)}`);
+        sourceRows = Array.isArray(qr.rows) ? qr.rows : [];
+      } catch (_) {
+        sourceRows = Array.isArray(sourceInfo.sampleRows) ? sourceInfo.sampleRows : [];
       }
 
       const lowerSrc = sourceInfo.name.toLowerCase();
@@ -1317,7 +1325,7 @@
       const footWrap = el('div', { className: 'sql-prep-foot' });
 
       const computeMappedAndValidation = () => {
-        const mapped = Engine.applyMaestroContractMapping(sourceInfo.headers, sourceInfo.rows, {
+        const mapped = Engine.applyMaestroContractMapping(sourceInfo.headers, sourceRows, {
           contractId: mapState.contractId,
           unitScale: mapState.unitScale,
           columnMap: mapState.columnMap,
