@@ -553,6 +553,10 @@ pub fn build_router(state: AppState) -> Router {
         // P4.5: SQL Workbench HTML shell
         .route("/sql", get(sql_handlers::sql_root_redirect))
         .route("/sql/", get(sql_handlers::sql_index_page))
+        .route(
+            "/sql/gcp-callback",
+            get(sql_handlers::sql_gcp_oauth_callback_page),
+        )
         .route("/assets", any(legacy_assets_redirect))
         .route("/assets/", any(legacy_assets_redirect))
         .route("/assets/{*path}", any(legacy_assets_redirect))

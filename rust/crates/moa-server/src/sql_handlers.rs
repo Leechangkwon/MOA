@@ -23,7 +23,7 @@ use moa_db::sql::{
     NewSqlAssetInput, NewSqlGlossaryInput, NewSqlPipelineInput, NewSqlPipelineRunInput,
     SqlAssetRow, SqlGlossaryRow, SqlPipelineRow, SqlPipelineRunRow, UpdateSqlAssetInput,
 };
-use moa_web::html::escape_html;
+use moa_web::html::{escape_html, ASSET_VERSION};
 use moa_web::shell::{render_module_shell, ModuleShellExtra, ShellModule, ShellOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -40,6 +40,30 @@ use crate::router::{no_store_html, to_page_user, AppState};
 /// 1단계: 브라우저 로컬 DuckDB-Wasm 실행을 위해 `'wasm-unsafe-eval'`과 `worker-src 'self' blob:`만 허용하고,
 /// `connect-src 'self' blob: data:`로 외부 인터넷 전송을 브라우저 CSP 수준에서 원천 차단한다.
 const SQL_WORKBENCH_CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' blob: data:; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+/// Phase 2 opt-in (`MOA_SQL_GCP_ENABLED=1` 또는 `MOA_GCP_OAUTH_CLIENT_ID` 설정 시): 브라우저에서 Google OAuth · BigQuery · Sheets API로만 직접 읽기 전용 연결 허용 (MOA 서버 경유 없음).
+const SQL_WORKBENCH_CSP_GCP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' blob: data: https://bigquery.googleapis.com https://sheets.googleapis.com https://oauth2.googleapis.com; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+const SQL_GCP_CALLBACK_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+pub fn is_valid_gcp_client_id(raw: &str) -> bool {
+    let s = raw.trim();
+    !s.is_empty()
+        && s.len() <= 160
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        && s.ends_with(".apps.googleusercontent.com")
+}
+
+pub fn gcp_oauth_config_from_env() -> (bool, String) {
+    let flag = std::env::var("MOA_SQL_GCP_ENABLED")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+    let client_id = std::env::var("MOA_GCP_OAUTH_CLIENT_ID")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| is_valid_gcp_client_id(v))
+        .unwrap_or_default();
+    (flag || !client_id.is_empty(), client_id)
+}
 
 const MAX_SQL_BODY_CHARS: usize = 200_000;
 const MAX_TBOX_DATA_BYTES: usize = 50 * 1024 * 1024;
@@ -441,10 +465,77 @@ pub async fn sql_index_page(
         &extra,
         &body,
     );
+    let (gcp_enabled, _) = gcp_oauth_config_from_env();
+    let csp = if gcp_enabled {
+        SQL_WORKBENCH_CSP_GCP
+    } else {
+        SQL_WORKBENCH_CSP
+    };
     let mut res = no_store_html(StatusCode::OK, html);
     res.headers_mut().insert(
         CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(SQL_WORKBENCH_CSP),
+        HeaderValue::from_static(csp),
+    );
+    res
+}
+
+/// Phase 2 브라우저 전용 Google OAuth 콜백(해시 프래그먼트의 읽기 전용 액세스 토큰을 부모 `/sql/` 창으로 전달 후 닫음).
+pub async fn sql_gcp_oauth_callback_page(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(sess) = resolve_session_with_ip(&state, &headers, ctx.client_ip.as_deref()).await
+    else {
+        return redirect_found("/tbox/login?to=/sql/");
+    };
+    if let Some(blocked) =
+        check_forced_gate(&state, &ctx, &sess, "GET /sql/gcp-callback", true, false).await
+    {
+        return blocked;
+    }
+    if let Some(blocked) = check_consent_gate(
+        &state,
+        &ctx,
+        &sess,
+        "GET /sql/gcp-callback",
+        true,
+        Some("/sql/"),
+    )
+    .await
+    {
+        return blocked;
+    }
+    if !can_access_sql_app(&sess.user) {
+        return no_store_html(
+            StatusCode::FORBIDDEN,
+            "<!DOCTYPE html><html lang=\"ko\"><body><p>권한이 없습니다.</p></body></html>"
+                .to_string(),
+        );
+    }
+
+    let html = format!(
+        r##"<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>MOA SQL · Google 인증 콜백</title>
+<link rel="stylesheet" href="/tbox/assets/sql.css?v={ver}">
+</head>
+<body>
+<main class="sql-panel">
+  <h1 class="sql-panel__title">Google OAuth 연결 처리</h1>
+  <p id="sql-gcp-cb-msg" class="help">Google 인증 응답을 SQL 워크벤치로 전달하는 중입니다…</p>
+</main>
+<script defer src="/tbox/assets/sql-gcp-callback.js?v={ver}"></script>
+</body>
+</html>"##,
+        ver = escape_html(ASSET_VERSION),
+    );
+    let mut res = no_store_html(StatusCode::OK, html);
+    res.headers_mut().insert(
+        CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(SQL_GCP_CALLBACK_CSP),
     );
     res
 }
@@ -485,6 +576,7 @@ pub async fn get_sql_bootstrap(
         .unwrap_or_default();
     let teams = state.db.list_active_teams().await.unwrap_or_default();
     let vendor_dir = state.config.public_assets_dir.join("sql/vendor");
+    let (gcp_enabled, gcp_client_id) = gcp_oauth_config_from_env();
 
     no_store_json(
         StatusCode::OK,
@@ -507,6 +599,11 @@ pub async fn get_sql_bootstrap(
             "vendor_ready": {
                 "duckdb": vendor_dir.join("duckdb-mvp.wasm").is_file(),
                 "xlsx": vendor_dir.join("xlsx.bundle.js").is_file(),
+            },
+            "gcp": {
+                "enabled": gcp_enabled,
+                "client_id": gcp_client_id,
+                "redirect_uri_path": "/sql/gcp-callback",
             }
         }),
     )
@@ -2183,5 +2280,24 @@ mod tests {
         assert!(is_valid_run_status("fail"));
         assert!(!is_valid_run_status("error"));
         assert!(!is_valid_run_status(""));
+    }
+
+    #[test]
+    fn validates_gcp_csp_and_client_id() {
+        assert!(is_valid_gcp_client_id(
+            "123456789012-abc123def.apps.googleusercontent.com"
+        ));
+        assert!(!is_valid_gcp_client_id(""));
+        assert!(!is_valid_gcp_client_id("bad-client-id.example.com"));
+        assert!(!is_valid_gcp_client_id(
+            "123456<script>.apps.googleusercontent.com"
+        ));
+        assert!(SQL_WORKBENCH_CSP.contains("connect-src 'self' blob: data:;"));
+        assert!(!SQL_WORKBENCH_CSP.contains("googleapis.com"));
+        assert!(SQL_WORKBENCH_CSP_GCP.contains("https://bigquery.googleapis.com"));
+        assert!(SQL_WORKBENCH_CSP_GCP.contains("https://sheets.googleapis.com"));
+        assert!(SQL_WORKBENCH_CSP_GCP.contains("https://oauth2.googleapis.com"));
+        assert!(SQL_WORKBENCH_CSP_GCP.contains("script-src 'self' 'wasm-unsafe-eval';"));
+        assert!(SQL_GCP_CALLBACK_CSP.contains("script-src 'self';"));
     }
 }

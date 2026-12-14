@@ -12,7 +12,7 @@ const Engine = require(path.join(repoRoot, 'public/assets/sql-engine.js'));
 const Pack = require(path.join(repoRoot, 'public/assets/sql-hospital-pack.js'));
 
 // 1. Static XSS / inline-style / eval guard on all authored SQL JS files
-for (const rel of ['public/assets/sql-engine.js', 'public/assets/sql-hospital-pack.js', 'public/assets/sql.js']) {
+for (const rel of ['public/assets/sql-engine.js', 'public/assets/sql-hospital-pack.js', 'public/assets/sql.js', 'public/assets/sql-gcp-callback.js']) {
   const src = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
   assert.equal(
     /(innerHTML|outerHTML|insertAdjacentHTML|document\.write\(|eval\(|new Function|\.style\.)/.test(src),
@@ -632,4 +632,87 @@ assert.ok(alertMd.includes('대표 의사결정 요청'));
 const wiHtml = Engine.generateExecutiveReportHtml(wiSim);
 assert.ok(wiHtml.includes('What-If 민감도 시뮬레이션 적용'));
 
-console.log('test_sql_workbench.mjs: ALL PASSED (18 suites, 0 XSS, 0 inline styles)');
+// 19. Phase 2 Browser-Only GCP BigQuery DryRun & Google Sheets Helpers
+assert.equal(Engine.parseBigQueryProjectId('`Hospital-Prod.hospital_mart`'), 'hospital-prod');
+assert.equal(Engine.parseBigQueryProjectId('bad'), '');
+
+const cost1g = Engine.estimateBigQueryCost(1073741824);
+assert.equal(cost1g.formattedBytes, '1.00 GB');
+assert.ok(cost1g.usdEstimate > 0 && cost1g.usdEstimate < 0.02);
+
+const drOk = Engine.parseBigQueryDryRunResponse(
+  {
+    statistics: {
+      query: {
+        totalBytesProcessed: String(2 * 1073741824),
+        cacheHit: false,
+        statementType: 'SELECT',
+        referencedTables: [{ projectId: 'hospital-prod', datasetId: 'mart', tableId: 'daily_rev' }],
+      },
+    },
+  },
+  10,
+);
+assert.equal(drOk.allowed, true);
+assert.equal(drOk.referencedTables[0], 'hospital-prod.mart.daily_rev');
+
+const drOver = Engine.parseBigQueryDryRunResponse(
+  { statistics: { query: { totalBytesProcessed: String(15 * 1073741824), statementType: 'SELECT' } } },
+  10,
+);
+assert.equal(drOver.allowed, false);
+assert.ok(drOver.blockReason.includes('상한(10GB)'));
+
+const drDml = Engine.parseBigQueryDryRunResponse(
+  { statistics: { query: { totalBytesProcessed: '0', statementType: 'DELETE' } } },
+  10,
+);
+assert.equal(drDml.allowed, false);
+assert.ok(drDml.blockReason.includes('SELECT'));
+
+const bqParsed = Engine.parseBigQueryQueryResults({
+  schema: {
+    fields: [
+      { name: 'branch', type: 'STRING' },
+      { name: 'rev', type: 'INTEGER' },
+      { name: 'active', type: 'BOOLEAN' },
+    ],
+  },
+  rows: [{ f: [{ v: '강남본점' }, { v: '1830' }, { v: 'true' }] }],
+});
+assert.deepEqual(bqParsed.headers, ['branch', 'rev', 'active']);
+assert.equal(bqParsed.rows[0].rev, 1830);
+assert.equal(bqParsed.rows[0].active, 'true');
+
+const sheetParsed = Engine.parseGoogleSheetsUrl('https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz012345/edit#gid=42');
+assert.deepEqual(sheetParsed, { spreadsheetId: '1AbCdEfGhIjKlMnOpQrStUvWxYz012345', gid: '42' });
+assert.equal(Engine.parseGoogleSheetsUrl('https://evil.example/not-sheets'), null);
+
+const sheetDs = Engine.parseGoogleSheetsValuesToDataset(
+  [
+    ['2026년 4월 병원 실적 리포트'],
+    ['기준월', '브랜드', '병원매출'],
+    ['2026-04', '리팅&셀팅', '6510'],
+  ],
+  '월간실적',
+  'Maestro 통합',
+);
+assert.deepEqual(sheetDs.headers, ['기준월', '브랜드', '병원매출']);
+assert.equal(sheetDs.rows.length, 1);
+assert.equal(sheetDs.rows[0]['브랜드'], '리팅&셀팅');
+
+const authUrl = Engine.buildGoogleOAuthUrl({
+  clientId: '1234567890-abc123.apps.googleusercontent.com',
+  redirectUri: 'https://moa.qaredi.com/sql/gcp-callback',
+  state: '0123456789abcdef0123456789abcdef',
+});
+assert.ok(authUrl.startsWith('https://accounts.google.com/o/oauth2/v2/auth?'));
+assert.ok(authUrl.includes('bigquery.readonly'));
+assert.ok(authUrl.includes('spreadsheets.readonly'));
+assert.throws(() => Engine.buildGoogleOAuthUrl({
+  clientId: '1234567890-abc123.apps.googleusercontent.com',
+  redirectUri: 'http://evil.example/cb',
+  state: '0123456789abcdef',
+}));
+
+console.log('test_sql_workbench.mjs: ALL PASSED (19 suites, 0 XSS, 0 inline styles)');

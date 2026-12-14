@@ -3161,6 +3161,195 @@
     ].join('\n');
   }
 
+  // Phase 2: Browser-only GCP BigQuery DryRun & Google Sheets direct read-only helpers
+  function parseBigQueryProjectId(projectDataset) {
+    const cleaned = String(projectDataset || '').replace(/`/g, '').trim();
+    if (!cleaned) return '';
+    const first = cleaned.split('.')[0].trim();
+    return /^[a-z][a-z0-9-]{4,29}$/i.test(first) ? first.toLowerCase() : '';
+  }
+
+  function estimateBigQueryCost(totalBytesProcessed) {
+    const bytes = Math.max(0, Number(totalBytesProcessed) || 0);
+    const gb = bytes / 1073741824;
+    const tib = bytes / 1099511627776;
+    const usdEstimate = tib * 6.25;
+    let formattedBytes;
+    if (bytes >= 1099511627776) formattedBytes = `${tib.toFixed(2)} TB`;
+    else if (bytes >= 1073741824) formattedBytes = `${gb.toFixed(2)} GB`;
+    else if (bytes >= 1048576) formattedBytes = `${(bytes / 1048576).toFixed(2)} MB`;
+    else if (bytes >= 1024) formattedBytes = `${(bytes / 1024).toFixed(1)} KB`;
+    else formattedBytes = `${bytes} B`;
+    const formattedUsd = usdEstimate >= 0.01 ? `$${usdEstimate.toFixed(2)}` : `$${usdEstimate.toFixed(4)}`;
+    return { bytes, gb, tib, usdEstimate, formattedBytes, formattedUsd };
+  }
+
+  function parseBigQueryDryRunResponse(resp, maxScanGb) {
+    const qStats = resp?.statistics?.query || {};
+    const bytes = Math.max(0, Number(qStats.totalBytesProcessed ?? resp?.totalBytesProcessed ?? 0) || 0);
+    const cacheHit = Boolean(qStats.cacheHit ?? resp?.cacheHit);
+    const statementType = String(qStats.statementType || 'SELECT').trim().toUpperCase();
+    const referencedTables = Array.isArray(qStats.referencedTables)
+      ? qStats.referencedTables
+          .map((t) => [t?.projectId, t?.datasetId, t?.tableId].filter(Boolean).join('.'))
+          .filter(Boolean)
+      : [];
+    const limitRaw = Number(maxScanGb);
+    const limitGb = Number.isFinite(limitRaw) ? Math.min(500, Math.max(0.1, limitRaw)) : 10;
+    const maxBytesBilled = Math.round(limitGb * 1073741824);
+    const cost = estimateBigQueryCost(bytes);
+
+    let allowed = true;
+    let blockReason = '';
+    if (statementType !== 'SELECT') {
+      allowed = false;
+      blockReason = `읽기 전용(SELECT) 쿼리만 실행할 수 있습니다 (감지됨: ${statementType}).`;
+    } else if (bytes > maxBytesBilled) {
+      allowed = false;
+      blockReason = `예상 스캔량(${cost.formattedBytes})이 설정한 상한(${limitGb}GB)을 초과합니다.`;
+    }
+    return {
+      allowed,
+      blockReason,
+      statementType,
+      cacheHit,
+      referencedTables,
+      cost,
+      maxScanGb: limitGb,
+      maxBytesBilled,
+    };
+  }
+
+  function parseBigQueryQueryResults(resp) {
+    const fields = Array.isArray(resp?.schema?.fields) ? resp.schema.fields : [];
+    const headers = fields.map((f, idx) => cleanHeaderCellText(f?.name) || `col_${idx + 1}`);
+    const numTypes = new Set(['INTEGER', 'INT64', 'FLOAT', 'FLOAT64', 'NUMERIC', 'BIGNUMERIC']);
+    const rawRows = Array.isArray(resp?.rows) ? resp.rows : [];
+    const rows = [];
+
+    for (const r of rawRows) {
+      const cells = Array.isArray(r?.f) ? r.f : [];
+      const rec = {};
+      for (let i = 0; i < headers.length; i += 1) {
+        const col = headers[i];
+        const v = cells[i]?.v;
+        if (v === null || v === undefined) {
+          rec[col] = '';
+        } else if (typeof v === 'object') {
+          rec[col] = JSON.stringify(v);
+        } else {
+          const fType = String(fields[i]?.type || '').toUpperCase();
+          if (numTypes.has(fType)) {
+            const n = Number(v);
+            rec[col] = Number.isFinite(n) ? n : String(v);
+          } else if (fType === 'BOOLEAN' || fType === 'BOOL') {
+            rec[col] = String(v).toLowerCase() === 'true' ? 'true' : 'false';
+          } else {
+            rec[col] = String(v);
+          }
+        }
+      }
+      rows.push(rec);
+    }
+
+    return {
+      headers,
+      rows,
+      totalRows: Number(resp?.totalRows ?? rows.length),
+      jobComplete: resp?.jobComplete !== false,
+      totalBytesProcessed: Number(resp?.totalBytesProcessed || 0),
+    };
+  }
+
+  function parseGoogleSheetsUrl(urlOrId) {
+    const s = String(urlOrId || '').trim();
+    if (!s) return null;
+    if (/^[A-Za-z0-9_-]{20,80}$/.test(s)) {
+      return { spreadsheetId: s, gid: '' };
+    }
+    const idMatch = /\/spreadsheets\/d\/([A-Za-z0-9_-]{20,80})/.exec(s);
+    if (!idMatch) return null;
+    const gidMatch = /[#?&]gid=([0-9]+)/.exec(s);
+    return {
+      spreadsheetId: idMatch[1],
+      gid: gidMatch ? gidMatch[1] : '',
+    };
+  }
+
+  function parseGoogleSheetsValuesToDataset(values, sheetName, spreadsheetTitle) {
+    const rawMatrix = Array.isArray(values) ? values.map((r) => (Array.isArray(r) ? r : [])) : [];
+    const scanCap = Math.min(25, rawMatrix.length);
+    let headerRowIndex = 0;
+    let firstNonEmpty = -1;
+    for (let r = 0; r < scanCap; r += 1) {
+      const nonEmpty = rawMatrix[r].filter((cell) => cleanHeaderCellText(cell) !== '').length;
+      if (nonEmpty >= 1 && firstNonEmpty < 0) firstNonEmpty = r;
+      if (nonEmpty >= 2) {
+        headerRowIndex = r;
+        break;
+      }
+      headerRowIndex = firstNonEmpty >= 0 ? firstNonEmpty : 0;
+    }
+
+    const { columns, dataStartIdx } = extractHeadersFromMatrix(rawMatrix, headerRowIndex, false);
+    const headers = columns.map((c) => c.name);
+    const rows = [];
+    for (let r = dataStartIdx; r < rawMatrix.length; r += 1) {
+      const rawRow = rawMatrix[r] || [];
+      const rec = {};
+      let hasVal = false;
+      for (const c of columns) {
+        const txt = cleanHeaderCellText(rawRow[c.index]);
+        if (txt !== '') hasVal = true;
+        rec[c.name] = txt;
+      }
+      if (hasVal) rows.push(rec);
+    }
+
+    const sheetLabel = cleanHeaderCellText(sheetName) || 'Sheet1';
+    const bookLabel = cleanHeaderCellText(spreadsheetTitle) || 'Google Sheets';
+    return {
+      tableName: normalizeTableName(sheetName || spreadsheetTitle || 'google_sheet'),
+      sourceName: `${bookLabel} · ${sheetLabel}`,
+      headers,
+      rows,
+      rawMatrix,
+      headerRowIndex,
+    };
+  }
+
+  function buildGoogleOAuthUrl(opts) {
+    const o = opts || {};
+    const clientId = String(o.clientId || '').trim();
+    if (!/^[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(clientId)) {
+      throw new Error('유효한 GCP OAuth Client ID(*.apps.googleusercontent.com)가 필요합니다.');
+    }
+    const redirectUri = String(o.redirectUri || '').trim();
+    if (!/^(https:\/\/|http:\/\/127\.0\.0\.1(:|\/)|http:\/\/localhost(:|\/))/i.test(redirectUri)) {
+      throw new Error('OAuth Redirect URI는 HTTPS(또는 로컬 개발 루프백)여야 합니다.');
+    }
+    const state = String(o.state || '').trim();
+    if (state.length < 16) {
+      throw new Error('OAuth state 값이 올바르지 않습니다.');
+    }
+    const ALLOWED_SCOPES = [
+      'https://www.googleapis.com/auth/bigquery.readonly',
+      'https://www.googleapis.com/auth/spreadsheets.readonly',
+    ];
+    const reqScopes = Array.isArray(o.scopes) ? o.scopes.filter((s) => ALLOWED_SCOPES.includes(s)) : [];
+    const scopes = reqScopes.length ? reqScopes : ALLOWED_SCOPES;
+    const qs = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      response_type: 'token',
+      scope: scopes.join(' '),
+      state,
+      include_granted_scopes: 'true',
+      prompt: 'consent',
+    });
+    return `https://accounts.google.com/o/oauth2/v2/auth?${qs.toString()}`;
+  }
+
   const exported = {
     decodeArrowCellValue,
     scanPhi,
@@ -3199,6 +3388,13 @@
     generateDataformSqlx,
     generateSheetsGuide,
     generateStandaloneReportHtml,
+    parseBigQueryProjectId,
+    estimateBigQueryCost,
+    parseBigQueryDryRunResponse,
+    parseBigQueryQueryResults,
+    parseGoogleSheetsUrl,
+    parseGoogleSheetsValuesToDataset,
+    buildGoogleOAuthUrl,
     topologicalOrder,
     SqlLocalEngine,
   };

@@ -141,10 +141,22 @@
       // Glossary filters
       glossSearch: '',
       glossDomain: 'all',
-      // GCP export state
+      // GCP export & Phase 2 browser OAuth connector state (access token strictly in memory)
       gcpProjectDataset: 'hospital-prod.hospital_mart',
       gcpViewName: 'mart_hospital_daily_kpi',
       gcpSubTab: 'bigquery',
+      gcpConfig: { enabled: false, client_id: '', redirect_uri_path: '/sql/gcp-callback' },
+      gcpClientId: '',
+      gcpAccessToken: '',
+      gcpTokenExpiresAt: 0,
+      gcpTokenScopes: '',
+      gcpOAuthState: '',
+      gcpMaxScanGb: 10,
+      gcpDryRunResult: null,
+      gcpBusy: false,
+      gcpSheetUrl: '',
+      gcpSheetMeta: null,
+      gcpSelectedSheet: '',
     };
 
     function setStatus(msg, isError) {
@@ -177,6 +189,16 @@
         state.assets = data.assets || [];
         state.glossaries = data.glossaries || [];
         state.pipelines = data.pipelines || [];
+        if (data.gcp && typeof data.gcp === 'object') {
+          state.gcpConfig = {
+            enabled: Boolean(data.gcp.enabled),
+            client_id: String(data.gcp.client_id || ''),
+            redirect_uri_path: String(data.gcp.redirect_uri_path || '/sql/gcp-callback'),
+          };
+          if (!state.gcpClientId && state.gcpConfig.client_id) {
+            state.gcpClientId = state.gcpConfig.client_id;
+          }
+        }
         try {
           const runsData = await apiFetch('/sql/api/pipeline-runs');
           state.pipelineRuns = Array.isArray(runsData.runs) ? runsData.runs : [];
@@ -4565,6 +4587,248 @@
       return wrap;
     }
 
+    function hasValidGcpToken() {
+      return Boolean(state.gcpAccessToken) && Date.now() < Number(state.gcpTokenExpiresAt || 0);
+    }
+
+    function generateOAuthStateToken() {
+      if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
+        const bytes = new Uint8Array(16);
+        window.crypto.getRandomValues(bytes);
+        return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+      }
+      return `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}00000000`.slice(0, 32);
+    }
+
+    function startGoogleOAuthConnect() {
+      if (!state.gcpConfig.enabled) {
+        setStatus('서버 환경변수 MOA_SQL_GCP_ENABLED=1 설정 후 Google 직접 연결을 사용할 수 있습니다.', true);
+        return;
+      }
+      try {
+        const oauthState = generateOAuthStateToken();
+        state.gcpOAuthState = oauthState;
+        const redirectUri = `${window.location.origin}${state.gcpConfig.redirect_uri_path || '/sql/gcp-callback'}`;
+        const url = Engine.buildGoogleOAuthUrl({
+          clientId: state.gcpClientId,
+          redirectUri,
+          state: oauthState,
+        });
+        const pop = window.open(url, 'moa_gcp_oauth', 'width=520,height=640');
+        if (!pop) {
+          setStatus('브라우저 팝업이 차단되었습니다. 팝업 허용 후 다시 시도해 주세요.', true);
+        } else {
+          setStatus('Google 읽기 전용 인증 창을 열었습니다. 승인 완료 시 자동 연결됩니다.', false);
+        }
+      } catch (err) {
+        setStatus(`Google OAuth 시작 실패: ${err.message}`, true);
+      }
+    }
+
+    async function disconnectGoogleOAuth() {
+      const tok = state.gcpAccessToken;
+      state.gcpAccessToken = '';
+      state.gcpTokenExpiresAt = 0;
+      state.gcpTokenScopes = '';
+      state.gcpDryRunResult = null;
+      state.gcpSheetMeta = null;
+      if (tok) {
+        await fetch('https://oauth2.googleapis.com/revoke', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: `token=${encodeURIComponent(tok)}`,
+        }).catch(() => {});
+      }
+      setStatus('Google OAuth 연결을 해제하고 메모리 토큰을 폐기했습니다.', false);
+      render();
+    }
+
+    async function runBigQueryDryRun(bqSql) {
+      if (!hasValidGcpToken()) {
+        setStatus('먼저 Google 읽기 전용 OAuth 연결을 완료해 주세요.', true);
+        return;
+      }
+      const projectId = Engine.parseBigQueryProjectId(state.gcpProjectDataset);
+      if (!projectId) {
+        setStatus('올바른 BigQuery 프로젝트 ID(gcp-project.dataset 형식)를 입력해 주세요.', true);
+        return;
+      }
+      state.gcpBusy = true;
+      render();
+      try {
+        const res = await fetch(
+          `https://bigquery.googleapis.com/bigquery/v2/projects/${encodeURIComponent(projectId)}/queries`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${state.gcpAccessToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              query: bqSql,
+              useLegacySql: false,
+              dryRun: true,
+            }),
+          },
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.error?.message || `BigQuery DryRun 실패 (HTTP ${res.status})`);
+        }
+        state.gcpDryRunResult = Engine.parseBigQueryDryRunResponse(data, state.gcpMaxScanGb);
+        setStatus(
+          state.gcpDryRunResult.allowed
+            ? `DryRun 확인 완료: 예상 스캔량 ${state.gcpDryRunResult.cost.formattedBytes} (${state.gcpDryRunResult.cost.formattedUsd})`
+            : `DryRun 차단: ${state.gcpDryRunResult.blockReason}`,
+          !state.gcpDryRunResult.allowed,
+        );
+      } catch (err) {
+        setStatus(`BigQuery DryRun 오류: ${err.message}`, true);
+      } finally {
+        state.gcpBusy = false;
+        render();
+      }
+    }
+
+    async function executeBigQueryToDuckDb(bqSql) {
+      if (!hasValidGcpToken()) {
+        setStatus('먼저 Google 읽기 전용 OAuth 연결을 완료해 주세요.', true);
+        return;
+      }
+      if (!state.gcpDryRunResult || !state.gcpDryRunResult.allowed) {
+        setStatus('먼저 DryRun으로 스캔량과 상한 내 실행 가능 여부를 확인해 주세요.', true);
+        return;
+      }
+      const projectId = Engine.parseBigQueryProjectId(state.gcpProjectDataset);
+      if (!projectId) {
+        setStatus('올바른 BigQuery 프로젝트 ID를 입력해 주세요.', true);
+        return;
+      }
+      state.gcpBusy = true;
+      render();
+      try {
+        const res = await fetch(
+          `https://bigquery.googleapis.com/bigquery/v2/projects/${encodeURIComponent(projectId)}/queries`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${state.gcpAccessToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              query: bqSql,
+              useLegacySql: false,
+              dryRun: false,
+              maximumBytesBilled: String(state.gcpDryRunResult.maxBytesBilled),
+              maxResults: 50000,
+            }),
+          },
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.error?.message || `BigQuery 실행 실패 (HTTP ${res.status})`);
+        }
+        const parsed = Engine.parseBigQueryQueryResults(data);
+        if (!parsed.headers.length) {
+          setStatus('BigQuery 반환 스키마에 컬럼이 없습니다.', true);
+          return;
+        }
+        const tName = Engine.normalizeTableName(state.gcpViewName || 'bq_query_result');
+        state.activeTab = 'workbench';
+        await ingestParsedDatasets([
+          {
+            tableName: tName,
+            sourceName: `BigQuery (${projectId})`,
+            headers: parsed.headers,
+            rows: parsed.rows,
+          },
+        ]);
+      } catch (err) {
+        setStatus(`BigQuery 실행 오류: ${err.message}`, true);
+      } finally {
+        state.gcpBusy = false;
+        render();
+      }
+    }
+
+    async function fetchGoogleSheetsMeta() {
+      if (!hasValidGcpToken()) {
+        setStatus('먼저 Google 읽기 전용 OAuth 연결을 완료해 주세요.', true);
+        return;
+      }
+      const parsed = Engine.parseGoogleSheetsUrl(state.gcpSheetUrl);
+      if (!parsed) {
+        setStatus('올바른 Google Sheets URL 또는 스프레드시트 ID를 입력해 주세요.', true);
+        return;
+      }
+      state.gcpBusy = true;
+      render();
+      try {
+        const res = await fetch(
+          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(parsed.spreadsheetId)}?fields=properties.title,sheets.properties(sheetId,title)`,
+          {
+            headers: { Authorization: `Bearer ${state.gcpAccessToken}` },
+          },
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.error?.message || `Sheets 메타 조회 실패 (HTTP ${res.status})`);
+        }
+        const sheets = (data.sheets || []).map((s) => s.properties).filter(Boolean);
+        state.gcpSheetMeta = {
+          spreadsheetId: parsed.spreadsheetId,
+          title: data.properties?.title || 'Google Sheets',
+          sheets,
+        };
+        const byGid = parsed.gid ? sheets.find((s) => String(s.sheetId) === parsed.gid) : null;
+        state.gcpSelectedSheet = (byGid || sheets[0] || {}).title || '';
+        setStatus(`스프레드시트 '${state.gcpSheetMeta.title}' 시트 ${sheets.length}개 확인 완료`, false);
+      } catch (err) {
+        setStatus(`Google Sheets 조회 오류: ${err.message}`, true);
+      } finally {
+        state.gcpBusy = false;
+        render();
+      }
+    }
+
+    async function importGoogleSheetToDuckDb() {
+      if (!hasValidGcpToken() || !state.gcpSheetMeta || !state.gcpSelectedSheet) {
+        setStatus('먼저 시트 목록 조회 후 가져올 시트를 선택해 주세요.', true);
+        return;
+      }
+      state.gcpBusy = true;
+      render();
+      try {
+        const range = `${state.gcpSelectedSheet}!A1:ZZ50000`;
+        const res = await fetch(
+          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(state.gcpSheetMeta.spreadsheetId)}/values/${encodeURIComponent(range)}`,
+          {
+            headers: { Authorization: `Bearer ${state.gcpAccessToken}` },
+          },
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.error?.message || `Sheets 데이터 읽기 실패 (HTTP ${res.status})`);
+        }
+        const ds = Engine.parseGoogleSheetsValuesToDataset(
+          data.values || [],
+          state.gcpSelectedSheet,
+          state.gcpSheetMeta.title,
+        );
+        if (!ds.headers.length) {
+          setStatus('선택한 시트에 읽을 수 있는 헤더/데이터가 없습니다.', true);
+          return;
+        }
+        state.activeTab = 'workbench';
+        await ingestParsedDatasets([ds]);
+      } catch (err) {
+        setStatus(`Google Sheets 불러오기 오류: ${err.message}`, true);
+      } finally {
+        state.gcpBusy = false;
+        render();
+      }
+    }
+
     function renderGcpView() {
       const wrap = el('div', { className: 'sql-panel' });
       const projIn = el('input', {
@@ -4620,8 +4884,179 @@
 
       wrap.appendChild(
         el('div', { className: 'sql-panel__head' }, [
-          el('h3', { className: 'sql-panel__title', text: 'GCP BigQuery · Looker(LookML) · Dataform · Google Sheets 변환기' }),
-          el('span', { className: 'sql-pill sql-pill--info', text: '2단계: 브라우저 OAuth 직접 연동 예정' }),
+          el('h3', { className: 'sql-panel__title', text: 'GCP BigQuery · Looker(LookML) · Dataform · Google Sheets 커넥터' }),
+          el('span', {
+            className: `sql-pill ${hasValidGcpToken() ? 'sql-pill--ok' : state.gcpConfig.enabled ? 'sql-pill--info' : 'sql-pill--warn'}`,
+            text: hasValidGcpToken()
+              ? 'Google 읽기 전용 연결됨 (메모리 토큰)'
+              : state.gcpConfig.enabled
+                ? 'Phase 2 브라우저 OAuth 준비됨'
+                : '서버 GCP CSP 비활성 (코드 변환 모드)',
+          }),
+        ]),
+      );
+
+      // Phase 2 Live Connector Cards (OAuth + BigQuery DryRun + Sheets Pull)
+      const redirectUri = `${window.location.origin}${state.gcpConfig.redirect_uri_path || '/sql/gcp-callback'}`;
+      const projectId = Engine.parseBigQueryProjectId(state.gcpProjectDataset);
+      const tokenValid = hasValidGcpToken();
+      const dr = state.gcpDryRunResult;
+
+      const dryRunBox = dr
+        ? el(
+            'div',
+            { className: `sql-gcp-dryrun ${dr.allowed ? 'is-ok' : 'is-blocked'}` },
+            [
+              el('strong', {
+                text: dr.allowed
+                  ? `실행 허용 (${dr.statementType}${dr.cacheHit ? ' · 캐시 적중 $0' : ''})`
+                  : `실행 차단: ${dr.blockReason}`,
+              }),
+              el('div', {
+                text: `예상 스캔량: ${dr.cost.formattedBytes} · 예상 비용: ${dr.cost.formattedUsd} ($6.25/TiB 기준)`,
+              }),
+              dr.referencedTables.length
+                ? el('div', { text: `참조 테이블: ${dr.referencedTables.slice(0, 4).join(', ')}` })
+                : null,
+            ],
+          )
+        : el('div', {
+            className: 'sql-gcp-dryrun',
+            text: 'DryRun을 먼저 실행해야 예상 스캔량·과금 상한 검증 후 BigQuery 조회가 열립니다.',
+          });
+
+      const sheetSelect = state.gcpSheetMeta?.sheets?.length
+        ? el(
+            'select',
+            {
+              className: 'sql-select',
+              onChange: (e) => {
+                state.gcpSelectedSheet = e.target.value;
+              },
+            },
+            state.gcpSheetMeta.sheets.map((sh) =>
+              el('option', {
+                value: sh.title,
+                text: sh.title,
+                selected: sh.title === state.gcpSelectedSheet,
+              }),
+            ),
+          )
+        : null;
+
+      wrap.appendChild(
+        el('div', { className: 'sql-gcp-grid' }, [
+          // Card 1: OAuth
+          el('div', { className: 'sql-gcp-card' }, [
+            el('h4', { className: 'sql-card__title', text: '1. Google OAuth 읽기 전용 연결' }),
+            el('p', {
+              className: 'sql-card__desc',
+              text: state.gcpConfig.enabled
+                ? '브라우저 메모리에만 readonly 토큰을 보관하며 MOA 서버로는 전송하지 않습니다.'
+                : '활성화하려면 MOA 서버 .env에 MOA_SQL_GCP_ENABLED=1 및 MOA_GCP_OAUTH_CLIENT_ID를 설정하세요.',
+            }),
+            el('input', {
+              type: 'text',
+              className: 'sql-input',
+              value: state.gcpClientId,
+              placeholder: '123456-xxx.apps.googleusercontent.com',
+              onInput: (e) => {
+                state.gcpClientId = e.target.value;
+              },
+            }),
+            el('div', { className: 'sql-toolbar__group' }, [
+              el('button', {
+                type: 'button',
+                className: 'btn btn--quiet sql-btn-sm',
+                text: 'Redirect URI 복사',
+                onClick: async () => {
+                  await navigator.clipboard?.writeText(redirectUri).catch(() => {});
+                  setStatus(`Google Cloud Console 등록용 Redirect URI 복사됨: ${redirectUri}`, false);
+                },
+              }),
+              tokenValid
+                ? el('button', {
+                    type: 'button',
+                    className: 'btn btn--quiet sql-btn-sm',
+                    text: '연결 해제 (토큰 폐기)',
+                    onClick: disconnectGoogleOAuth,
+                  })
+                : el('button', {
+                    type: 'button',
+                    className: 'btn sql-btn-sm',
+                    disabled: !state.gcpConfig.enabled,
+                    text: '🔐 Google 읽기 전용 연결',
+                    onClick: startGoogleOAuthConnect,
+                  }),
+            ]),
+          ]),
+          // Card 2: BigQuery DryRun -> Execute -> DuckDB
+          el('div', { className: 'sql-gcp-card' }, [
+            el('h4', { className: 'sql-card__title', text: '2. BigQuery DryRun 비용 가드 · 적재' }),
+            el('div', { className: 'sql-toolbar__group' }, [
+              el('span', { className: 'sql-prep-sample', text: `프로젝트: ${projectId || '미지정'}` }),
+              el('span', { className: 'sql-prep-sample', text: '스캔 상한(GB):' }),
+              el('input', {
+                type: 'number',
+                className: 'sql-input',
+                min: '0.1',
+                max: '500',
+                step: '0.5',
+                value: String(state.gcpMaxScanGb),
+                onInput: (e) => {
+                  state.gcpMaxScanGb = Number(e.target.value) || 10;
+                  state.gcpDryRunResult = null;
+                },
+              }),
+            ]),
+            dryRunBox,
+            el('div', { className: 'sql-toolbar__group' }, [
+              el('button', {
+                type: 'button',
+                className: 'btn btn--quiet sql-btn-sm',
+                disabled: !tokenValid || state.gcpBusy,
+                text: '🧪 1. DryRun 스캔량 확인',
+                onClick: () => runBigQueryDryRun(bqText),
+              }),
+              el('button', {
+                type: 'button',
+                className: 'btn sql-btn-sm',
+                disabled: !tokenValid || !dr?.allowed || state.gcpBusy,
+                text: '▶ 2. BigQuery 실행 → 로컬 적재',
+                onClick: () => executeBigQueryToDuckDb(bqText),
+              }),
+            ]),
+          ]),
+          // Card 3: Google Sheets URL Direct Pull
+          el('div', { className: 'sql-gcp-card' }, [
+            el('h4', { className: 'sql-card__title', text: '3. Google Sheets URL 직접 불러오기' }),
+            el('input', {
+              type: 'url',
+              className: 'sql-input',
+              value: state.gcpSheetUrl,
+              placeholder: 'https://docs.google.com/spreadsheets/d/.../edit#gid=0',
+              onInput: (e) => {
+                state.gcpSheetUrl = e.target.value;
+              },
+            }),
+            sheetSelect,
+            el('div', { className: 'sql-toolbar__group' }, [
+              el('button', {
+                type: 'button',
+                className: 'btn btn--quiet sql-btn-sm',
+                disabled: !tokenValid || state.gcpBusy,
+                text: '📋 시트 목록 조회',
+                onClick: fetchGoogleSheetsMeta,
+              }),
+              el('button', {
+                type: 'button',
+                className: 'btn sql-btn-sm',
+                disabled: !tokenValid || !state.gcpSelectedSheet || state.gcpBusy,
+                text: '📥 시트 로컬 적재 (PHI 게이트)',
+                onClick: importGoogleSheetToDuckDb,
+              }),
+            ]),
+          ]),
         ]),
       );
       wrap.appendChild(el('div', { className: 'sql-editor-meta' }, [projIn, viewIn]));
@@ -4739,6 +5174,28 @@
           loadHospitalSandbox();
         }
       }
+    });
+
+    window.addEventListener('message', (ev) => {
+      if (ev.origin !== window.location.origin) return;
+      const d = ev.data;
+      if (!d || d.type !== 'moa-sql-gcp-oauth') return;
+      const expectedState = state.gcpOAuthState;
+      state.gcpOAuthState = '';
+      if (!expectedState || d.state !== expectedState) {
+        setStatus('Google OAuth state 검증에 실패했습니다. 다시 연결해 주세요.', true);
+        return;
+      }
+      if (d.error || !d.accessToken) {
+        setStatus(`Google OAuth 연결 취소/오류: ${d.errorDescription || d.error || '토큰 없음'}`, true);
+        return;
+      }
+      state.gcpAccessToken = String(d.accessToken);
+      state.gcpTokenExpiresAt = Date.now() + Math.max(60, Number(d.expiresIn || 3600)) * 1000;
+      state.gcpTokenScopes = String(d.scope || '');
+      state.gcpDryRunResult = null;
+      setStatus('Google 읽기 전용 OAuth 연결이 완료되었습니다 (브라우저 메모리에만 보관).', false);
+      render();
     });
 
     loadBootstrap();
