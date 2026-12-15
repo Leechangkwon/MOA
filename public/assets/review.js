@@ -148,7 +148,11 @@
     top.appendChild(visBadge);
     card.appendChild(top);
 
-    var title = el('h2', 'review-card__title', doc.title || '제목 없음');
+    var docUrl = '/review/' + encodeURIComponent(doc.public_id);
+    var title = el('h2', 'review-card__title');
+    var titleLink = el('a', 'review-card__title-link', doc.title || '제목 없음');
+    titleLink.setAttribute('href', docUrl);
+    title.appendChild(titleLink);
     card.appendChild(title);
 
     if (doc.description) {
@@ -183,8 +187,19 @@
 
     var foot = el('div', 'review-card__foot');
     var openLink = el('a', 'btn btn--primary', '리뷰 열기');
-    openLink.setAttribute('href', '/review/' + encodeURIComponent(doc.public_id));
+    openLink.setAttribute('href', docUrl);
     foot.appendChild(openLink);
+
+    card.addEventListener('click', function (ev) {
+      if (ev.defaultPrevented) return;
+      if (ev.target && typeof ev.target.closest === 'function' && ev.target.closest('a, button, input, select, textarea')) return;
+      if (window.getSelection && String(window.getSelection()).trim()) return;
+      if (window.location && typeof window.location.assign === 'function') {
+        window.location.assign(docUrl);
+      } else if (window.location) {
+        window.location.href = docUrl;
+      }
+    });
 
     if (doc.created_by === state.user.id || state.user.role === 'Admin') {
       var act = el('div', 'review-card__actions');

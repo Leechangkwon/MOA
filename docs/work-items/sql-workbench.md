@@ -156,3 +156,8 @@
     - `cargo test -p moa-server`: **51 passed; 0 failed; 2 ignored**, `moa_cli` **1 passed**
     - WSL2 릴리스 빌드·기동(`postgresql`, `moa-rust`, `rea-erp`, `cloudflared` 모두 `active`): `http://127.0.0.1:8080/tbox/api/health` (`200`), `http://127.0.0.1:8080/tbox/assets/sql-dental-pack.js` (`200`), `https://moa.qaredi.com/tbox/api/health` (`200`), `https://moa.qaredi.com/tbox/assets/sql-dental-pack.js` (`200`) (`deploy/production-state.json` 미수정)
   - **미검증 항목**: 실물 모바일(iOS/Android) UI, 인증된 실브라우저 클릭 E2E(이번 패치), 실제 치과병원 GCP BigQuery 테이블 실데이터 연동은 미검증으로 기록합니다.
+- **모바일 다크모드 `/review/` 카드 클릭 및 버튼 시인성 수정 (`2026-12-15T09:38+09:00`)**:
+  - `public/assets/moa.css`: `data-service="review"|"sql"|"fpa"|"ops"` 및 `[data-service]` 기본 `--service-color`/`--service-tint` 폴백 추가(`data-design="moa"` 다크모드에서 `.btn--primary` 배경색 누락·어두운 글자 문제 해소)
+  - `public/assets/review.css`: 미정의 `--ink` 참조 5곳을 `var(--fg, #172126)`으로 교체해 다크모드 필터 탭·뱃지·텍스트 가독성 확보, `.review-tab.is-active` 토큰 정렬 및 `.review-card__title-link` · 카드 `cursor: pointer` 스타일 추가
+  - `public/assets/review.js`: 문서 카드 제목(`<a class="review-card__title-link">`) 및 카드 영역 클릭 시(`/review/{public_id}`) 바로 열리도록 개선(버튼·링크·드래그 선택 제외)
+  - 검증: `node tests/sql/run_sql_regression.mjs` (**ALL PASSED**, `test_review_ui.mjs: ALL PASSED`, `test_sql_workbench.mjs` 20 suites), `/srv/moa/scripts/security_lint.sh /srv/moa` (**금지 패턴 0건**), WSL2 동기화·`moa-rust` 재기동 후 `https://moa.qaredi.com/tbox/assets/{review.js,review.css,moa.css}` 모두 `200` 및 반영 확인 (`deploy/production-state.json` 미수정)

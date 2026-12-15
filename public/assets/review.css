@@ -56,7 +56,7 @@
   appearance: none;
   border: 1px solid var(--line, #dde3e7);
   background: transparent;
-  color: var(--ink, #172126);
+  color: var(--fg, #172126);
   padding: 6px 12px;
   border-radius: 999px;
   font-size: 0.88rem;
@@ -65,9 +65,9 @@
 }
 
 .review-tab.is-active {
-  background: var(--brand, #0f766e);
-  border-color: var(--brand, #0f766e);
-  color: #ffffff;
+  background: var(--primary, #0f766e);
+  border-color: var(--primary, #0f766e);
+  color: var(--primary-fg, #ffffff);
 }
 
 .review-search {
@@ -90,11 +90,12 @@
   border: 1px solid var(--line, #dde3e7);
   border-radius: var(--radius, 12px);
   box-shadow: var(--shadow-sm, 0 1px 3px rgba(0, 0, 0, 0.04));
+  cursor: pointer;
   transition: border-color 0.15s ease, transform 0.12s ease;
 }
 
 .review-card:hover {
-  border-color: var(--brand, #0f766e);
+  border-color: var(--primary, #0f766e);
 }
 
 .review-card__top {
@@ -144,6 +145,16 @@
   word-break: break-word;
 }
 
+.review-card__title-link {
+  color: var(--fg, #172126);
+  text-decoration: none;
+  display: block;
+}
+
+.review-card__title-link:hover {
+  text-decoration: underline;
+}
+
 .review-card__desc {
   margin: 0;
   color: var(--muted, #5c6a72);
@@ -165,7 +176,7 @@
   padding: 2px 8px;
   border-radius: 999px;
   background: var(--surface-2, #f2f5f7);
-  color: var(--ink, #172126);
+  color: var(--fg, #172126);
   font-size: 0.78rem;
   font-weight: 600;
 }
@@ -316,7 +327,7 @@
   border: 1px solid var(--line, #dde3e7);
   border-radius: 8px;
   background: transparent;
-  color: var(--ink, #172126);
+  color: var(--fg, #172126);
   text-align: left;
   cursor: pointer;
 }
@@ -518,7 +529,7 @@
 .review-tag-btn {
   border: 1px solid var(--line, #cbd5e1);
   background: var(--surface-2, #f8fafc);
-  color: var(--ink, #172126);
+  color: var(--fg, #172126);
   border-radius: 999px;
   padding: 2px 9px;
   font-size: 0.78rem;
@@ -625,7 +636,7 @@
   border: 1px solid var(--line, #cbd5e1);
   border-radius: 6px;
   background: var(--surface, #ffffff);
-  color: var(--ink, #172126);
+  color: var(--fg, #172126);
   box-sizing: border-box;
 }
 

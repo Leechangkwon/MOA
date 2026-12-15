@@ -299,6 +299,16 @@ function createMockEnv(search = '') {
   assert.equal(env.root.querySelectorAll('script').length, 0, 'XSS payload must not create <script> nodes');
   assert.ok(cards[0].textContent.includes('<img src=x onerror=alert(1)>'), 'Title text stays literal via textContent');
 
+  const titleLinks = env.root.querySelectorAll('.review-card__title-link');
+  assert.equal(titleLinks.length, 2, 'Each card title should have a direct link');
+  assert.equal(titleLinks[0].getAttribute('href'), '/review/11111111-1111-4111-8111-111111111111');
+
+  const reviewCss = fs.readFileSync(path.join(repoRoot, 'public/assets/review.css'), 'utf8');
+  assert.equal(/var\(--ink\b/.test(reviewCss), false, 'review.css must not use undefined --ink variable');
+  const moaCss = fs.readFileSync(path.join(repoRoot, 'public/assets/moa.css'), 'utf8');
+  assert.ok(moaCss.includes('[data-service="review"]'), 'moa.css must define --service-color for review');
+  assert.ok(moaCss.includes('[data-service="sql"]'), 'moa.css must define --service-color for sql');
+
   const hook = env.sandbox.__MOA_REVIEW_TEST_HOOK__;
   hook.setState({ scope: 'mine', search: '' });
   assert.equal(hook.filterDocs().length, 1, 'Mine filter matches owner 42');
