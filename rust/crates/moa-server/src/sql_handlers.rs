@@ -439,7 +439,7 @@ pub async fn sql_index_page(
         cafe_area: false,
         palette_ver: None,
         page_css: &["sql.css"],
-        extra_defer_scripts: &["sql-engine.js", "sql-hospital-pack.js", "sql.js"],
+        extra_defer_scripts: &["sql-engine.js", "sql-hospital-pack.js", "sql-dental-pack.js", "sql.js"],
         page_kind: None,
         sidebar_projects: &[],
         sidebar_projects_more: false,

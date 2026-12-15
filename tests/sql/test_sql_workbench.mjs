@@ -10,9 +10,16 @@ const require = createRequire(import.meta.url);
 
 const Engine = require(path.join(repoRoot, 'public/assets/sql-engine.js'));
 const Pack = require(path.join(repoRoot, 'public/assets/sql-hospital-pack.js'));
+const DentalPack = require(path.join(repoRoot, 'public/assets/sql-dental-pack.js'));
 
 // 1. Static XSS / inline-style / eval guard on all authored SQL JS files
-for (const rel of ['public/assets/sql-engine.js', 'public/assets/sql-hospital-pack.js', 'public/assets/sql.js', 'public/assets/sql-gcp-callback.js']) {
+for (const rel of [
+  'public/assets/sql-engine.js',
+  'public/assets/sql-hospital-pack.js',
+  'public/assets/sql-dental-pack.js',
+  'public/assets/sql.js',
+  'public/assets/sql-gcp-callback.js',
+]) {
   const src = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
   assert.equal(
     /(innerHTML|outerHTML|insertAdjacentHTML|document\.write\(|eval\(|new Function|\.style\.)/.test(src),
@@ -590,10 +597,10 @@ const unscaledVal = Engine.validateMaestroContract('raw_maestro_hospital_monthly
 assert.equal(unscaledVal.ok, true);
 assert.ok(unscaledVal.warnings.some((w) => w.includes('원 단위')));
 
-// Verify every contract aligns with Maestro synthetic tables
-const maestroSyn = Pack.buildSyntheticMaestroMsoDatasets();
+// Verify every contract aligns with Maestro & Dental synthetic tables
+const allSyn = [...Pack.buildSyntheticMaestroMsoDatasets(), ...DentalPack.buildSyntheticDentalClinicDatasets()];
 for (const [cid, contract] of Object.entries(Engine.MAESTRO_SCHEMA_CONTRACTS)) {
-  const ds = maestroSyn.find((d) => d.tableName === cid);
+  const ds = allSyn.find((d) => d.tableName === cid);
   assert.ok(ds, `Missing synthetic table for contract ${cid}`);
   const dsHeaderSet = new Set(ds.headers);
   for (const col of contract.columns) {
@@ -715,4 +722,107 @@ assert.throws(() => Engine.buildGoogleOAuthUrl({
   state: '0123456789abcdef',
 }));
 
-console.log('test_sql_workbench.mjs: ALL PASSED (19 suites, 0 XSS, 0 inline styles)');
+// 20. Option B (Maestro KPIs) + Option A (Single Dental Clinic 5 Contracts & 4-Slide) + Daily Flash 2-Slide Report
+for (const code of ['kpi_maestro_sssg', 'kpi_maestro_cash_runway', 'kpi_maestro_ar_overdue_30d', 'kpi_maestro_forecast_bp_gap']) {
+  assert.ok(Pack.STARTER_GLOSSARY.some((g) => g.code === code), `Maestro glossary missing ${code}`);
+}
+
+const dentalDatasets = DentalPack.buildSyntheticDentalClinicDatasets();
+assert.equal(dentalDatasets.length, 5);
+for (const tbl of ['raw_dental_billing', 'raw_dental_consult', 'raw_dental_appointments', 'raw_dental_costs', 'raw_dental_targets']) {
+  assert.ok(Engine.MAESTRO_SCHEMA_CONTRACTS[tbl], `Contract missing for ${tbl}`);
+  const ds = dentalDatasets.find((d) => d.tableName === tbl);
+  assert.ok(ds && ds.rows.length > 0, `Synthetic dental table empty: ${tbl}`);
+  const mapping = {};
+  for (const h of ds.headers) mapping[h] = h;
+  const applied = Engine.applyMaestroContractMapping(ds.headers, ds.rows, { contractId: tbl, columnMap: mapping, unitScale: 1 });
+  const val = Engine.validateMaestroContract(tbl, applied.headers, applied.rows);
+  assert.equal(val.ok, true, `Dental contract validation failed for ${tbl}: ${JSON.stringify(val)}`);
+}
+
+assert.equal(Engine.normalizeDateValue('2026.04.30'), '2026-04-30');
+assert.equal(Engine.normalizeDateValue('20260430'), '2026-04-30');
+assert.equal(Engine.normalizeDateValue('2026-04-30T14:20:00Z'), '2026-04-30');
+assert.equal(Engine.normalizeDateValue('not-a-date'), '');
+
+const dentalMonthlyModel = Engine.buildExecutiveReportModel({
+  reportDomain: 'dental',
+  title: '단일 치과병원 월간 경영실적 · 원장별 성과 보고서',
+  reportMonth: '2026-04',
+  unitLabel: '백만원',
+  summaryRows: [
+    { metric: '총 수납매출', cur_month: 285.4, prev_year_month: 262.0, yoy_pct: 8.9, ytd_cur: 1090.0, ytd_prev: 990.0, ytd_yoy_pct: 10.1, annual_proj: 3270.0, bp_target: 3360.0, bp_attain_pct: 97.3, decimals: 1, highlight: true },
+    { metric: '비급여 매출', cur_month: 218.2, prev_year_month: 198.0, yoy_pct: 10.2, ytd_cur: 830.0, ytd_prev: 745.0, ytd_yoy_pct: 11.4, annual_proj: 2490.0, bp_target: 2560.0, bp_attain_pct: 97.3, decimals: 1 },
+    { metric: '마케팅비율 (%)', cur_month: 8.2, prev_year_month: 8.5, yoy_pct: -0.3, ytd_cur: 8.1, ytd_prev: 8.4, ytd_yoy_pct: -0.3, annual_proj: 8.1, bp_target: 8.0, bp_attain_pct: 101.3, decimals: 1 },
+    { metric: '변동원가율 (기공+재료 %)', cur_month: 14.5, prev_year_month: 14.0, yoy_pct: 0.5, ytd_cur: 14.2, ytd_prev: 13.8, ytd_yoy_pct: 0.4, annual_proj: 14.2, bp_target: 14.0, bp_attain_pct: 101.4, decimals: 1 },
+  ],
+  brandRows: [
+    { period: '2026-04', brand: '임플란트', revenue: 120.5 },
+    { period: '2026-04', brand: '보철·크라운', revenue: 65.2 },
+  ],
+  regionRows: [
+    { period: '2026-04', region: '서울', revenue: 218.2 },
+    { period: '2026-04', region: '서울 외', revenue: 67.2 },
+  ],
+  msoPlRows: [
+    { entity_scope: '최서연 실장', brand: '김대표 원장', hospital_revenue: 162.4, mso_revenue: 148.0, mso_cost: 3.1, mso_op: 144.9, mso_op_margin_pct: 76.5, fee_rate_pct: 1.9 },
+  ],
+  dqResults: [{ nodeLabel: 'L1', rule: 'not_empty', passed: true, severity: 'pass', detail: 'OK' }],
+});
+assert.equal(dentalMonthlyModel.reportDomain, 'dental');
+const dentalMonthlyHtml = Engine.generateExecutiveReportHtml(dentalMonthlyModel);
+assert.ok(dentalMonthlyHtml.includes('진료항목별'));
+assert.ok(dentalMonthlyHtml.includes('비급여 vs 급여'));
+assert.ok(dentalMonthlyHtml.includes('상담실장'));
+assert.ok(dentalMonthlyHtml.includes('id="slide-4"'));
+
+const dailyFlashModel = Engine.buildDailyFlashReportModel({
+  reportDate: '2026-04-30',
+  kpiRows: [
+    {
+      report_date: '2026-04-30',
+      today_rev_manwon: 1420.5,
+      today_nonpay_manwon: 1120.0,
+      today_refund_manwon: 35.0,
+      mtd_rev_manwon: 28540.0,
+      month_target_manwon: 29500.0,
+      mtd_attain_pct: 96.7,
+      elapsed_days: 26,
+      total_working_days: 26,
+      remain_days: 0,
+      required_daily_runrate_manwon: 0,
+      today_consults: 12,
+      today_agreed: 9,
+      today_consent_pct: 75.0,
+      today_agreed_manwon: 1850.0,
+      today_noshow_pct: 6.8,
+      chair_util_pct: 84.5,
+      today_visited: 41,
+      today_new_patients: 7,
+      next_day_bookings: 44,
+      next_7d_bookings: 238,
+      mtd_unagreed_fu: 19,
+    },
+  ],
+  categoryRows: [
+    { treatment_category: '임플란트', payer_type: '비급여', today_rev_manwon: 680.0, today_refund_manwon: 0, mtd_rev_manwon: 12100.0, today_share_pct: 47.9 },
+    { treatment_category: '보철·크라운', payer_type: '비급여', today_rev_manwon: 320.0, today_refund_manwon: 35.0, mtd_rev_manwon: 6500.0, today_share_pct: 22.5 },
+  ],
+  staffRows: [
+    { doctor_name: '김대표 원장', counselor_name: '최서연 실장', consults: 7, agreed: 6, consent_pct: 85.7, proposed_manwon: 1320.0, agreed_manwon: 1180.0 },
+  ],
+  exceptionRows: [
+    { category: '상담 F/U', target_name: '당월 미동의', metric_value: 19, alert_level: 'WARN', alert_reason: '미동의 상담 19건 해피콜 필요' },
+  ],
+  dqResults: [{ nodeLabel: 'L1', rule: 'not_empty', passed: true, severity: 'pass', detail: 'OK' }],
+});
+assert.equal(dailyFlashModel.reportKind, 'daily_flash');
+const dailyFlashHtml = Engine.generateDailyFlashReportHtml(dailyFlashModel);
+assert.ok(dailyFlashHtml.includes('id="slide-1"'));
+assert.ok(dailyFlashHtml.includes('id="slide-2"'));
+assert.ok(dailyFlashHtml.includes('ev.source!==window.parent'));
+assert.ok(dailyFlashHtml.includes('<svg'));
+assert.ok(dailyFlashHtml.includes('@page{size:A4 landscape'));
+assert.ok(dailyFlashHtml.includes('단일 치과병원 일일 경영 마감 보고'));
+
+console.log('test_sql_workbench.mjs: ALL PASSED (20 suites, 0 XSS, 0 inline styles)');

@@ -3,6 +3,20 @@
 
   const Engine = window.MoaSqlEngine;
   const Pack = window.MoaSqlHospitalPack;
+  const DentalPack = window.MoaSqlDentalPack;
+
+  const ALL_STARTER_PIPELINES = [
+    ...Pack.STARTER_PIPELINES,
+    ...(DentalPack && Array.isArray(DentalPack.DENTAL_STARTER_PIPELINES) ? DentalPack.DENTAL_STARTER_PIPELINES : []),
+  ];
+  const ALL_STARTER_GLOSSARY = [
+    ...Pack.STARTER_GLOSSARY,
+    ...(DentalPack && Array.isArray(DentalPack.DENTAL_STARTER_GLOSSARY) ? DentalPack.DENTAL_STARTER_GLOSSARY : []),
+  ];
+  const ALL_STARTER_SQL_TEMPLATES = [
+    ...Pack.STARTER_SQL_TEMPLATES,
+    ...(DentalPack && Array.isArray(DentalPack.DENTAL_STARTER_SQL_TEMPLATES) ? DentalPack.DENTAL_STARTER_SQL_TEMPLATES : []),
+  ];
 
   const DIALECT_LABELS = {
     bigquery: 'BigQuery SQL',
@@ -108,15 +122,15 @@
       engineStatus: duckdbReadyAttr ? '준비됨 (최초 실행 시 브라우저 로드)' : '벤더 미설치',
       // Editor state
       editingAssetId: null,
-      editorTitle: Pack.STARTER_SQL_TEMPLATES[0].title,
-      editorDesc: Pack.STARTER_SQL_TEMPLATES[0].description,
+      editorTitle: ALL_STARTER_SQL_TEMPLATES[0].title,
+      editorDesc: ALL_STARTER_SQL_TEMPLATES[0].description,
       editorDialect: 'bigquery',
       editorCategory: 'revenue',
       editorVisibility: 'private',
       editorTags: '병원매출, BigQuery',
-      editorBody: Pack.STARTER_SQL_TEMPLATES[0].body,
+      editorBody: ALL_STARTER_SQL_TEMPLATES[0].body,
       autoTranspile: true,
-      paramValues: { start_date: '2026-01-01', end_date: '2026-03-31', branch: 'ALL', report_month: '2026-04' },
+      paramValues: { start_date: '2026-01-01', end_date: '2026-03-31', branch: 'ALL', report_month: '2026-04', report_date: '2026-04-30' },
       // Query result state
       activeTableName: '',
       builderGroupCol: '',
@@ -132,8 +146,8 @@
       libDialect: 'all',
       libCategory: 'all',
       // Pipeline state
-      selectedPipelineKey: Pack.STARTER_PIPELINES[0].key,
-      activePipeline: JSON.parse(JSON.stringify(Pack.STARTER_PIPELINES[0])),
+      selectedPipelineKey: ALL_STARTER_PIPELINES[0].key,
+      activePipeline: JSON.parse(JSON.stringify(ALL_STARTER_PIPELINES[0])),
       pipelineNodeStatus: {},
       pipelineRunOutput: null,
       lastSubmittedReview: null,
@@ -333,6 +347,7 @@
       if (typeof dlg.showModal === 'function') dlg.showModal();
       else dlg.setAttribute('open', 'open');
     }
+
 
     function syncBuilderDefaults(tableInfo) {
       if (!tableInfo) return;
@@ -1133,6 +1148,7 @@
       else dlg.setAttribute('open', 'open');
     }
 
+
     function openTboxPickerDialog() {
       const dlg = el('dialog', {
         className: 'sql-dialog sql-dialog--wide',
@@ -1682,6 +1698,7 @@
       else dlg.setAttribute('open', 'open');
     }
 
+
     async function handleLocalFiles(fileList) {
       for (const file of Array.from(fileList || [])) {
         const buf = new Uint8Array(await file.arrayBuffer());
@@ -1749,6 +1766,7 @@
       else dlg.setAttribute('open', 'open');
     }
 
+
     async function loadHospitalSandbox() {
       const datasets = Pack.buildSyntheticHospitalDatasets();
       await ingestParsedDatasets(datasets);
@@ -1756,7 +1774,7 @@
 
     async function loadMaestroHospitalSandbox(opts) {
       const datasets = Pack.buildSyntheticMaestroMsoDatasets();
-      const maestroPipe = Pack.STARTER_PIPELINES.find((p) => p.key === 'pipe_maestro_hospital_mso_exec');
+      const maestroPipe = ALL_STARTER_PIPELINES.find((p) => p.key === 'pipe_maestro_hospital_mso_exec');
       if (maestroPipe) {
         state.selectedPipelineKey = maestroPipe.key;
         state.activePipeline = JSON.parse(JSON.stringify(maestroPipe));
@@ -1768,8 +1786,115 @@
       await ingestParsedDatasets(datasets, opts);
     }
 
+    async function loadDentalClinicSandbox(opts, preferredKey) {
+      if (!DentalPack || typeof DentalPack.buildSyntheticDentalClinicDatasets !== 'function') {
+        setStatus('단일 치과병원 팩(sql-dental-pack.js)이 로드되지 않았습니다.', true);
+        return;
+      }
+      const datasets = DentalPack.buildSyntheticDentalClinicDatasets();
+      const targetKey = preferredKey || 'pipe_dental_monthly_exec';
+      const dentalPipe =
+        ALL_STARTER_PIPELINES.find((p) => p.key === targetKey) ||
+        ALL_STARTER_PIPELINES.find((p) => p.key === 'pipe_dental_daily_flash');
+      if (dentalPipe) {
+        state.selectedPipelineKey = dentalPipe.key;
+        state.activePipeline = JSON.parse(JSON.stringify(dentalPipe));
+        state.pipelineNodeStatus = {};
+        state.pipelineRunOutput = null;
+        state.lastSubmittedReview = null;
+        state.paramValues.report_month = '2026-04';
+        state.paramValues.report_date = '2026-04-30';
+      }
+      await ingestParsedDatasets(datasets, opts);
+    }
+
+    function renderReportHtmlForModel(model) {
+      if (model && model.reportKind === 'daily_flash') {
+        return Engine.generateDailyFlashReportHtml(model);
+      }
+      return Engine.generateExecutiveReportHtml(model);
+    }
+
+    function openReportPreviewForModel(model) {
+      if (model && model.reportKind === 'daily_flash') {
+        return openDailyFlashPreviewDialog(model);
+      }
+      return openExecutiveReportPreviewDialog(model);
+    }
+
     function buildReportModelFromPipelineRun(pipe, runOut) {
       const nodeResults = runOut?.nodeResults || [];
+      const failedNodes = nodeResults.filter((n) => n.status === 'fail' || n.status === 'dq_fail');
+
+      // 1) Daily Flash 2-slide Dental Report
+      const dailyKpiNode = nodeResults.find((n) => n.tableName === 'rep_daily_kpi_mtd');
+      if (dailyKpiNode && dailyKpiNode.status === 'ok') {
+        const catNode = nodeResults.find((n) => n.tableName === 'rep_daily_category_mix');
+        const staffNode = nodeResults.find((n) => n.tableName === 'rep_daily_staff_perf');
+        const excNode = nodeResults.find((n) => n.tableName === 'rep_daily_exceptions_next');
+        const rDate = state.paramValues.report_date || dailyKpiNode.rows?.[0]?.report_date || '2026-04-30';
+        const dm = Engine.buildDailyFlashReportModel({
+          title: `단일 치과병원 일일 경영 마감 보고 (${rDate})`,
+          pipelineTitle: pipe.title,
+          reportDate: rDate,
+          unitLabel: '만원',
+          kpiRows: dailyKpiNode.rows || [],
+          categoryRows: catNode?.rows || [],
+          staffRows: staffNode?.rows || [],
+          exceptionRows: excNode?.rows || [],
+          dqResults: runOut?.dqResults || [],
+        });
+        dm.failedNodes = failedNodes;
+        return dm;
+      }
+
+      // 2) Single Dental Hospital Monthly 4-slide Report
+      const dentalSumNode = nodeResults.find((n) => n.tableName === 'rep_dental_summary_table');
+      const dentalTrendNode = nodeResults.find((n) => n.tableName === 'rep_dental_category_trend');
+      const dentalStaffNode = nodeResults.find((n) => n.tableName === 'rep_dental_staff_pl');
+      if (dentalSumNode && dentalSumNode.status === 'ok' && dentalTrendNode && dentalStaffNode) {
+        const dentalBridgeNode = nodeResults.find((n) => n.tableName === 'rep_dental_funnel_bridge');
+        const dentalAlertNode = nodeResults.find((n) => n.tableName === 'rep_dental_alerts');
+        const dentalCashNode = nodeResults.find((n) => n.tableName === 'rep_dental_pipeline_cash');
+        const dentalForecastNode = nodeResults.find((n) => n.tableName === 'rep_dental_rolling_forecast');
+        const byCatMap = new Map();
+        const byPayerMap = new Map();
+        for (const r of dentalTrendNode.rows || []) {
+          const bKey = `${r.period}::${r.brand}`;
+          byCatMap.set(bKey, {
+            period: r.period,
+            brand: r.brand,
+            revenue: Number(byCatMap.get(bKey)?.revenue || 0) + Number(r.revenue || 0),
+          });
+          const regLabel = r.payer_type === '비급여' || r.region === '서울' ? '서울' : '서울 외';
+          const rKey = `${r.period}::${regLabel}`;
+          byPayerMap.set(rKey, {
+            period: r.period,
+            region: regLabel,
+            revenue: Number(byPayerMap.get(rKey)?.revenue || 0) + Number(r.revenue || 0),
+          });
+        }
+        const dmm = Engine.buildExecutiveReportModel({
+          reportDomain: 'dental',
+          title: '단일 치과병원 월간 경영실적 · 원장별 성과 보고서',
+          reportMonth: state.paramValues.report_month || '2026-04',
+          pipelineTitle: pipe.title,
+          unitLabel: '백만원',
+          summaryRows: dentalSumNode.rows || [],
+          brandRows: Array.from(byCatMap.values()),
+          regionRows: Array.from(byPayerMap.values()),
+          msoPlRows: dentalStaffNode.rows || [],
+          growthBridgeRows: dentalBridgeNode?.rows || [],
+          branchAlertRows: dentalAlertNode?.rows || [],
+          cashArRows: dentalCashNode?.rows || [],
+          forecastRows: dentalForecastNode?.rows || [],
+          dqResults: runOut?.dqResults || [],
+        });
+        dmm.failedNodes = failedNodes;
+        return dmm;
+      }
+
+      // 3) Maestro MSO Executive 4-slide Report
       const sumNode = nodeResults.find((n) => n.tableName === 'rep_ceo_summary_table');
       const trendNode = nodeResults.find((n) => n.tableName === 'rep_ceo_brand_region_trend');
       const msoNode = nodeResults.find((n) => n.tableName === 'rep_ceo_mso_pl_summary');
@@ -1778,7 +1903,6 @@
       const cashNode = nodeResults.find((n) => n.tableName === 'rep_ceo_cash_ar');
       const forecastNode = nodeResults.find((n) => n.tableName === 'rep_ceo_rolling_forecast');
 
-      const failedNodes = nodeResults.filter((n) => n.status === 'fail' || n.status === 'dq_fail');
       if (sumNode && sumNode.status === 'ok' && trendNode && msoNode) {
         const byBrandMap = new Map();
         const byRegMap = new Map();
@@ -2188,7 +2312,11 @@
           pipeline_public_id: pipe?.public_id || null,
           pipeline_key: String(pipe?.key || '').slice(0, 120),
           pipeline_title: String(pipe?.title || 'Maestro 대표 보고 파이프라인').slice(0, 200),
-          report_month: String(state.paramValues?.report_month || '').slice(0, 20),
+          report_month: String(
+            pipe?.reportKind === 'daily_flash'
+              ? (state.paramValues?.report_date || state.paramValues?.report_month || '')
+              : (state.paramValues?.report_month || ''),
+          ).slice(0, 20),
           status,
           node_count: Math.min(nodes.length || (pipe?.dag?.nodes || []).length || 0, 200),
           dq_passed: dqPassed,
@@ -2222,11 +2350,15 @@
       if (!checkUnmaskedExportWarning({ hardBlock: true })) return null;
       try {
         setStatus('대표 보고서를 문서 리뷰(/review/)로 상신하는 중…', false);
-        const html = Engine.generateExecutiveReportHtml(model);
+        const html = renderReportHtmlForModel(model);
         const fd = new FormData();
-        const safeMonth = String(model.reportMonth || 'latest').replace(/[^0-9A-Za-z_-]/g, '_');
-        fd.append('file', new Blob([html], { type: 'text/html;charset=utf-8' }), `maestro_ceo_report_${safeMonth}.html`);
-        fd.append('title', `${model.title} (${model.reportMonth})`);
+        const periodTag = model.reportDate || model.reportMonth || 'latest';
+        const safeMonth = String(periodTag).replace(/[^0-9A-Za-z_-]/g, '_');
+        const filePrefix = model.reportKind === 'daily_flash'
+          ? 'dental_daily_flash'
+          : (model.reportDomain === 'dental' ? 'dental_monthly_report' : 'maestro_ceo_report');
+        fd.append('file', new Blob([html], { type: 'text/html;charset=utf-8' }), `${filePrefix}_${safeMonth}.html`);
+        fd.append('title', `${model.title} (${periodTag})`);
         fd.append('description', `MOA SQL 오케스트레이션 자동 생성 보고서 · 파이프라인: ${model.pipelineTitle}`);
         const vis = state.editorVisibility === 'company'
           ? 'company'
@@ -2480,26 +2612,23 @@
       }
       slide1Wrap.appendChild(commGrid);
 
-      // Slide 2: MSO Separation + DQ
+      // Slide 2: MSO Separation / Dental Staff & DQ
       slide2Wrap.appendChild(
         el('div', { className: 'sql-report-slide-head' }, [
-          el('h4', { className: 'sql-prep-section__title', text: 'Slide 2 · 병원 별도 / MSO 별도 손익 및 DQ 검증' }),
+          el('h4', {
+            className: 'sql-prep-section__title',
+            text: model.labels?.slide2Heading || 'Slide 2 · 병원 별도 / MSO 별도 손익 및 DQ 검증',
+          }),
         ]),
       );
       if ((model.msoPlRows || []).length > 0) {
         const msoTbl = el('table', { className: 'sql-grid' });
+        const s2Headers = model.reportDomain === 'dental'
+          ? ['상담실장', '담당원장', '수납매출', '상담동의액', '환불액', '순성과', '동의율', '환불률']
+          : ['구분', '브랜드/법인', '병원매출', 'MSO 영업매출', 'MSO 영업비용', 'MSO 영업이익', '영업이익률', '수수료율'];
         msoTbl.appendChild(
           el('thead', null, [
-            el('tr', null, [
-              el('th', { text: '구분' }),
-              el('th', { text: '브랜드/법인' }),
-              el('th', { text: '병원매출' }),
-              el('th', { text: 'MSO 영업매출' }),
-              el('th', { text: 'MSO 영업비용' }),
-              el('th', { text: 'MSO 영업이익' }),
-              el('th', { text: '영업이익률' }),
-              el('th', { text: '수수료율' }),
-            ]),
+            el('tr', null, s2Headers.map((h) => el('th', { text: h }))),
           ]),
         );
         const mtb = el('tbody');
@@ -3007,7 +3136,7 @@
             onClick: () => {
               if (!checkUnmaskedExportWarning()) return;
               const active = getActiveModel();
-              const html = Engine.generateExecutiveReportHtml(active);
+              const html = renderReportHtmlForModel(active);
               const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
               window.open(url, '_blank', 'noopener');
               setTimeout(() => URL.revokeObjectURL(url), 10000);
@@ -3020,9 +3149,10 @@
             onClick: () => {
               if (!checkUnmaskedExportWarning()) return;
               const active = getActiveModel();
-              const html = Engine.generateExecutiveReportHtml(active);
+              const html = renderReportHtmlForModel(active);
+              const prefix = active.reportDomain === 'dental' ? 'dental_monthly_report' : 'maestro_ceo_report';
               downloadBlob(
-                `maestro_ceo_report_${active.reportMonth || 'latest'}.html`,
+                `${prefix}_${active.reportMonth || 'latest'}.html`,
                 new Blob([html], { type: 'text/html;charset=utf-8' }),
               );
             },
@@ -3048,6 +3178,240 @@
             text: '📤 문서 리뷰(/review/)로 제출',
             onClick: async () => {
               const doc = await submitExecutiveReportToReview(getActiveModel());
+              if (doc) close();
+            },
+          }),
+        ]),
+      );
+
+      document.body.appendChild(dlg);
+      if (typeof dlg.showModal === 'function') dlg.showModal();
+      else dlg.setAttribute('open', 'open');
+    }
+
+    function openDailyFlashPreviewDialog(model) {
+      const m = model && model.reportKind === 'daily_flash' ? model : Engine.buildDailyFlashReportModel(model || {});
+      const dlg = el('dialog', { className: 'sql-dialog sql-dialog--wide', 'aria-label': '일일 마감 보고서 미리보기' });
+      const close = () => {
+        if (dlg.open) dlg.close();
+        dlg.remove();
+      };
+      const body = el('div', { className: 'sql-dialog__body' });
+
+      if (Array.isArray(m.failedNodes) && m.failedNodes.length > 0) {
+        const firstFail = m.failedNodes[0];
+        body.appendChild(
+          el('div', { className: 'sql-status-toast is-error' }, [
+            el('strong', { text: `주의: 파이프라인 실행이 '${firstFail.label || firstFail.id}' 단계에서 중단되었습니다. ` }),
+            el('span', { text: firstFail.error || 'DQ 검증 실패' }),
+          ]),
+        );
+      }
+
+      const slide1Wrap = el('div', { className: 'sql-report-slide-pane' });
+      const slide2Wrap = el('div', { className: 'sql-report-slide-pane' });
+      const tab1Btn = el('button', { className: 'sql-report-slide-tab', type: 'button', text: 'Slide 1 · 당일 마감 & MTD' });
+      const tab2Btn = el('button', { className: 'sql-report-slide-tab', type: 'button', text: 'Slide 2 · 원장 · 경보 · D+1' });
+      const tabAllBtn = el('button', { className: 'sql-report-slide-tab', type: 'button', text: '전체 보기 (1~2)' });
+      const prevBtn = el('button', { className: 'btn btn--quiet sql-btn-sm', type: 'button', text: '← 이전 슬라이드' });
+      const nextBtn = el('button', { className: 'btn btn--quiet sql-btn-sm', type: 'button', text: '다음 슬라이드 →' });
+
+      const panes = { '1': slide1Wrap, '2': slide2Wrap };
+      const tabBtns = { '1': tab1Btn, '2': tab2Btn, all: tabAllBtn };
+      let activeSlide = '1';
+      function setActiveSlide(mode) {
+        activeSlide = mode === '1' || mode === '2' || mode === 'all' ? mode : '1';
+        panes['1'].classList.toggle('is-hidden', activeSlide !== 'all' && activeSlide !== '1');
+        panes['2'].classList.toggle('is-hidden', activeSlide !== 'all' && activeSlide !== '2');
+        for (const [k, btn] of Object.entries(tabBtns)) {
+          const isAct = activeSlide === k;
+          btn.classList.toggle('is-active', isAct);
+          btn.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+        }
+        prevBtn.disabled = activeSlide === '1';
+        nextBtn.disabled = activeSlide === '2';
+        body.scrollTop = 0;
+      }
+      tab1Btn.addEventListener('click', () => setActiveSlide('1'));
+      tab2Btn.addEventListener('click', () => setActiveSlide('2'));
+      tabAllBtn.addEventListener('click', () => setActiveSlide('all'));
+      prevBtn.addEventListener('click', () => setActiveSlide('1'));
+      nextBtn.addEventListener('click', () => setActiveSlide('2'));
+
+      body.appendChild(el('div', { className: 'sql-report-slide-tabs' }, [tab1Btn, tab2Btn, tabAllBtn]));
+
+      const dqPass = (m.dqResults || []).filter((d) => d.passed).length;
+      const dqTotal = (m.dqResults || []).length;
+      slide1Wrap.appendChild(
+        el('div', { className: 'sql-report-slide-head' }, [
+          el('h4', { className: 'sql-prep-section__title', text: `Slide 1 · ${m.title} (단위: ${m.unitLabel || '만원'})` }),
+          el('div', { className: 'sql-toolbar__group' }, [
+            el('span', { className: 'sql-pill sql-pill--ok', text: `DQ ${dqPass}/${dqTotal} · 일일 마감` }),
+            el('span', { className: 'sql-pill sql-pill--info', text: `생성 ${m.generatedAt}` }),
+          ]),
+        ]),
+      );
+
+      const kpiGrid = el('div', { className: 'sql-report-kpi-grid' });
+      for (const k of m.kpis || []) {
+        kpiGrid.appendChild(
+          el('div', { className: `sql-report-kpi tone-${k.tone || 'up'}` }, [
+            el('div', { className: 'sql-report-kpi__lbl', text: k.label }),
+            el('div', { className: 'sql-report-kpi__val', text: k.value }),
+            el('div', { className: 'sql-report-kpi__sub', text: k.delta }),
+          ]),
+        );
+      }
+      slide1Wrap.appendChild(kpiGrid);
+
+      const catTbl = el('table', { className: 'sql-grid' });
+      catTbl.appendChild(
+        el('thead', null, [
+          el('tr', null, ['진료항목', '구분', '당일(만)', '환불(만)', 'MTD누적(만)', '당일비중'].map((h) => el('th', { text: h }))),
+        ]),
+      );
+      const catTb = el('tbody');
+      for (const r of m.categoryRows || []) {
+        catTb.appendChild(
+          el('tr', null, [
+            el('td', { text: r.treatment_category || '' }),
+            el('td', { text: r.payer_type || '' }),
+            el('td', { text: Number(r.today_rev_manwon || 0).toFixed(1) }),
+            el('td', { text: Number(r.today_refund_manwon || 0).toFixed(1) }),
+            el('td', { text: Number(r.mtd_rev_manwon || 0).toFixed(1) }),
+            el('td', { text: `${Number(r.today_share_pct || 0).toFixed(1)}%` }),
+          ]),
+        );
+      }
+      catTbl.appendChild(catTb);
+
+      slide1Wrap.appendChild(
+        el('div', { className: 'sql-report-charts' }, [
+          el('div', { className: 'sql-report-chart-box' }, [
+            el('h5', { className: 'sql-report-chart-box__title', text: m.categoryChart?.title || '당일 vs 일평균 수납 (만원)' }),
+            renderStackedBarSvgDom(m.categoryChart),
+          ]),
+          el('div', { className: 'sql-prep-preview-wrap' }, [catTbl]),
+        ]),
+      );
+
+      const commGrid = el('div', { className: 'sql-report-charts' });
+      for (const c of m.commentaries || []) {
+        const ul = el('ul', { className: 'sql-report-comm-list' });
+        for (const b of c.bullets || []) ul.appendChild(el('li', { text: b }));
+        commGrid.appendChild(el('div', { className: 'sql-card' }, [el('h5', { className: 'sql-card__title', text: c.heading }), ul]));
+      }
+      slide1Wrap.appendChild(commGrid);
+
+      // Slide 2: Staff Perf + Exceptions & Next-Day
+      slide2Wrap.appendChild(
+        el('div', { className: 'sql-report-slide-head' }, [
+          el('h4', { className: 'sql-prep-section__title', text: `Slide 2 · 원장·상담실장 일일 성과 · 당일 경보 & 익일(D+1) (${m.reportDate})` }),
+        ]),
+      );
+      const nd = m.nextDaySummary || {};
+      slide2Wrap.appendChild(
+        el('div', { className: 'sql-toolbar__group' }, [
+          el('span', { className: 'sql-pill sql-pill--info', text: `익일(D+1) 확정 예약 ${nd.nextDayBook || 0}건` }),
+          el('span', { className: 'sql-pill sql-pill--info', text: `향후 7일 예약 ${nd.next7dBook || 0}건` }),
+          el('span', { className: 'sql-pill sql-pill--warn', text: `당월 미동의 F/U 대기 ${nd.mtdUnagreed || 0}건` }),
+          el('span', { className: 'sql-pill', text: `잔여 ${nd.remainDays || 0}일 필요 일매출 ${Number(nd.reqRunrate || 0).toFixed(1)}만원` }),
+        ]),
+      );
+
+      slide2Wrap.appendChild(el('h5', { className: 'sql-card__title', text: '1. 원장 · 상담실장별 당일 상담 · 동의 성과' }));
+      const stTbl = el('table', { className: 'sql-grid' });
+      stTbl.appendChild(
+        el('thead', null, [
+          el('tr', null, ['원장', '상담실장', '상담건', '동의건', '동의율', '제시액(만)', '동의액(만)'].map((h) => el('th', { text: h }))),
+        ]),
+      );
+      const stTb = el('tbody');
+      for (const r of m.staffRows || []) {
+        stTb.appendChild(
+          el('tr', null, [
+            el('td', { text: r.doctor_name || '' }),
+            el('td', { text: r.counselor_name || '' }),
+            el('td', { text: String(Math.round(Number(r.consults || 0))) }),
+            el('td', { text: String(Math.round(Number(r.agreed || 0))) }),
+            el('td', { text: `${Number(r.consent_pct || 0).toFixed(1)}%` }),
+            el('td', { text: Number(r.proposed_manwon || 0).toFixed(1) }),
+            el('td', { text: Number(r.agreed_manwon || 0).toFixed(1) }),
+          ]),
+        );
+      }
+      stTbl.appendChild(stTb);
+      slide2Wrap.appendChild(el('div', { className: 'sql-prep-preview-wrap' }, [stTbl]));
+
+      slide2Wrap.appendChild(el('h5', { className: 'sql-card__title', text: '2. 당일 이상 경보(고액 환불 · 노쇼 급증) & 익일 준비 현황' }));
+      const exTbl = el('table', { className: 'sql-grid' });
+      exTbl.appendChild(
+        el('thead', null, [
+          el('tr', null, ['구분', '대상', '수치', '상태', '세부 내용 및 조치'].map((h) => el('th', { text: h }))),
+        ]),
+      );
+      const exTb = el('tbody');
+      for (const e of m.exceptionRows || []) {
+        const pillCls = e.alert_level === 'CRITICAL' ? 'sql-pill--danger' : e.alert_level === 'WARN' ? 'sql-pill--warn' : 'sql-pill--ok';
+        exTb.appendChild(
+          el('tr', null, [
+            el('td', { text: e.scope || e.category || '' }),
+            el('td', { text: e.target_name || '' }),
+            el('td', { text: `${Number(e.metric_val ?? e.metric_value ?? 0).toFixed(1)}${e.unit || ''}` }),
+            el('td', null, [el('span', { className: `sql-pill ${pillCls}`, text: e.alert_level || 'OK' })]),
+            el('td', { text: e.alert_reason || '' }),
+          ]),
+        );
+      }
+      exTbl.appendChild(exTb);
+      slide2Wrap.appendChild(el('div', { className: 'sql-prep-preview-wrap' }, [exTbl]));
+
+      body.appendChild(slide1Wrap);
+      body.appendChild(slide2Wrap);
+      setActiveSlide('1');
+
+      dlg.appendChild(
+        el('div', { className: 'sql-dialog__head' }, [
+          el('h3', { className: 'sql-panel__title', text: `🦷 일일 마감 2슬라이드 미리보기 (${m.reportDate})` }),
+          el('button', { className: 'btn btn--quiet sql-btn-sm', type: 'button', text: '닫기', onClick: close }),
+        ]),
+      );
+      dlg.appendChild(body);
+      dlg.appendChild(
+        el('div', { className: 'sql-dialog__foot' }, [
+          prevBtn,
+          nextBtn,
+          el('button', {
+            className: 'btn btn--quiet',
+            type: 'button',
+            text: '새 탭에서 전체 보기 (인쇄/PDF)',
+            onClick: () => {
+              if (!checkUnmaskedExportWarning()) return;
+              const html = Engine.generateDailyFlashReportHtml(m);
+              const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
+              window.open(url, '_blank', 'noopener');
+              setTimeout(() => URL.revokeObjectURL(url), 10000);
+            },
+          }),
+          el('button', {
+            className: 'btn btn--quiet',
+            type: 'button',
+            text: 'HTML 내려받기',
+            onClick: () => {
+              if (!checkUnmaskedExportWarning()) return;
+              const html = Engine.generateDailyFlashReportHtml(m);
+              downloadBlob(
+                `dental_daily_flash_${m.reportDate || 'latest'}.html`,
+                new Blob([html], { type: 'text/html;charset=utf-8' }),
+              );
+            },
+          }),
+          el('button', {
+            className: 'btn',
+            type: 'button',
+            text: '📤 문서 리뷰(/review/)로 제출',
+            onClick: async () => {
+              const doc = await submitExecutiveReportToReview(m);
               if (doc) close();
             },
           }),
@@ -3258,6 +3622,12 @@
             el('button', {
               className: 'btn btn--quiet sql-btn-sm',
               type: 'button',
+              text: '🦷 단일 치과병원 팩 적재',
+              onClick: () => loadDentalClinicSandbox(null, 'pipe_dental_daily_flash'),
+            }),
+            el('button', {
+              className: 'btn btn--quiet sql-btn-sm',
+              type: 'button',
               text: '가상 병원 5종 적재',
               onClick: loadHospitalSandbox,
             }),
@@ -3438,6 +3808,12 @@
             type: 'button',
             text: 'Maestro MSO 팩',
             onClick: () => loadMaestroHospitalSandbox(),
+          }),
+          el('button', {
+            className: 'btn btn--quiet sql-btn-sm',
+            type: 'button',
+            text: '🦷 단일 치과 팩',
+            onClick: () => loadDentalClinicSandbox(null, 'pipe_dental_daily_flash'),
           }),
           el('button', {
             className: 'btn btn--quiet sql-btn-sm',
@@ -4042,9 +4418,9 @@
       }
       wrap.appendChild(myGrid);
 
-      wrap.appendChild(el('h3', { className: 'sql-panel__title', text: `병원 실무 SQL · LookML 스타터 템플릿 (${Pack.STARTER_SQL_TEMPLATES.length}종)` }));
+      wrap.appendChild(el('h3', { className: 'sql-panel__title', text: `병원 실무 SQL · LookML 스타터 템플릿 (${ALL_STARTER_SQL_TEMPLATES.length}종)` }));
       const tplGrid = el('div', { className: 'sql-cards-grid' });
-      for (const t of Pack.STARTER_SQL_TEMPLATES.filter(matchItem)) {
+      for (const t of ALL_STARTER_SQL_TEMPLATES.filter(matchItem)) {
         tplGrid.appendChild(
           el('div', { className: 'sql-card' }, [
             el('div', { className: 'sql-card__head' }, [
@@ -4083,7 +4459,7 @@
       const dag = pipe.dag || pipe.dag_json || { nodes: [], edges: [], params: [] };
 
       const allChoices = [
-        ...Pack.STARTER_PIPELINES.map((p) => ({ key: p.key, label: `[스타터] ${p.title}`, obj: p, saved: false })),
+        ...ALL_STARTER_PIPELINES.map((p) => ({ key: p.key, label: `[스타터] ${p.title}`, obj: p, saved: false })),
         ...state.pipelines.map((p) => ({
           key: p.public_id,
           label: `[저장됨] ${p.title}`,
@@ -4129,14 +4505,21 @@
                   const needsMaestro = missingSources.some((n) =>
                     String(n.tableName || n.id).startsWith('raw_maestro_'),
                   );
+                  const needsDental = missingSources.some((n) =>
+                    String(n.tableName || n.id).startsWith('raw_dental_'),
+                  );
                   setStatus(
                     needsMaestro
                       ? '원천 테이블이 없어 병원·MSO(Maestro) 합성 팩을 먼저 적재하고 실행합니다…'
-                      : '원천 테이블이 없어 가상 병원 데이터 5종을 먼저 적재하고 실행합니다…',
+                      : needsDental
+                        ? '원천 테이블이 없어 단일 치과병원 합성 팩을 먼저 적재하고 실행합니다…'
+                        : '원천 테이블이 없어 가상 병원 데이터 5종을 먼저 적재하고 실행합니다…',
                     false,
                   );
                   if (needsMaestro) {
                     await loadMaestroHospitalSandbox({ skipPreview: true });
+                  } else if (needsDental) {
+                    await loadDentalClinicSandbox({ skipPreview: true }, pipe.key);
                   } else {
                     await ingestParsedDatasets(Pack.buildSyntheticHospitalDatasets(), { skipPreview: true });
                   }
@@ -4201,7 +4584,7 @@
                   text: '📊 대표 보고서 미리보기',
                   onClick: () => {
                     const model = buildReportModelFromPipelineRun(pipe, state.pipelineRunOutput);
-                    openExecutiveReportPreviewDialog(model);
+                    openReportPreviewForModel(model);
                   },
                 })
               : null,
@@ -4213,9 +4596,12 @@
                   onClick: () => {
                     if (!checkUnmaskedExportWarning()) return;
                     const model = buildReportModelFromPipelineRun(pipe, state.pipelineRunOutput);
-                    const html = Engine.generateExecutiveReportHtml(model);
+                    const html = renderReportHtmlForModel(model);
+                    const prefix = model.reportKind === 'daily_flash'
+                      ? 'dental_daily_flash'
+                      : (model.reportDomain === 'dental' ? 'dental_monthly_report' : 'maestro_ceo_report');
                     downloadBlob(
-                      `maestro_ceo_report_${model.reportMonth || 'latest'}.html`,
+                      `${prefix}_${model.reportDate || model.reportMonth || 'latest'}.html`,
                       new Blob([html], { type: 'text/html;charset=utf-8' }),
                     );
                   },
@@ -4545,7 +4931,7 @@
       const grid = el('div', { className: 'sql-cards-grid' });
       const combined = [
         ...state.glossaries.map((g) => ({ ...g, saved: true })),
-        ...Pack.STARTER_GLOSSARY.map((g) => ({ ...g, saved: false })),
+        ...ALL_STARTER_GLOSSARY.map((g) => ({ ...g, saved: false })),
       ];
       for (const g of combined) {
         grid.appendChild(

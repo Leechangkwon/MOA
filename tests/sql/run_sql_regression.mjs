@@ -14,6 +14,7 @@ function runNode(args) {
 for (const rel of [
   'public/assets/sql-engine.js',
   'public/assets/sql-hospital-pack.js',
+  'public/assets/sql-dental-pack.js',
   'public/assets/sql.js',
   'public/assets/sql-gcp-callback.js',
   'public/assets/review-board.js',

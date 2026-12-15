@@ -142,3 +142,17 @@
   - `public/assets/sql.js` · `sql.css`: `GCP · Looker 출력` 탭에 OAuth 연결/해제(토큰은 JS 메모리 전용, 스토리지·MOA 서버 미전송)·BigQuery DryRun 비용 사전 검증 및 `ingestParsedDatasets`(PHI 게이트)·Google Sheets URL 직접 불러오기 UI 추가
   - **검증**: `tests/sql/run_sql_regression.mjs` (**19 suites + review UI + 50k bench ALL PASSED, 0 XSS, 0 inline styles**), `/srv/moa/scripts/security_lint.sh /srv/moa` (**금지 패턴 0건**), `cargo test -p moa-server` (**51 passed; 0 failed; 2 ignored**, `moa_cli` 1 passed), WSL2 릴리스 빌드·기동 후 `wsl_8080:200` · `public_health:200` · 비인증 `/sql/gcp-callback` `302` · `/tbox/assets/sql-gcp-callback.js` `200` · 기본 `/sql/` CSP(`connect-src 'self' blob: data:;`) 유지 확인 (`deploy/production-state.json` 미수정)
   - **활성화 방법 및 미검증 항목**: 운영/스테이징 서버 `.env`에 `MOA_SQL_GCP_ENABLED=1` 및 `MOA_GCP_OAUTH_CLIENT_ID=<id>.apps.googleusercontent.com`을 추가하고 Google Cloud Console 승인된 리디렉션 URI에 `<origin>/sql/gcp-callback`을 등록하면 즉시 활성화됩니다. 실제 Google Cloud 계정의 라이브 OAuth 왕복 및 BigQuery/Sheets 실호출은 유효한 Client ID 설정 전이므로 미검증으로 남깁니다.
+- **2안(Maestro KPI 보강) · 1안(단일 치과병원 4슬라이드 · GCP 표준 계약 5종) · 일일 마감 2슬라이드(`Daily Flash`) 구축 (`2026-12-15T09:15+09:00`)**:
+  - **2안 · MSO/Maestro KPI·코멘터리 보강 (`public/assets/sql-hospital-pack.js`, `public/assets/sql-engine.js`)**: `STARTER_GLOSSARY`에 `kpi_maestro_sssg`(기존점 동일기간 성장률), `kpi_maestro_cash_runway`(현금 Runway 개월수), `kpi_maestro_ar_overdue_30d`(30일+ 연체 MSO 미수금), `kpi_maestro_forecast_bp_gap`(3개월 예측 vs BP 편차) 4종 추가 및 `kpi_bp_attainment` 산식·대표 보고서 Slide 1/4 코멘터리 정밀화
+  - **1안 · 단일 치과병원 월간 4슬라이드 + GCP 표준 계약 5종 (`public/assets/sql-dental-pack.js`, `sql-engine.js`, `sql.js`, `sql_handlers.rs`)**:
+    - 5종 치과 원천 계약(`raw_dental_billing`, `raw_dental_consult`, `raw_dental_appointments`, `raw_dental_costs`, `raw_dental_targets`) 및 날짜 정규화(`normalizeDateValue`)·KRW 단위 검증 추가(향후 실제 치과 GCP BigQuery 테이블 직접 매핑 대응)
+    - 합성 일별(6개월, 월~토)·향후 3M BP 데이터셋 및 `pipe_dental_monthly_exec`(14노드 4슬라이드 · 비급여/급여 믹스·상담실장/원장별 성과·기공/재료비·노쇼·리콜 경보·치료계획 파이프라인·3M 예측), 치과 KPI 사전 10종, BigQuery/DuckDB 스타터 템플릿 3종 탑재
+  - **일일 경영 마감 2슬라이드 (`Daily Flash` · `pipe_dental_daily_flash`)**:
+    - `sql-dental-pack.js` · `sql-engine.js`(`buildDailyFlashReportModel`, `generateDailyFlashReportHtml`) · `sql.js`(`openDailyFlashPreviewDialog`) 추가 — Slide 1(당일 실수납·비급여·환불·MTD 누적 진척률·잔여 영업일 필요 일매출·진료항목별 당일 vs 일평균 SVG 차트) / Slide 2(원장·상담실장 당일 동의율·고액환불/노쇼/동의율 경보·익일 D+1 확정 예약 및 미동의 F/U), `/review/` 상신 호환
+  - **검증**:
+    - `node tests/sql/run_sql_regression.mjs`: **ALL PASSED (20 suites, 0 XSS, 0 inline styles)** + `test_review_ui.mjs` + `bench_sql_50k.mjs`
+    - `@duckdb/duckdb-wasm@1.32.0`(`duckdb-node-blocking.cjs`) 실쿼리 DAG 검증: `pipe_dental_daily_flash` (`2026-04-30`, **9노드 전체 OK · DQ 9/9 PASS**, 당일 `982.7만원`, MTD `31,125.2만원`, 달성률 `94.3%`) 및 `pipe_dental_monthly_exec` (`2026-04`, **14노드 전체 OK · DQ 15/15 PASS**, 월 매출 `311.3백만원`, 달성률 `94.3%`), 0 `NaN`/SQL 오류
+    - `/srv/moa/scripts/security_lint.sh /srv/moa`: **통과 (금지 패턴 0건)**
+    - `cargo test -p moa-server`: **51 passed; 0 failed; 2 ignored**, `moa_cli` **1 passed**
+    - WSL2 릴리스 빌드·기동(`postgresql`, `moa-rust`, `rea-erp`, `cloudflared` 모두 `active`): `http://127.0.0.1:8080/tbox/api/health` (`200`), `http://127.0.0.1:8080/tbox/assets/sql-dental-pack.js` (`200`), `https://moa.qaredi.com/tbox/api/health` (`200`), `https://moa.qaredi.com/tbox/assets/sql-dental-pack.js` (`200`) (`deploy/production-state.json` 미수정)
+  - **미검증 항목**: 실물 모바일(iOS/Android) UI, 인증된 실브라우저 클릭 E2E(이번 패치), 실제 치과병원 GCP BigQuery 테이블 실데이터 연동은 미검증으로 기록합니다.

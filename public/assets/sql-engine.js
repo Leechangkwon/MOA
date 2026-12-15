@@ -1892,7 +1892,124 @@
         { name: 'closed_month', label: '폐원월 (선택)', type: 'month', required: false, defaultVal: '', aliases: ['폐원월', '종료월', 'closed_month'] },
       ],
     },
+    raw_dental_billing: {
+      id: 'raw_dental_billing',
+      label: '[치과] 수납 · 매출 내역 (raw_dental_billing)',
+      nativeUnit: 'krw',
+      uniqueKey: ['tx_date', 'treatment_category', 'doctor_name', 'payer_type'],
+      columns: [
+        { name: 'tx_date', label: '진료/수납일 (YYYY-MM-DD)', type: 'date', required: true, defaultVal: '', aliases: ['진료일', '수납일', '일자', 'tx_date', 'date'] },
+        { name: 'report_month', label: '기준월 (YYYY-MM)', type: 'month', required: true, defaultVal: '', aliases: ['기준월', '년월', 'report_month', 'ym'] },
+        { name: 'treatment_category', label: '진료항목', type: 'text', required: true, defaultVal: '', aliases: ['진료항목', '시술명', '치료항목', 'treatment_category', 'category'] },
+        { name: 'doctor_name', label: '담당 원장', type: 'text', required: true, defaultVal: '', aliases: ['담당원장', '원장명', '의사', 'doctor_name', 'doctor'] },
+        { name: 'payer_type', label: '급여/비급여 구분', type: 'text', required: true, defaultVal: '비급여', aliases: ['급여구분', '급여비급여', '결제구분', 'payer_type'] },
+        { name: 'recognized_rev_krw', label: '발생 매출액 (원)', type: 'currency', required: false, defaultVal: 0, aliases: ['발생매출', '수가합계', '진료비총액', 'recognized_rev_krw'] },
+        { name: 'collected_cash_krw', label: '실수납 금액 (원)', type: 'currency', required: true, defaultVal: 0, aliases: ['실수납', '수납액', '총수납', '수납합계', 'collected_cash_krw'] },
+        { name: 'prepayment_delta_krw', label: '선수금 순증감 (원)', type: 'currency', required: false, defaultVal: 0, aliases: ['선수금', '선수금증감', '선납변동', 'prepayment_delta_krw'] },
+        { name: 'refund_krw', label: '환불액 (원)', type: 'currency', required: false, defaultVal: 0, aliases: ['환불액', '환불', '차액', 'refund_krw'] },
+        { name: 'unpaid_ar_krw', label: '미수금 (원)', type: 'currency', required: false, defaultVal: 0, aliases: ['미수금', '외상', 'unpaid_ar_krw'] },
+      ],
+    },
+    raw_dental_consult: {
+      id: 'raw_dental_consult',
+      label: '[치과] 상담 · 치료계획 (raw_dental_consult)',
+      nativeUnit: 'krw',
+      uniqueKey: ['consult_date', 'doctor_name', 'counselor_name', 'treatment_category', 'patient_type'],
+      columns: [
+        { name: 'consult_date', label: '상담일 (YYYY-MM-DD)', type: 'date', required: true, defaultVal: '', aliases: ['상담일', '일자', 'consult_date'] },
+        { name: 'report_month', label: '기준월 (YYYY-MM)', type: 'month', required: true, defaultVal: '', aliases: ['기준월', '년월', 'report_month'] },
+        { name: 'doctor_name', label: '담당 원장', type: 'text', required: true, defaultVal: '', aliases: ['담당원장', '원장명', 'doctor_name'] },
+        { name: 'counselor_name', label: '상담실장', type: 'text', required: true, defaultVal: '', aliases: ['상담실장', '실장명', '상담자', 'counselor_name'] },
+        { name: 'treatment_category', label: '진료항목', type: 'text', required: true, defaultVal: '', aliases: ['진료항목', '치료항목', 'treatment_category'] },
+        { name: 'patient_type', label: '신환/구환', type: 'text', required: false, defaultVal: '신환', aliases: ['신환구분', '초재진', 'patient_type'] },
+        { name: 'consult_count', label: '상담 건수', type: 'count', required: true, defaultVal: 0, aliases: ['상담건수', '상담수', 'consult_count'] },
+        { name: 'agreed_count', label: '동의 건수', type: 'count', required: true, defaultVal: 0, aliases: ['동의건수', '동의수', '확정건수', 'agreed_count'] },
+        { name: 'proposed_amt_krw', label: '제시 견적액 (원)', type: 'currency', required: false, defaultVal: 0, aliases: ['제시액', '견적금액', 'proposed_amt_krw'] },
+        { name: 'agreed_amt_krw', label: '동의 금액 (원)', type: 'currency', required: true, defaultVal: 0, aliases: ['동의액', '확정금액', 'agreed_amt_krw'] },
+        { name: 'remaining_pipeline_krw', label: '잔여 시술 파이프라인 (원)', type: 'currency', required: false, defaultVal: 0, aliases: ['잔여파이프라인', '미수납치료계획', 'remaining_pipeline_krw'] },
+      ],
+    },
+    raw_dental_appointments: {
+      id: 'raw_dental_appointments',
+      label: '[치과] 예약 · 노쇼 · 리콜 · 체어 (raw_dental_appointments)',
+      uniqueKey: ['appt_date', 'acq_channel', 'visit_type'],
+      columns: [
+        { name: 'appt_date', label: '예약/내원일 (YYYY-MM-DD)', type: 'date', required: true, defaultVal: '', aliases: ['예약일', '내원일', 'appt_date'] },
+        { name: 'report_month', label: '기준월 (YYYY-MM)', type: 'month', required: true, defaultVal: '', aliases: ['기준월', 'report_month'] },
+        { name: 'acq_channel', label: '유입 경로', type: 'text', required: true, defaultVal: '', aliases: ['유입경로', '매체', '내원경로', 'acq_channel'] },
+        { name: 'visit_type', label: '내원 구분', type: 'text', required: true, defaultVal: '초진(신환)', aliases: ['내원구분', '초진재진', 'visit_type'] },
+        { name: 'booked_count', label: '예약 건수', type: 'count', required: true, defaultVal: 0, aliases: ['예약건수', 'booked_count'] },
+        { name: 'visited_count', label: '실내원 건수', type: 'count', required: true, defaultVal: 0, aliases: ['내원건수', '방문수', 'visited_count'] },
+        { name: 'no_show_count', label: '노쇼 건수', type: 'count', required: false, defaultVal: 0, aliases: ['노쇼', '미내원', 'no_show_count'] },
+        { name: 'canceled_count', label: '취소 건수', type: 'count', required: false, defaultVal: 0, aliases: ['취소건수', 'canceled_count'] },
+        { name: 'recall_due_count', label: '리콜 대상수', type: 'count', required: false, defaultVal: 0, aliases: ['리콜대상', 'recall_due_count'] },
+        { name: 'recall_visited_count', label: '리콜 내원수', type: 'count', required: false, defaultVal: 0, aliases: ['리콜내원', 'recall_visited_count'] },
+        { name: 'next_day_booked_count', label: '익일 예약건수', type: 'count', required: false, defaultVal: 0, aliases: ['익일예약', 'next_day_booked_count'] },
+        { name: 'next_7d_booked_count', label: '향후 7일 예약건수', type: 'count', required: false, defaultVal: 0, aliases: ['7일예약', 'next_7d_booked_count'] },
+        { name: 'chair_slots_total', label: '총 체어 슬롯', type: 'count', required: false, defaultVal: 0, aliases: ['가용슬롯', 'chair_slots_total'] },
+        { name: 'chair_slots_used', label: '사용 체어 슬롯', type: 'count', required: false, defaultVal: 0, aliases: ['사용슬롯', 'chair_slots_used'] },
+      ],
+    },
+    raw_dental_costs: {
+      id: 'raw_dental_costs',
+      label: '[치과] 월간 원가 · 현금 · 미수 (raw_dental_costs)',
+      nativeUnit: 'krw',
+      uniqueKey: ['report_month'],
+      columns: [
+        { name: 'report_month', label: '기준월 (YYYY-MM)', type: 'month', required: true, defaultVal: '', aliases: ['기준월', '년월', 'report_month'] },
+        { name: 'lab_fee_krw', label: '기공료 (원)', type: 'currency', required: true, defaultVal: 0, aliases: ['기공료', '치과기공료', 'lab_fee_krw'] },
+        { name: 'material_cost_krw', label: '재료비 (원)', type: 'currency', required: true, defaultVal: 0, aliases: ['재료비', '치과재료비', 'material_cost_krw'] },
+        { name: 'labor_cost_krw', label: '인건비 (원)', type: 'currency', required: false, defaultVal: 0, aliases: ['인건비', '급여총액', 'labor_cost_krw'] },
+        { name: 'marketing_cost_krw', label: '마케팅비 (원)', type: 'currency', required: false, defaultVal: 0, aliases: ['마케팅비', '광고비', 'marketing_cost_krw'] },
+        { name: 'other_opex_krw', label: '임차/기타고정비 (원)', type: 'currency', required: false, defaultVal: 0, aliases: ['고정비', '임차료', '관리비', 'other_opex_krw'] },
+        { name: 'active_chairs', label: '가동 체어 수 (대)', type: 'count', required: false, defaultVal: 8, aliases: ['체어수', '유니트수', 'active_chairs'] },
+        { name: 'cash_balance_krw', label: '가용 현금 (원)', type: 'currency', required: false, defaultVal: 0, aliases: ['가용현금', '현금잔액', 'cash_balance_krw'] },
+        { name: 'prepayment_liability_krw', label: '선수금 잔액 (원)', type: 'currency', required: false, defaultVal: 0, aliases: ['선수금잔액', 'prepayment_liability_krw'] },
+        { name: 'ar_balance_krw', label: '미수금 잔액 (원)', type: 'currency', required: false, defaultVal: 0, aliases: ['미수금잔액', 'ar_balance_krw'] },
+        { name: 'ar_overdue_30d_krw', label: '30일 초과 연체금 (원)', type: 'currency', required: false, defaultVal: 0, aliases: ['연체미수', 'ar_overdue_30d_krw'] },
+      ],
+    },
+    raw_dental_targets: {
+      id: 'raw_dental_targets',
+      label: '[치과] 월간 목표 · 영업일 (raw_dental_targets)',
+      nativeUnit: 'krw',
+      uniqueKey: ['report_month'],
+      columns: [
+        { name: 'report_month', label: '기준월 (YYYY-MM)', type: 'month', required: true, defaultVal: '', aliases: ['기준월', 'report_month'] },
+        { name: 'target_revenue_krw', label: '월 목표 매출 (원)', type: 'currency', required: true, defaultVal: 0, aliases: ['목표매출', 'target_revenue_krw'] },
+        { name: 'target_consent_pct', label: '목표 동의율 (%)', type: 'currency', required: false, defaultVal: 72, aliases: ['목표동의율', 'target_consent_pct'] },
+        { name: 'target_new_patients', label: '목표 신환 수 (명)', type: 'count', required: false, defaultVal: 200, aliases: ['목표신환', 'target_new_patients'] },
+        { name: 'working_days', label: '월 진료일수 (일)', type: 'count', required: false, defaultVal: 26, aliases: ['진료일수', '영업일수', 'working_days'] },
+        { name: 'target_noshow_max_pct', label: '노쇼 상한 목표 (%)', type: 'currency', required: false, defaultVal: 8, aliases: ['노쇼상한', 'target_noshow_max_pct'] },
+      ],
+    },
   };
+
+  function normalizeDateValue(raw) {
+    const s = cleanHeaderCellText(raw);
+    if (!s) return '';
+    const iso = /^(\d{4})[./-](\d{1,2})[./-](\d{1,2})(?:[T\s].*)?$/.exec(s);
+    if (iso) {
+      const y = Number(iso[1]);
+      const m = Number(iso[2]);
+      const d = Number(iso[3]);
+      if (y >= 1990 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+        return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      }
+    }
+    const compact = /^(\d{4})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$/.exec(s);
+    if (compact) return `${compact[1]}-${compact[2]}-${compact[3]}`;
+    const kr = /^(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일?$/.exec(s);
+    if (kr) {
+      const y = Number(kr[1]);
+      const m = Number(kr[2]);
+      const d = Number(kr[3]);
+      if (y >= 1990 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+        return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      }
+    }
+    return '';
+  }
 
   function normalizeReportMonthValue(raw) {
     const s = cleanHeaderCellText(raw);
@@ -1999,6 +2116,15 @@
             if (!normYm) invalidMonthCount += 1;
             rec[col.name] = normYm;
           }
+        } else if (col.type === 'date') {
+          const rawStr = cleanHeaderCellText(rawVal);
+          if (!rawStr) {
+            rec[col.name] = '';
+          } else {
+            const normDt = normalizeDateValue(rawStr);
+            if (!normDt) invalidMonthCount += 1;
+            rec[col.name] = normDt;
+          }
         } else if (col.type === 'currency') {
           const cleaned = cleanNumericCell(rawVal);
           if (cleaned === '') {
@@ -2073,6 +2199,18 @@
           errors.push(`연월 형식 오류 (${col.label}): ${badMonth}행이 YYYY-MM 형식이 아닙니다.`);
         }
       }
+      if (col.type === 'date') {
+        let badDate = 0;
+        for (const r of list) {
+          const v = String(r[col.name] || '').trim();
+          if ((col.required || v !== '') && !/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(v)) {
+            badDate += 1;
+          }
+        }
+        if (badDate > 0) {
+          errors.push(`날짜 형식 오류 (${col.label}): ${badDate}행이 YYYY-MM-DD 형식이 아닙니다.`);
+        }
+      }
     }
 
     const seenKeys = new Set();
@@ -2105,7 +2243,11 @@
         .sort((a, b) => a - b);
       if (absVals.length > 0) {
         const median = absVals[Math.floor(absVals.length / 2)];
-        if (median >= 50000) {
+        if (contract.nativeUnit === 'krw') {
+          if (median > 0 && median < 1000) {
+            warnings.push('치과 표준 계약은 원(KRW) 단위입니다. 수치가 매우 작으니 만원/백만원 단위라면 ×10,000 또는 ×1,000,000 변환을 확인하세요.');
+          }
+        } else if (median >= 50000) {
           warnings.push('수치가 매우 큽니다(원 단위 데이터 의심). 단위 변환을 원→백만원(÷1,000,000)으로 설정해 주세요.');
         } else if (median > 0 && median < 1) {
           warnings.push('수치가 매우 작습니다(억원 단위 의심). 단위 변환을 억원→백만원(×100)으로 확인해 주세요.');
@@ -2391,10 +2533,24 @@
 
   function buildExecutiveReportModel(input) {
     const src = input || {};
-    const title = String(src.title || 'Project Maestro 경영실적 보고서');
+    const reportDomain = String(src.reportDomain || 'maestro');
+    const isDental = reportDomain === 'dental';
+    const title = String(src.title || (isDental ? '단일 치과병원 월간 경영실적 보고서' : 'Project Maestro 경영실적 보고서'));
     const reportMonth = String(src.reportMonth || '2026-04');
-    const unitLabel = String(src.unitLabel || '억원');
+    const unitLabel = String(src.unitLabel || (isDental ? '백만원' : '억원'));
     const pipelineTitle = String(src.pipelineTitle || 'MOA SQL 오케스트레이션 파이프라인');
+    const labels = {
+      brandChartTitle: String(src.brandChartTitle || (isDental ? `진료항목별 수납매출 추이 (${unitLabel})` : `브랜드별 매출 추이 (${unitLabel})`)),
+      regionChartTitle: String(src.regionChartTitle || (isDental ? `비급여 vs 급여(보험) 추이 (${unitLabel})` : `서울 vs 서울 외 매출 추이 (${unitLabel})`)),
+      slide2Heading: String(src.slide2Heading || (isDental ? '원장·상담실장별 성과 대사 및 데이터 품질(DQ) 검증' : '병원 · MSO 분리 손익 및 데이터 대사(DQ) 검증')),
+      slide2TableTitle: String(src.slide2TableTitle || (isDental ? '1. 원장 · 상담실장별 상담 동의율 · 수납 · 환불 요약' : '1. 법인 구분별 손익 · MSO 수수료율 요약')),
+      slide3BridgeTitle: String(src.slide3BridgeTitle || (isDental ? `진료항목별 전월비 매출 성장 Bridge (${unitLabel})` : `전년동월 대비 성장 분해 Bridge (${unitLabel})`)),
+      slide3TableTitle: String(src.slide3TableTitle || (isDental ? '진료항목별 전월비 증감 · 상담 동의 퍼널' : '브랜드별 기존점·신규점 성장 & 마케팅 퍼널 (쌍지표)')),
+      slide3AlertsTitle: String(src.slide3AlertsTitle || (isDental ? '원가(기공/재료) · 노쇼 · 리콜 · 상담 동의율 이상 경보' : '지점별 이상 징후 자동 탐지 (YoY -10%+ 또는 마케팅비율 38%+ 경보)')),
+      slide4CashTitle: String(src.slide4CashTitle || (isDental ? '가용현금 · 선수금 부채 · 치료계획 파이프라인' : '브랜드별 가용현금 · MSO 미수금 · 익월 예약 선행지표')),
+      regionSeriesA: isDental ? '비급여' : '서울',
+      regionSeriesB: isDental ? '급여(보험)' : '서울 외',
+    };
     const summaryRows = Array.isArray(src.summaryRows) ? src.summaryRows : [];
     const brandRows = Array.isArray(src.brandRows) ? src.brandRows : [];
     const regionRows = Array.isArray(src.regionRows) ? src.regionRows : [];
@@ -2407,9 +2563,9 @@
     const dataGapNotes = Array.isArray(src.dataGapNotes) ? src.dataGapNotes : [];
 
     // Extract headline KPIs from summaryRows if present
-    const revRow = summaryRows.find((r) => /병원매출|총\s*매출|Total Revenue/i.test(String(r.metric || ''))) || summaryRows[0] || {};
+    const revRow = summaryRows.find((r) => /병원매출|총\s*매출|수납매출|Total Revenue/i.test(String(r.metric || ''))) || summaryRows[0] || {};
     const mktRow = summaryRows.find((r) => /마케팅비|Marketing/i.test(String(r.metric || '')));
-    const feeRow = summaryRows.find((r) => /MSO\s*수수료|순\s*MSO/i.test(String(r.metric || '')));
+    const feeRow = summaryRows.find((r) => /MSO\s*수수료|순\s*MSO|변동원가|동의율/i.test(String(r.metric || '')));
 
     const curRev = Number(revRow.cur_month ?? revRow.month_val ?? 0);
     const prevYrRev = Number(revRow.prev_year_month ?? 0);
@@ -2421,17 +2577,17 @@
     const annualProj = Number(revRow.annual_proj ?? 0);
     const bpAttain = bpRev > 0 && annualProj > 0 ? (annualProj / bpRev) * 100 : Number(revRow.bp_attain_pct ?? 0);
     const mktPct = curRev > 0 && mktRow ? (Math.abs(Number(mktRow.cur_month || 0)) / curRev) * 100 : Number(mktRow?.rev_pct ?? 0);
-    const msoFeePct = curRev > 0 && feeRow ? (Math.abs(Number(feeRow.cur_month || 0)) / curRev) * 100 : Number(feeRow?.rev_pct ?? 0);
+    const msoFeePct = feeRow && feeRow.isPct !== true && curRev > 0 ? (Math.abs(Number(feeRow.cur_month || 0)) / curRev) * 100 : Number(feeRow?.cur_month ?? feeRow?.rev_pct ?? 0);
 
     const kpis = [
       {
-        label: `당월 병원매출 (${reportMonth})`,
+        label: isDental ? `당월 수납매출 (${reportMonth})` : `당월 병원매출 (${reportMonth})`,
         value: `${fmtNum(curRev, 1)}${unitLabel}`,
-        delta: `YoY ${yoyPct >= 0 ? '+' : ''}${fmtPct(yoyPct, 1)}`,
+        delta: `${isDental ? '전월비' : 'YoY'} ${yoyPct >= 0 ? '+' : ''}${fmtPct(yoyPct, 1)}`,
         tone: yoyPct >= 0 ? 'up' : 'down',
       },
       {
-        label: 'YTD 누적 병원매출',
+        label: isDental ? 'YTD 누적 수납매출' : 'YTD 누적 병원매출',
         value: `${fmtNum(ytdRev, 1)}${unitLabel}`,
         delta: `YoY ${ytdYoy >= 0 ? '+' : ''}${fmtPct(ytdYoy, 1)}`,
         tone: ytdYoy >= 0 ? 'up' : 'down',
@@ -2443,7 +2599,7 @@
         tone: bpAttain >= 95 ? 'up' : 'warn',
       },
       {
-        label: '마케팅비율 / 순 MSO 수수료율',
+        label: isDental ? '마케팅비율 / 변동원가율' : '마케팅비율 / 순 MSO 수수료율',
         value: `${fmtPct(mktPct, 1)} / ${fmtPct(msoFeePct, 1)}`,
         delta: `DQ 검증 ${dqResults.filter((d) => d.passed).length}/${dqResults.length} 통과`,
         tone: dqResults.every((d) => d.passed) ? 'up' : 'warn',
@@ -2471,7 +2627,7 @@
       }
     }
     const brandChart = {
-      title: `브랜드별 매출 추이 (${unitLabel})`,
+      title: labels.brandChartTitle,
       labels: periodOrder,
       series: brandNames.map((b, idx) => ({
         name: b,
@@ -2484,7 +2640,7 @@
       })),
     };
 
-    // Build region chart (서울 vs 서울 외)
+    // Build region chart (서울 vs 서울 외 or 비급여 vs 급여)
     const regPeriods = [];
     const seenRp = new Set();
     for (const r of regionRows) {
@@ -2495,17 +2651,17 @@
       }
     }
     const regionChart = {
-      title: `서울 vs 서울 외 매출 추이 (${unitLabel})`,
+      title: labels.regionChartTitle,
       labels: regPeriods,
       series: [
         {
-          name: '서울',
+          name: labels.regionSeriesA,
           color: '#132f54',
           textColor: '#ffffff',
           values: regPeriods.map((p) => Number(regionRows.find((r) => String(r.period) === p && String(r.region) === '서울')?.revenue || 0)),
         },
         {
-          name: '서울 외',
+          name: labels.regionSeriesB,
           color: '#e5a93c',
           textColor: '#111827',
           values: regPeriods.map((p) => Number(regionRows.find((r) => String(r.period) === p && String(r.region) !== '서울')?.revenue || 0)),
@@ -2541,14 +2697,14 @@
         { prev_rev_eok: 0, same_store_delta_eok: 0, new_store_rev_eok: 0, closed_store_delta_eok: 0, cur_rev_eok: 0 },
       );
     const growthBridgeChart = {
-      title: `전년동월 대비 성장 분해 Bridge (${unitLabel})`,
+      title: labels.slide3BridgeTitle,
       unitLabel,
       items: growthBridgeRows.length
         ? [
-            { label: '전년동월', value: Number(gbTotal.prev_rev_eok || 0), kind: 'total' },
-            { label: '기존점 증감', value: Number(gbTotal.same_store_delta_eok || 0), kind: 'delta' },
-            { label: '신규점 효과', value: Number(gbTotal.new_store_rev_eok || 0), kind: 'delta' },
-            { label: '폐점/중단', value: Number(gbTotal.closed_store_delta_eok || 0), kind: 'delta' },
+            { label: isDental ? '전월매출' : '전년동월', value: Number(gbTotal.prev_rev_eok || 0), kind: 'total' },
+            { label: isDental ? '전월대비 증감' : '기존점 증감', value: Number(gbTotal.same_store_delta_eok || 0), kind: 'delta' },
+            { label: '신규/기타', value: Number(gbTotal.new_store_rev_eok || 0), kind: 'delta' },
+            { label: '감소/이탈', value: Number(gbTotal.closed_store_delta_eok || 0), kind: 'delta' },
             { label: '당월실적', value: Number(gbTotal.cur_rev_eok || 0), kind: 'total' },
           ]
         : [],
@@ -2556,6 +2712,7 @@
 
     // Slide 4: Cash/AR/Bookings/Forecast KPIs + Rolling 3M Chart + Decision Asks
     const cashSummary = computeSlide4CashSummary(unitLabel, cashArRows, forecastRows);
+    const cashTotalRow = cashSummary.cashTotalRow || {};
     const cashKpis = cashSummary.cashKpis;
     const fcNext3 = cashSummary.fcNext3;
     const fcSumBase = cashSummary.fcSumBase;
@@ -2617,26 +2774,48 @@
 
     const commentaries = Array.isArray(src.commentaries) && src.commentaries.length
       ? src.commentaries
-      : [
-          {
-            heading: '매출 · 브랜드별 변동 요인',
-            bullets: [
-              `기준월(${reportMonth}) 병원 총매출은 ${fmtNum(curRev, 1)}${unitLabel}(YoY ${yoyPct >= 0 ? '+' : ''}${fmtPct(yoyPct, 1)}), YTD 누적 매출은 ${fmtNum(ytdRev, 1)}${unitLabel}(YoY ${ytdYoy >= 0 ? '+' : ''}${fmtPct(ytdYoy, 1)})입니다.`,
-              topBrand
-                ? `최근 기간(${latestP}) 최대 매출 브랜드는 ${topBrand.brand}(${fmtNum(topBrand.revenue, 1)}${unitLabel})이며, 연환산 매출 ${fmtNum(annualProj, 1)}${unitLabel} 기준 BP 대비 ${fmtPct(bpAttain, 1)} 추세입니다.`
-                : '브랜드별 세부 추이는 하단 누적 막대 차트 기준으로 자동 집계되었습니다.',
-            ],
-          },
-          {
-            heading: '서울/지방 비중 · 비용 · 데이터 검증',
-            bullets: [
-              `최근 기간(${latestP}) 서울 외(지방) 지점 매출 비중은 ${fmtPct(nonSeoulShare, 1)}(서울 ${fmtNum(latestSeoul, 1)}${unitLabel} vs 서울 외 ${fmtNum(latestNonSeoul, 1)}${unitLabel})입니다.`,
-              `마케팅비율은 매출 대비 ${fmtPct(mktPct, 1)}, 순 MSO 수수료율은 ${fmtPct(msoFeePct, 1)}이며, 오케스트레이션 DQ 검증 ${passCnt}건 통과 · 경고 ${warnCnt}건 · 실패 ${failCnt}건입니다.`,
-            ],
-          },
-        ];
+      : isDental
+        ? [
+            {
+              heading: '진료항목 · 비급여 매출 변동 요인',
+              bullets: [
+                `기준월(${reportMonth}) 총 수납매출은 ${fmtNum(curRev, 1)}${unitLabel}(전월비 ${yoyPct >= 0 ? '+' : ''}${fmtPct(yoyPct, 1)}), YTD 누적은 ${fmtNum(ytdRev, 1)}${unitLabel}입니다.`,
+                topBrand
+                  ? `최대 기여 진료항목은 ${topBrand.brand}(${fmtNum(topBrand.revenue, 1)}${unitLabel})이며, 비급여 비중은 ${fmtPct(100 - nonSeoulShare, 1)}(${fmtNum(latestSeoul, 1)}${unitLabel})입니다.`
+                  : '진료항목별 세부 추이는 하단 누적 막대 차트 기준으로 자동 집계되었습니다.',
+              ],
+            },
+            {
+              heading: '원가 · 목표 달성 · 데이터 대사(DQ)',
+              bullets: [
+                `연간 목표 대비 현재 추세(${fmtPct(bpAttain, 1)})를 점검하며, 변동원가율(기공료+재료비) 및 상담실장별 동의율 편차에 대한 즉시 대응이 필요합니다.`,
+                `마케팅비율은 매출 대비 ${fmtPct(mktPct, 1)}, 변동원가율은 ${fmtPct(msoFeePct, 1)}이며, 오케스트레이션 DQ 검증 ${passCnt}건 통과 · 경고 ${warnCnt}건 · 실패 ${failCnt}건입니다.`,
+              ],
+            },
+          ]
+        : [
+            {
+              heading: '매출 · 브랜드별 변동 요인',
+              bullets: [
+                `기준월(${reportMonth}) 병원 총매출은 ${fmtNum(curRev, 1)}${unitLabel}(YoY ${yoyPct >= 0 ? '+' : ''}${fmtPct(yoyPct, 1)}), YTD 누적 매출은 ${fmtNum(ytdRev, 1)}${unitLabel}(YoY ${ytdYoy >= 0 ? '+' : ''}${fmtPct(ytdYoy, 1)})입니다.`,
+                topBrand
+                  ? `최근 기간(${latestP}) 최대 매출 브랜드는 ${topBrand.brand}(${fmtNum(topBrand.revenue, 1)}${unitLabel})이며, 연환산 매출 ${fmtNum(annualProj, 1)}${unitLabel} 기준 BP 대비 ${fmtPct(bpAttain, 1)}${bpAttain < 98 ? ` (잔여 격차 ${fmtNum(Math.max(0, bpRev - annualProj), 1)}${unitLabel} 만회 필요)` : ' (BP 목표 순항)'} 추세입니다.`
+                  : '브랜드별 세부 추이는 하단 누적 막대 차트 기준으로 자동 집계되었습니다.',
+              ],
+            },
+            {
+              heading: '서울/지방 비중 · 미수/비용 · 데이터 검증',
+              bullets: [
+                `최근 기간(${latestP}) 서울 외(지방) 지점 매출 비중은 ${fmtPct(nonSeoulShare, 1)}(서울 ${fmtNum(latestSeoul, 1)}${unitLabel} vs 서울 외 ${fmtNum(latestNonSeoul, 1)}${unitLabel})입니다.`,
+                `마케팅비율은 매출 대비 ${fmtPct(mktPct, 1)}, 순 MSO 수수료율은 ${fmtPct(msoFeePct, 1)}${Number(cashTotalRow.overdue_30d_eok || 0) > 0 ? `, MSO 30일+ 연체는 ${fmtNum(cashTotalRow.overdue_30d_eok, 1)}${unitLabel}` : ''}이며, 오케스트레이션 DQ 검증 ${passCnt}건 통과 · 경고 ${warnCnt}건 · 실패 ${failCnt}건입니다.`,
+              ],
+            },
+          ];
 
     return {
+      reportKind: 'executive_4slide',
+      reportDomain,
+      labels,
       title,
       reportMonth,
       unitLabel,
@@ -3116,29 +3295,33 @@
       '<tr><th>당월</th><th>전년동월</th><th class="col-yoy">YoY</th><th>당년 YTD</th><th>전년 YTD</th><th class="col-yoy">YoY</th><th>연환산</th><th>목표(BP)</th><th>달성률</th></tr></thead>',
       `<tbody>${summaryBody}</tbody></table>`,
       '<div class="charts-grid">',
-      `<div class="chart-card"><h3>By Brand (${escapeHtmlText(m.unitLabel)})</h3>${brandSvg}</div>`,
-      `<div class="chart-card"><h3>Seoul vs. Non-Seoul (${escapeHtmlText(m.unitLabel)})</h3>${regionSvg}</div>`,
+      `<div class="chart-card"><h3>${escapeHtmlText(m.brandChart?.title || `By Brand (${m.unitLabel})`)}</h3>${brandSvg}</div>`,
+      `<div class="chart-card"><h3>${escapeHtmlText(m.regionChart?.title || `Region (${m.unitLabel})`)}</h3>${regionSvg}</div>`,
       '</div>',
       `<div class="comm-grid">${commHtml}</div>`,
       '</section>',
-      '<section class="slide" id="slide-2" data-label="2. MSO 손익·수수료 및 DQ 검증">',
-      `<div class="hd"><div><h1>병원 · MSO 분리 손익 및 데이터 대사(DQ) 검증</h1><p class="sub">파이프라인: ${escapeHtmlText(m.pipelineTitle)}</p></div><div class="meta"><div>보고 기준월: <strong>${escapeHtmlText(m.reportMonth)}</strong></div><div>MOA SQL Orchestration</div></div></div>`,
-      '<div class="note">원칙: 병원과 MSO는 내부거래(MSO 수수료·마케팅 정산 등)가 겹칠 수 있으므로 <strong>병원 별도 / MSO 별도 / 단순합산(내부거래 제거 전 참고)</strong>을 분리 표기합니다. 모든 수치는 SQL 집계 결과입니다.</div>',
-      '<h2 class="sec-title">1. 법인 구분별 손익 · MSO 수수료율 요약</h2>',
-      '<table><thead><tr><th>구분 (Entity Scope)</th><th>브랜드/법인</th><th>병원매출</th><th>MSO 영업매출</th><th>MSO 영업비용</th><th>MSO 영업이익</th><th>영업이익률</th><th>MSO 수수료율</th></tr></thead>',
+      '<section class="slide" id="slide-2" data-label="2. 손익·성과 및 DQ 검증">',
+      `<div class="hd"><div><h1>${escapeHtmlText(m.labels?.slide2Heading || '병원 · MSO 분리 손익 및 데이터 대사(DQ) 검증')}</h1><p class="sub">파이프라인: ${escapeHtmlText(m.pipelineTitle)}</p></div><div class="meta"><div>보고 기준월: <strong>${escapeHtmlText(m.reportMonth)}</strong></div><div>MOA SQL Orchestration</div></div></div>`,
+      m.reportDomain === 'dental'
+        ? '<div class="note">원칙: 수납 기준 매출과 상담 동의 금액을 분리해 실수납 vs 동의 파이프라인·환불률을 함께 점검합니다.</div>'
+        : '<div class="note">원칙: 병원과 MSO는 내부거래(MSO 수수료·마케팅 정산 등)가 겹칠 수 있으므로 <strong>병원 별도 / MSO 별도 / 단순합산(내부거래 제거 전 참고)</strong>을 분리 표기합니다. 모든 수치는 SQL 집계 결과입니다.</div>',
+      `<h2 class="sec-title">${escapeHtmlText(m.labels?.slide2TableTitle || '1. 법인 구분별 손익 · MSO 수수료율 요약')}</h2>`,
+      m.reportDomain === 'dental'
+        ? '<table><thead><tr><th>상담실장</th><th>담당원장</th><th>원장 수납매출</th><th>상담 동의액</th><th>환불액</th><th>순성과</th><th>상담 동의율</th><th>환불률</th></tr></thead>'
+        : '<table><thead><tr><th>구분 (Entity Scope)</th><th>브랜드/법인</th><th>병원매출</th><th>MSO 영업매출</th><th>MSO 영업비용</th><th>MSO 영업이익</th><th>영업이익률</th><th>MSO 수수료율</th></tr></thead>',
       `<tbody>${msoRowsHtml}</tbody></table>`,
       '<h2 class="sec-title">2. 오케스트레이션 데이터 품질(DQ) · Sanity Check 결과</h2>',
       '<table><thead><tr><th>파이프라인 노드</th><th>검증 규칙</th><th>판정</th><th>검증 상세</th></tr></thead>',
       `<tbody>${dqHtml}</tbody></table>`,
       '</section>',
-      '<section class="slide" id="slide-3" data-label="3. 성장 원인 분해 · 퍼널 · 이상 지점 경보">',
-      `<div class="hd"><div><h1>성장 원인 분해 · 퍼널 효율 &amp; 이상 지점 경보</h1><p class="sub">기존점(Same-Store) vs 신규점 분해 · 쌍지표(유입·전환·객단가·마케팅비율) · 하위/이상 지점</p></div><div class="meta"><div>보고 기준월: <strong>${escapeHtmlText(m.reportMonth)}</strong></div><div>Balanced Scorecard · Grove Paired KPI</div></div></div>`,
+      '<section class="slide" id="slide-3" data-label="3. 성장 원인 분해 · 퍼널 · 이상 경보">',
+      `<div class="hd"><div><h1>성장 원인 분해 · 퍼널 효율 &amp; 이상 경보</h1><p class="sub">원인 분해 · 쌍지표(전환·객단가·비용비율) · 하위/이상 항목</p></div><div class="meta"><div>보고 기준월: <strong>${escapeHtmlText(m.reportMonth)}</strong></div><div>Balanced Scorecard · Grove Paired KPI</div></div></div>`,
       '<div class="charts-grid">',
-      `<div class="chart-card"><h3>IBCS 전년비 매출 성장 Bridge (${escapeHtmlText(m.unitLabel)})</h3>${bridgeSvg}</div>`,
-      '<div class="comm-box"><h4>브랜드별 기존점·신규점 성장 &amp; 마케팅 퍼널 (쌍지표)</h4><table><thead><tr><th>브랜드</th><th>전년</th><th>기존점</th><th>신규점</th><th>당월</th><th class="col-yoy">YoY</th><th>DB수</th><th>CPL</th><th>상담률</th><th>객단가</th><th>MKT%</th></tr></thead>' + `<tbody>${growthRowsHtml}</tbody></table></div>`,
+      `<div class="chart-card"><h3>${escapeHtmlText(m.labels?.slide3BridgeTitle || `IBCS 전년비 매출 성장 Bridge (${m.unitLabel})`)}</h3>${bridgeSvg}</div>`,
+      `<div class="comm-box"><h4>${escapeHtmlText(m.labels?.slide3TableTitle || '브랜드별 기존점·신규점 성장 & 마케팅 퍼널 (쌍지표)')}</h4><table><thead><tr><th>${m.reportDomain === 'dental' ? '진료항목' : '브랜드'}</th><th>기준</th><th>증감</th><th>기타</th><th>당월</th><th class="col-yoy">변동%</th><th>${m.reportDomain === 'dental' ? '상담수' : 'DB수'}</th><th>${m.reportDomain === 'dental' ? '평균동의(만)' : 'CPL'}</th><th>${m.reportDomain === 'dental' ? '동의율' : '상담률'}</th><th>객단가</th><th>${m.reportDomain === 'dental' ? '비중' : 'MKT%'}</th></tr></thead>` + `<tbody>${growthRowsHtml}</tbody></table></div>`,
       '</div>',
-      '<h2 class="sec-title">지점별 이상 징후 자동 탐지 (YoY -10%+ 또는 마케팅비율 38%+ 경보)</h2>',
-      '<table><thead><tr><th>등급</th><th>브랜드 · 지점</th><th>구분</th><th>당월매출</th><th class="col-yoy">YoY</th><th>MoM</th><th>마케팅%</th><th>객단가(만)</th><th>이상 원인 요약</th></tr></thead>',
+      `<h2 class="sec-title">${escapeHtmlText(m.labels?.slide3AlertsTitle || '지점별 이상 징후 자동 탐지 (YoY -10%+ 또는 마케팅비율 38%+ 경보)')}</h2>`,
+      '<table><thead><tr><th>등급</th><th>구분 · 항목</th><th>유형</th><th>실적</th><th class="col-yoy">지표1%</th><th>지표2%</th><th>지표3%</th><th>지표4</th><th>이상 원인 요약</th></tr></thead>',
       `<tbody>${branchAlertsHtml}</tbody></table>`,
       '</section>',
       '<section class="slide" id="slide-4" data-label="4. 현금·미수 · 3개월 예측 · 의사결정">',
@@ -3148,13 +3331,226 @@
       `<div class="kpi-grid">${cashKpisHtml}</div>`,
       '<div class="charts-grid">',
       `<div class="chart-card"><h3>최근 3M 실적 + 3M Rolling 예측 vs BP (${escapeHtmlText(m.unitLabel)})</h3>${forecastSvg}</div>`,
-      '<div><h2 class="sec-title">월별 예측 · Bull/Bear 범위 · BP 편차</h2><table><thead><tr><th>월</th><th>구분</th><th>Base</th><th>Bear~Bull</th><th>BP목표</th><th class="col-yoy">BP편차</th><th>MSO OP(E)</th></tr></thead>' + `<tbody>${forecastRowsHtml}</tbody></table></div>`,
+      '<div><h2 class="sec-title">월별 예측 · Bull/Bear 범위 · BP 편차</h2><table><thead><tr><th>월</th><th>구분</th><th>Base</th><th>Bear~Bull</th><th>BP목표</th><th class="col-yoy">BP편차</th><th>영업이익(E)</th></tr></thead>' + `<tbody>${forecastRowsHtml}</tbody></table></div>`,
       '</div>',
-      '<h2 class="sec-title">브랜드별 가용현금 · MSO 미수금 · 익월 예약 선행지표</h2>',
-      '<table><thead><tr><th>브랜드</th><th>병원현금</th><th>MSO현금</th><th>총현금</th><th>MSO미수</th><th>30일연체</th><th>Runway(월)</th><th>익월예약(건)</th><th>데이터상태</th></tr></thead>',
+      `<h2 class="sec-title">${escapeHtmlText(m.labels?.slide4CashTitle || '브랜드별 가용현금 · MSO 미수금 · 익월 예약 선행지표')}</h2>`,
+      m.reportDomain === 'dental'
+        ? '<table><thead><tr><th>구분</th><th>가용현금</th><th>선수금부채</th><th>현금잔액</th><th>미수금</th><th>30일연체</th><th>Runway(월)</th><th>차월예약추정</th><th>선행파이프라인</th></tr></thead>'
+        : '<table><thead><tr><th>브랜드</th><th>병원현금</th><th>MSO현금</th><th>총현금</th><th>MSO미수</th><th>30일연체</th><th>Runway(월)</th><th>익월예약(건)</th><th>데이터상태</th></tr></thead>',
       `<tbody>${cashArHtml}</tbody></table>`,
       '<h2 class="sec-title">대표 의사결정 요청 (Decision Ask)</h2>',
       `<div class="decision-grid">${decisionHtml}</div>`,
+      '</section>',
+      '<script>(function(){var slides=Array.prototype.slice.call(document.querySelectorAll("section.slide"));var btns=Array.prototype.slice.call(document.querySelectorAll(".slide-nav button[data-slide]"));function showSlide(target){var n=Number(target);var mode=(n>=1&&n<=slides.length&&String(n)===String(target))?String(n):"all";slides.forEach(function(s,idx){var pageNo=String(idx+1);var hide=mode!=="all"&&pageNo!==mode;s.classList.toggle("is-hidden",hide);});btns.forEach(function(b){var active=b.getAttribute("data-slide")===mode;b.classList.toggle("is-active",active);b.setAttribute("aria-pressed",active?"true":"false");});window.scrollTo(0,0);}btns.forEach(function(b){b.addEventListener("click",function(){showSlide(b.getAttribute("data-slide"));});});function applyHash(){var m=(window.location.hash||"").match(/slide-(\d+)/i);if(m)showSlide(m[1]);}window.addEventListener("hashchange",applyHash);window.addEventListener("message",function(ev){if(ev.source!==window.parent)return;var d=ev&&ev.data;if(d&&d.type==="moa-review-goto"&&d.pageNo)showSlide(String(d.pageNo));});var inFrame=false;try{inFrame=window.self!==window.top;}catch(e){inFrame=true;}var initHash=(window.location.hash||"").match(/slide-(\d+)/i);if(initHash)showSlide(initHash[1]);else showSlide(inFrame?"1":"all");})();</script>',
+      '</body></html>',
+    ].join('\n');
+  }
+
+  function buildDailyFlashReportModel(input) {
+    const src = input || {};
+    const kpiRow = Array.isArray(src.kpiRows) && src.kpiRows.length ? src.kpiRows[0] : (src.kpiRow || {});
+    const categoryRows = Array.isArray(src.categoryRows) ? src.categoryRows : [];
+    const staffRows = Array.isArray(src.staffRows) ? src.staffRows : [];
+    const exceptionRows = Array.isArray(src.exceptionRows) ? src.exceptionRows : [];
+    const dqResults = Array.isArray(src.dqResults) ? src.dqResults : [];
+    const reportDate = String(src.reportDate || kpiRow.report_date || '2026-04-30');
+    const title = String(src.title || `단일 치과병원 일일 경영 마감 보고 (${reportDate})`);
+    const pipelineTitle = String(src.pipelineTitle || '단일 치과병원 일일 마감 오케스트레이션');
+    const unitLabel = String(src.unitLabel || '만원');
+
+    const todayRev = Number(kpiRow.today_rev_manwon || 0);
+    const todayNonpay = Number(kpiRow.today_nonpay_manwon || 0);
+    const todayRefund = Number(kpiRow.today_refund_manwon || 0);
+    const mtdRev = Number(kpiRow.mtd_rev_manwon || 0);
+    const monthTgt = Number(kpiRow.month_target_manwon || 0);
+    const mtdAttain = Number(kpiRow.mtd_attain_pct || 0);
+    const elapsedDays = Number(kpiRow.elapsed_days || 0);
+    const totalDays = Number(kpiRow.total_working_days || 0);
+    const remainDays = Number(kpiRow.remain_days || 0);
+    const reqRunrate = Number(kpiRow.required_daily_runrate_manwon || 0);
+    const todayConsent = Number(kpiRow.today_consent_pct || 0);
+    const tgtConsent = Number(kpiRow.target_consent_pct || 72);
+    const todayConsults = Number(kpiRow.today_consults || 0);
+    const todayAgreed = Number(kpiRow.today_agreed || 0);
+    const todayNoshowPct = Number(kpiRow.today_noshow_pct || 0);
+    const chairUtil = Number(kpiRow.chair_util_pct || 0);
+    const todayVisited = Number(kpiRow.today_visited || 0);
+    const todayNew = Number(kpiRow.today_new_patients || 0);
+    const nextDayBook = Number(kpiRow.next_day_bookings || 0);
+    const next7dBook = Number(kpiRow.next_7d_bookings || 0);
+    const mtdUnagreed = Number(kpiRow.mtd_unagreed_fu || 0);
+
+    const kpis = [
+      {
+        label: `당일 실수납 매출 (${reportDate})`,
+        value: `${fmtNum(todayRev, 1)}${unitLabel}`,
+        delta: `비급여 ${fmtNum(todayNonpay, 1)}${unitLabel} · 환불 ${fmtNum(todayRefund, 1)}${unitLabel}`,
+        tone: todayRefund >= 100 ? 'warn' : 'up',
+      },
+      {
+        label: `MTD 누적 (${elapsedDays}/${totalDays}일)`,
+        value: `${fmtNum(mtdRev, 1)}${unitLabel} (${fmtPct(mtdAttain, 1)})`,
+        delta: `잔여 ${remainDays}일 필요 일매출 ${fmtNum(reqRunrate, 1)}${unitLabel}`,
+        tone: mtdAttain >= 90 ? 'up' : 'warn',
+      },
+      {
+        label: '당일 치료계획 동의율',
+        value: `${fmtPct(todayConsent, 1)} (${todayAgreed}/${todayConsults}건)`,
+        delta: `월 목표 ${fmtPct(tgtConsent, 1)} · 동의 ${fmtNum(kpiRow.today_agreed_manwon || 0, 1)}${unitLabel}`,
+        tone: todayConsent >= tgtConsent ? 'up' : 'warn',
+      },
+      {
+        label: '당일 노쇼율 / 체어 가동률',
+        value: `${fmtPct(todayNoshowPct, 1)} / ${fmtPct(chairUtil, 1)}`,
+        delta: `내원 ${fmtNum(todayVisited, 0)}명 (신환 ${fmtNum(todayNew, 0)}명)`,
+        tone: todayNoshowPct >= 12 ? 'down' : 'up',
+      },
+    ];
+
+    const categoryChart = {
+      title: `당일 vs 일평균 진료항목 수납 비교 (${unitLabel})`,
+      labels: categoryRows.map((c) => String(c.treatment_category || '')),
+      series: [
+        {
+          name: '당일 수납',
+          color: '#132f54',
+          textColor: '#ffffff',
+          values: categoryRows.map((c) => Number(c.today_rev_manwon || 0)),
+        },
+        {
+          name: 'MTD 일평균',
+          color: '#e5a93c',
+          textColor: '#111827',
+          values: categoryRows.map((c) => (elapsedDays > 0 ? Math.round((Number(c.mtd_rev_manwon || 0) / elapsedDays) * 10) / 10 : 0)),
+        },
+      ],
+    };
+
+    const critList = exceptionRows.filter((e) => e.alert_level === 'CRITICAL');
+    const commentaries = [
+      {
+        heading: '오늘의 마감 요약 & 목표 페이스',
+        bullets: [
+          `기준일(${reportDate}) 수납 ${fmtNum(todayRev, 1)}${unitLabel}, MTD 누적 ${fmtNum(mtdRev, 1)}${unitLabel}(목표 ${fmtNum(monthTgt, 1)}${unitLabel} 대비 ${fmtPct(mtdAttain, 1)})를 기록했습니다.`,
+          `남은 영업일 ${remainDays}일 동안 일평균 ${fmtNum(reqRunrate, 1)}${unitLabel} 달성 시 월 목표에 도달합니다.`,
+        ],
+      },
+      {
+        heading: '익일(D+1) 준비 & 즉시 조치 필요 항목',
+        bullets: [
+          `익일 확정 예약 ${fmtNum(nextDayBook, 0)}건 · 향후 7일 예약 ${fmtNum(next7dBook, 0)}건 · 당월 미동의 상담 F/U 대기 ${fmtNum(mtdUnagreed, 0)}건입니다.`,
+          critList.length
+            ? `긴급(CRITICAL) 경보 ${critList.length}건: ${critList.map((c) => `${c.target_name}(${c.alert_reason})`).slice(0, 2).join(' / ')}`
+            : '당일 CRITICAL 이상 징후 없이 정상 마감 범위입니다.',
+        ],
+      },
+    ];
+
+    return {
+      reportKind: 'daily_flash',
+      title,
+      reportDate,
+      reportMonth: reportDate,
+      unitLabel,
+      pipelineTitle,
+      generatedAt: new Date().toISOString().slice(0, 19).replace('T', ' '),
+      kpis,
+      kpiRow,
+      categoryRows,
+      categoryChart,
+      staffRows,
+      exceptionRows,
+      dqResults,
+      nextDaySummary: {
+        nextDayBook,
+        next7dBook,
+        mtdUnagreed,
+        remainDays,
+        reqRunrate,
+      },
+      commentaries,
+    };
+  }
+
+  function generateDailyFlashReportHtml(modelInput) {
+    const m = modelInput && modelInput.reportKind === 'daily_flash' ? modelInput : buildDailyFlashReportModel(modelInput);
+    const kpiCardsHtml = (m.kpis || [])
+      .map(
+        (k) =>
+          `<div class="kpi-card tone-${escapeHtmlText(k.tone || 'up')}"><div class="kpi-lbl">${escapeHtmlText(k.label)}</div><div class="kpi-val">${escapeHtmlText(k.value)}</div><div class="kpi-sub">${escapeHtmlText(k.delta)}</div></div>`,
+      )
+      .join('');
+    const catSvg = renderStackedBarSvgString(m.categoryChart);
+    const catRowsHtml = (m.categoryRows || [])
+      .map(
+        (r) =>
+          `<tr><td class="col-label">${escapeHtmlText(r.treatment_category || '')}</td><td>${escapeHtmlText(r.payer_type || '')}</td><td>${escapeHtmlText(fmtNum(r.today_rev_manwon, 1))}</td><td>${escapeHtmlText(fmtNum(r.today_refund_manwon, 1))}</td><td>${escapeHtmlText(fmtNum(r.mtd_rev_manwon, 1))}</td><td class="col-yoy">${escapeHtmlText(fmtPct(r.today_share_pct, 1))}</td></tr>`,
+      )
+      .join('');
+    const staffRowsHtml = (m.staffRows || [])
+      .map(
+        (r) =>
+          `<tr><td class="col-label">${escapeHtmlText(r.doctor_name || '')}</td><td>${escapeHtmlText(r.counselor_name || '')}</td><td>${escapeHtmlText(fmtNum(r.consults, 0))}</td><td>${escapeHtmlText(fmtNum(r.agreed, 0))}</td><td class="col-yoy">${escapeHtmlText(fmtPct(r.consent_pct, 1))}</td><td>${escapeHtmlText(fmtNum(r.proposed_manwon, 1))}</td><td>${escapeHtmlText(fmtNum(r.agreed_manwon, 1))}</td></tr>`,
+      )
+      .join('');
+    const excRowsHtml = (m.exceptionRows || [])
+      .map((r) => {
+        const lvl = String(r.alert_level || 'OK');
+        const bCls = lvl === 'CRITICAL' ? 'dq-fail' : lvl === 'WARN' ? 'dq-warn' : 'dq-pass';
+        return `<tr><td><span class="dq-badge ${bCls}">${escapeHtmlText(lvl)}</span></td><td class="col-label">${escapeHtmlText(r.scope || '')}</td><td class="col-label">${escapeHtmlText(r.target_name || '')}</td><td>${escapeHtmlText(fmtNum(r.metric_val, 1))}${escapeHtmlText(r.unit || '')}</td><td class="col-label">${escapeHtmlText(r.alert_reason || '')}</td></tr>`;
+      })
+      .join('');
+    const commHtml = (m.commentaries || [])
+      .map((c) => `<div class="comm-box"><h4>${escapeHtmlText(c.heading)}</h4><ul>${(c.bullets || []).map((b) => `<li>${escapeHtmlText(b)}</li>`).join('')}</ul></div>`)
+      .join('');
+    const dqTotal = (m.dqResults || []).length;
+    const dqPass = (m.dqResults || []).filter((d) => d.passed).length;
+
+    return [
+      '<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8">',
+      `<title>${escapeHtmlText(m.title)}</title>`,
+      '<style>',
+      '@page{size:A4 landscape;margin:8mm}',
+      '*{box-sizing:border-box}body{margin:0;padding:18px;background:#eef2f7;color:#111827;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;line-height:1.4}',
+      '.slide{background:#ffffff;max-width:1180px;margin:0 auto 20px auto;padding:22px 26px;border-radius:10px;box-shadow:0 4px 18px rgba(15,23,42,.08);page-break-after:always;overflow-x:auto}',
+      '.slide:last-of-type{page-break-after:auto}',
+      '.hd{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap;border-bottom:2px solid #132f54;padding-bottom:10px;margin-bottom:14px}',
+      '.hd h1{margin:0;font-size:21px;color:#132f54}.hd .sub{margin:3px 0 0;font-size:12px;color:#475569}.hd .meta{text-align:right;font-size:11.5px;color:#475569}',
+      '.kpi-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px}',
+      '.kpi-card{border:1px solid #cbd5e1;border-top:3px solid #132f54;border-radius:8px;padding:9px 11px;background:#f8fafc}',
+      '.kpi-card.tone-warn{border-top-color:#d97706}.kpi-card.tone-down{border-top-color:#b91c1c}',
+      '.kpi-lbl{font-size:11px;color:#475569;font-weight:600}.kpi-val{font-size:18px;font-weight:800;color:#0f172a;margin:3px 0}.kpi-sub{font-size:11px;color:#334155}',
+      '.charts-grid,.comm-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:12px}',
+      '.chart-card{border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#ffffff}.chart-card h3{margin:0;padding:6px 10px;background:#132f54;color:#ffffff;font-size:12px;text-align:center}',
+      '.comm-box{border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;background:#f8fafc;font-size:11.5px;overflow-x:auto}.comm-box h4{margin:0 0 6px;font-size:12.5px;color:#132f54}.comm-box ul{margin:0;padding-left:16px}',
+      'table{width:100%;border-collapse:collapse;font-size:11.5px;margin-bottom:12px}th,td{border:1px solid #cbd5e1;padding:5px 7px;text-align:right;white-space:nowrap}th{background:#132f54;color:#ffffff;font-weight:700;text-align:center}td.col-label{text-align:left;font-weight:600}th.col-yoy,td.col-yoy{background:#fdf2f4;color:#991b1b;font-weight:700}th.col-yoy{background:#8b1e3f;color:#ffffff}',
+      '.sec-title{margin:12px 0 6px;font-size:14px;color:#132f54;border-left:4px solid #132f54;padding-left:8px}',
+      '.dq-badge{display:inline-block;padding:1px 7px;border-radius:999px;font-size:10.5px;font-weight:700}.dq-pass{background:#dcfce7;color:#166534}.dq-warn{background:#fef3c7;color:#92400e}.dq-fail{background:#fee2e2;color:#991b1b}',
+      '.slide-nav{max-width:1180px;margin:0 auto 12px auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap}.slide-nav button{border:1px solid #cbd5e1;background:#ffffff;color:#1e293b;padding:6px 12px;border-radius:999px;font-size:12px;font-weight:700;cursor:pointer}.slide-nav button.is-active{background:#132f54;border-color:#132f54;color:#ffffff}.slide.is-hidden{display:none}',
+      '@media(max-width:900px){.charts-grid,.comm-grid{grid-template-columns:1fr}.kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}',
+      '@media(max-width:720px){body{padding:8px}.slide{padding:14px 12px}.kpi-grid{grid-template-columns:1fr}.hd .meta{text-align:left}}',
+      '@media print{body{background:#fff;padding:0}.slide-nav{display:none}.slide{box-shadow:none;margin:0;padding:8px 12px;border-radius:0}.slide.is-hidden{display:block !important}}',
+      '</style></head><body>',
+      '<nav class="slide-nav" aria-label="일일 보고 슬라이드">',
+      '<button type="button" data-slide="1">Slide 1 · 당일 마감 · MTD</button>',
+      '<button type="button" data-slide="2">Slide 2 · 원장/실장 · 경보 · D+1</button>',
+      '<button type="button" data-slide="all">전체 보기 (1~2)</button>',
+      '</nav>',
+      '<section class="slide" id="slide-1" data-label="1. 당일 마감 & MTD 진척">',
+      `<div class="hd"><div><h1>${escapeHtmlText(m.title)}</h1><p class="sub">일일 경영 마감 브리프 (단위: ${escapeHtmlText(m.unitLabel)})</p></div><div class="meta"><div>보고 기준일: <strong>${escapeHtmlText(m.reportDate)}</strong></div><div>DQ ${dqPass}/${dqTotal} 통과 · ${escapeHtmlText(m.generatedAt)}</div></div></div>`,
+      `<div class="kpi-grid">${kpiCardsHtml}</div>`,
+      '<div class="charts-grid">',
+      `<div class="chart-card"><h3>${escapeHtmlText(m.categoryChart?.title || '진료항목별 당일 수납')}</h3>${catSvg}</div>`,
+      '<div class="comm-box"><h4>진료항목별 당일 · MTD 누적 수납</h4><table><thead><tr><th>진료항목</th><th>급여구분</th><th>당일수납</th><th>당일환불</th><th>MTD누적</th><th class="col-yoy">당일비중</th></tr></thead>' + `<tbody>${catRowsHtml}</tbody></table></div>`,
+      '</div>',
+      `<div class="comm-grid">${commHtml}</div>`,
+      '</section>',
+      '<section class="slide" id="slide-2" data-label="2. 원장/실장 성과 · 경보 · D+1">',
+      `<div class="hd"><div><h1>원장·상담실장 일일 성과 · 이상 경보 &amp; 익일(D+1) 브리핑</h1><p class="sub">파이프라인: ${escapeHtmlText(m.pipelineTitle)}</p></div><div class="meta"><div>익일 예약: <strong>${escapeHtmlText(fmtNum(m.nextDaySummary?.nextDayBook || 0, 0))}건</strong></div><div>7일 예약: ${escapeHtmlText(fmtNum(m.nextDaySummary?.next7dBook || 0, 0))}건 · 미동의 F/U ${escapeHtmlText(fmtNum(m.nextDaySummary?.mtdUnagreed || 0, 0))}건</div></div></div>`,
+      '<h2 class="sec-title">1. 원장 · 상담실장별 당일 상담 동의 현황</h2>',
+      '<table><thead><tr><th>담당원장</th><th>상담실장</th><th>상담건수</th><th>동의건수</th><th class="col-yoy">동의율</th><th>제시액(만)</th><th>동의액(만)</th></tr></thead>' + `<tbody>${staffRowsHtml}</tbody></table>`,
+      '<h2 class="sec-title">2. 당일 이상 징후 자동 경보 (고액환불 · 노쇼 · 동의율)</h2>',
+      '<table><thead><tr><th>등급</th><th>영역</th><th>대상</th><th>지표값</th><th>조치 권고</th></tr></thead>' + `<tbody>${excRowsHtml}</tbody></table>`,
       '</section>',
       '<script>(function(){var slides=Array.prototype.slice.call(document.querySelectorAll("section.slide"));var btns=Array.prototype.slice.call(document.querySelectorAll(".slide-nav button[data-slide]"));function showSlide(target){var n=Number(target);var mode=(n>=1&&n<=slides.length&&String(n)===String(target))?String(n):"all";slides.forEach(function(s,idx){var pageNo=String(idx+1);var hide=mode!=="all"&&pageNo!==mode;s.classList.toggle("is-hidden",hide);});btns.forEach(function(b){var active=b.getAttribute("data-slide")===mode;b.classList.toggle("is-active",active);b.setAttribute("aria-pressed",active?"true":"false");});window.scrollTo(0,0);}btns.forEach(function(b){b.addEventListener("click",function(){showSlide(b.getAttribute("data-slide"));});});function applyHash(){var m=(window.location.hash||"").match(/slide-(\d+)/i);if(m)showSlide(m[1]);}window.addEventListener("hashchange",applyHash);window.addEventListener("message",function(ev){if(ev.source!==window.parent)return;var d=ev&&ev.data;if(d&&d.type==="moa-review-goto"&&d.pageNo)showSlide(String(d.pageNo));});var inFrame=false;try{inFrame=window.self!==window.top;}catch(e){inFrame=true;}var initHash=(window.location.hash||"").match(/slide-(\d+)/i);if(initHash)showSlide(initHash[1]);else showSlide(inFrame?"1":"all");})();</script>',
       '</body></html>',
@@ -3369,10 +3765,13 @@
     unpivotWideMatrix,
     MAESTRO_SCHEMA_CONTRACTS,
     normalizeReportMonthValue,
+    normalizeDateValue,
     suggestMaestroColumnMapping,
     applyMaestroContractMapping,
     validateMaestroContract,
     buildExecutiveReportModel,
+    buildDailyFlashReportModel,
+    generateDailyFlashReportHtml,
     simulateExecutiveWhatIf,
     buildExecutiveSnapshotSummary,
     diffExecutiveSnapshots,
