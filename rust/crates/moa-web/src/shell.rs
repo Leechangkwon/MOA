@@ -874,7 +874,13 @@ pub fn render_shell_tools_for_app(
             );
         }
     }
-    apps_list.push_str(r##"<li><a id="menu-admin" class="app-menu__app" href="/tbox/admin" hidden><span class="app-menu__icon icon" data-icon="lock"></span><span class="app-menu__text"><span class="app-menu__name">관리자 페이지</span><span class="app-menu__desc">계정 · 조직 · 감사</span></span></a></li>"##);
+    let admin_hidden = if user.can_admin { "" } else { " hidden" };
+    let cur_admin = if active_nav == "admin" { r#" aria-current="page""# } else { "" };
+    let cur_servers = if active_nav == "admin-servers" { r#" aria-current="page""# } else { "" };
+    let _ = write!(
+        apps_list,
+        r##"<li><a id="menu-admin" class="app-menu__app" href="/tbox/admin"{admin_hidden}{cur_admin}><span class="app-menu__icon icon" data-icon="lock"></span><span class="app-menu__text"><span class="app-menu__name">관리자 페이지</span><span class="app-menu__desc">계정 · 조직 · 감사</span></span></a></li><li><a id="menu-admin-servers" class="app-menu__app" href="/tbox/admin/servers"{admin_hidden}{cur_servers}><span class="app-menu__icon icon" data-icon="shield"></span><span class="app-menu__text"><span class="app-menu__name">서버 · 워치독</span><span class="app-menu__desc">서버 · 도커 · 보안 · 워치독</span></span></a></li>"##
+    );
 
     let apps_icon = render_moa_icon("apps");
     let cur_settings = if active_nav == "settings" {
@@ -904,6 +910,8 @@ pub fn render_shell_tools_for_app(
         <div class="panel app-menu">
           <div class="app-menu__head"><span aria-hidden="true">{initial}</span><span><strong>{label}</strong><span>{username} · {role_kr}</span></span></div>
           <ul class="app-menu__apps">
+            <li><a class="app-menu__app" href="/"{cur_home}><span class="app-menu__icon icon" data-icon="home"></span><span class="app-menu__text"><span class="app-menu__name">모아 홈</span><span class="app-menu__desc">검색과 바로가기</span></span></a></li>
+            <li><button class="app-menu__app" type="button" data-open-app-grid aria-controls="app-grid"><span class="app-menu__icon icon" data-icon="grid"></span><span class="app-menu__text"><span class="app-menu__name">앱 전환</span><span class="app-menu__desc">모든 모아 서비스 이동</span></span></button></li>
             <li><a id="menu-settings" class="app-menu__app" href="/tbox/settings"{cur_settings}><span class="app-menu__icon icon" data-icon="settings"></span><span class="app-menu__text"><span class="app-menu__name">내 계정</span><span class="app-menu__desc">비밀번호 · 보안 · 화면 설정</span></span></a></li>
             <li><a id="menu-activity" class="app-menu__app" href="/tbox/activity"{cur_activity}><span class="app-menu__icon icon" data-icon="log"></span><span class="app-menu__text"><span class="app-menu__name">내 활동</span><span class="app-menu__desc">내가 한 일 기록</span></span></a></li>
             <li><button class="app-menu__app" type="button" data-design-open aria-haspopup="dialog" aria-controls="q-design-dialog"><span class="app-menu__icon icon" data-icon="sun"></span><span class="app-menu__text"><span class="app-menu__name">테마</span><span class="app-menu__desc">화면 색 · 모양 · 움직임</span></span></button></li>
@@ -964,6 +972,55 @@ pub fn render_canonical_shell(
         opts,
         &ModuleShellExtra::default(),
         body,
+    )
+}
+
+fn render_sidebar_moa_apps(
+    user: &PageUser,
+    active_nav: &str,
+    current_app: &str,
+    repo_root: &Path,
+) -> String {
+    let apps = load_apps(repo_root);
+    let mut items = String::from(
+        r##"        <a class="nav__item" href="/" data-tip="모아 홈"><span class="icon" data-icon="home"></span><span>모아 홈</span></a>"##,
+    );
+    for app in apps
+        .iter()
+        .filter(|a| a.visible_to_role(&user.role) && a.status != "soon")
+    {
+        let is_cur = app.key == current_app
+            && active_nav != "admin"
+            && active_nav != "admin-servers";
+        let cls = if is_cur { "nav__item is-active" } else { "nav__item" };
+        let cur_attr = if is_cur { r#" aria-current="page""# } else { "" };
+        let path = escape_html(&app.path);
+        let name = escape_html(&app.name);
+        let icon = escape_html(if app.icon.is_empty() { "grid" } else { &app.icon });
+        let _ = write!(
+            items,
+            "\n        <a class=\"{cls}\" href=\"{path}\"{cur_attr} data-tip=\"{name}\"><span class=\"icon\" data-icon=\"{icon}\"></span><span>{name}</span></a>"
+        );
+    }
+    if user.can_admin {
+        let adm_cur = active_nav == "admin";
+        let adm_cls = if adm_cur { "nav__item is-active" } else { "nav__item" };
+        let adm_attr = if adm_cur { r#" aria-current="page""# } else { "" };
+        let srv_cur = active_nav == "admin-servers";
+        let srv_cls = if srv_cur { "nav__item is-active" } else { "nav__item" };
+        let srv_attr = if srv_cur { r#" aria-current="page""# } else { "" };
+        let _ = write!(
+            items,
+            "\n        <a class=\"{adm_cls}\" href=\"/tbox/admin\"{adm_attr} data-tip=\"관리자 페이지\"><span class=\"icon\" data-icon=\"lock\"></span><span>관리자 페이지</span></a>\n        <a class=\"{srv_cls}\" href=\"/tbox/admin/servers\"{srv_attr} data-tip=\"서버 · 워치독\"><span class=\"icon\" data-icon=\"shield\"></span><span>서버 · 워치독</span></a>"
+        );
+    }
+    format!(
+        r##"    <details id="nav-moa-apps-group" class="sidebar-apps" open>
+      <summary class="nav-title sidebar-apps__summary"><span>모아 서비스</span><span class="icon" data-icon="chevron"></span></summary>
+      <nav class="nav" aria-label="모아 전체 서비스">
+{items}
+      </nav>
+    </details>"##
     )
 }
 
@@ -1571,6 +1628,8 @@ pub fn render_module_shell(
         String::new()
     };
 
+    let sidebar_apps_html =
+        render_sidebar_moa_apps(user, opts.active_nav, tools_current_app, repo_root);
     let shell_tools =
         render_shell_tools_for_app(user, opts.active_nav, tools_current_app, opts.acting, repo_root);
     let msg_bottom = if opts.msg_top {
@@ -1634,6 +1693,7 @@ pub fn render_module_shell(
       <a class="moa-brand-home" href="{brand_href}" aria-label="{brand_aria_target} 첫 화면으로"><span class="brand__mark moa-module-mark moa-module-mark--{mark_key}">{brand_icon}</span></a>
     </div>
 {sidebar_nav_html}
+{sidebar_apps_html}
     <div class="sidebar__spacer"></div>
     <button type="button" class="btn btn--quiet q-design-open" data-design-open aria-haspopup="dialog" aria-controls="q-design-dialog"><span class="q-design-dot" aria-hidden="true"></span><span data-design-name>Astra</span><span>테마</span></button>
     <div class="sidebar__foot">
@@ -1960,6 +2020,49 @@ mod tests {
         assert!(html.contains("ops.js"));
         assert!(html.contains(r#"id="nav-admin-servers""#));
         assert!(html.contains(r#"href="/tbox/admin/servers""#));
+        assert!(html.contains(r#"id="nav-moa-apps-group""#));
+        assert!(html.contains(r#"id="menu-admin-servers""#));
+        assert!(html.contains(r#"href="/review/""#));
+        assert!(html.contains(r#"href="/sql/""#));
+        assert!(html.contains(r#"href="/fpa/""#));
+        assert!(html.contains(r#"href="/erp/""#));
+        assert!(html.contains(r#"href="/community/""#));
+    }
+
+    #[test]
+    fn non_admin_sidebar_switcher_shows_apps_without_admin_links() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let assets_dir = repo_root.join("public/assets");
+        let html = render_module_shell(
+            &assets_dir,
+            &repo_root,
+            &DesignPrefs::default(),
+            &test_user("Employee"),
+            &ShellOptions {
+                title: "파일",
+                active_nav: "files",
+                page_key: "files",
+                msg_top: false,
+                help_key: Some("files"),
+                alerts_pwa: false,
+                acting: false,
+                real_role: "",
+                acting_team_name: None,
+                sidebar_collapsed: false,
+            },
+            &ModuleShellExtra::default(),
+            r#"<div id="files-body">ok</div>"#,
+        );
+        assert_canonical_shell_contract(&html);
+        assert!(html.contains(r#"id="nav-moa-apps-group""#));
+        assert!(html.contains(r#"href="/review/""#));
+        assert!(html.contains(r#"href="/sql/""#));
+        assert!(!html.contains(r#"href="/fpa/""#));
+        let start = html.find(r#"id="nav-moa-apps-group""#).unwrap();
+        let end = start + html[start..].find("</details>").unwrap();
+        let apps_group = &html[start..end];
+        assert!(!apps_group.contains(r#"href="/tbox/admin""#));
+        assert!(!apps_group.contains(r#"href="/tbox/admin/servers""#));
     }
 
     #[test]

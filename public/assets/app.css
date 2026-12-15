@@ -152,13 +152,13 @@ code {
 button.appbar__brand {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   flex: none;
   height: 32px;
-  padding: 0 8px;
-  border: 0;
+  padding: 0 10px;
+  border: 1px solid var(--line);
   border-radius: var(--r-ctl);
-  background: transparent;
+  background: var(--surface-2);
   color: var(--fg);
   font: inherit;
   font-size: 14px;
@@ -236,6 +236,12 @@ button.appbar__brand .icon { display: inline-flex; color: var(--muted); }
 .nav__item:hover .icon, .nav__item.is-active .icon { color: var(--fg); }
 
 .sidebar__spacer { flex-grow: 1; min-height: 12px; }
+.sidebar-apps { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--line); }
+.sidebar-apps__summary { display: flex; align-items: center; justify-content: space-between; list-style: none; cursor: pointer; }
+.sidebar-apps__summary::-webkit-details-marker { display: none; }
+.sidebar-apps__summary .icon { display: inline-flex; transition: transform .15s ease; }
+.sidebar-apps[open] > .sidebar-apps__summary .icon { transform: rotate(180deg); }
+body[data-sidebar="collapsed"] .sidebar-apps { display: none; }
 
 .userchip {
   display: flex;

@@ -7530,7 +7530,7 @@ function initShell(me, csrfToken) {
      각 경로의 라우트 정책(user.manage·org.manage·audit.read·role:Admin)과 재인증 관문이
      서버에서 다시 막는다 (PRD S-01, T-38·T-53). */
   ['nav-admin', 'nav-admin-servers', 'nav-users', 'nav-org', 'nav-admin-permissions', 'nav-admin-fetch-hosts',
-   'nav-audit', 'nav-trash', 'nav-wiki', 'menu-admin'].forEach(function (id) {
+   'nav-audit', 'nav-trash', 'nav-wiki', 'menu-admin', 'menu-admin-servers'].forEach(function (id) {
     showNav(id, canAdmin);
   });
   /* Q:F-4 U-2b (PRD 5.4 각주 ¹) — 「파일」 묶음의 「내 휴지통」. 관리 묶음의 「휴지통」(전체)이 열리는
@@ -7988,6 +7988,19 @@ function initMenus() {
     panels.forEach(function (panel) {
       var box = panel.box;
       if (!box.open) { return; }
+      var appGridTrigger = target.closest('[data-open-app-grid]');
+      if (appGridTrigger && box.contains(appGridTrigger)) {
+        box.open = false;
+        var appsPanel = document.querySelector('details.appbar__apps');
+        if (appsPanel) {
+          appsPanel.open = true;
+          var ab = document.getElementById('appbar-apps');
+          var ac = document.getElementById('appbar-account');
+          if (ab) { ab.setAttribute('aria-expanded', 'true'); }
+          if (ac) { ac.setAttribute('aria-expanded', 'false'); }
+        }
+        return;
+      }
       var tile = target.closest('.app-menu__app, .app-menu__logout');
       if (tile && box.contains(tile)) {
         box.open = false;   // 사이트 H5 — 앱 판의 「검색」 타일 갈래는 타일과 함께 뺐다(DESIGN 2.30 · 검색 길은 사이드바 · Ctrl K · 폰 돋보기 · 홈 검색 칸)
@@ -8158,6 +8171,8 @@ document.addEventListener('DOMContentLoaded', function () {
             shellCsrf = me.csrf_token;
             var admin = document.getElementById('menu-admin');
             if (admin) { admin.hidden = me.can_admin !== true; }
+            var adminSrv = document.getElementById('menu-admin-servers');
+            if (adminSrv) { adminSrv.hidden = me.can_admin !== true; }
             armLogout(document.getElementById('logout'), me, null);
             return null;
           })

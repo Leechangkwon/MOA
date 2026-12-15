@@ -336,6 +336,8 @@ pub fn render_launcher_page(
             ("work", "업무 홈", "/community/", "work", Some("작업 요약 · 프로젝트 · 공지와 내 할 일 · 담당 작업을 함께 확인해요.")),
             ("library", "자료실", "/tbox/", "library", None),
             ("erp", "ERP", "/erp/", "erp", Some("재고 · 구매 · 단가 · 전표를 관리해요.")),
+            ("review", "문서 리뷰", "/review/", "review", Some("HTML · PDF · PPT 페이지별 주석 · 피드백")),
+            ("sql", "SQL 워크벤치", "/sql/", "sql", Some("로컬 DuckDB · 병원 오케스트레이션")),
             ("messages", "메신저", "/tbox/messages", "messages", None),
             ("spaces", "우리 공간", "/community/cafe", "spaces", None),
             ("story", "이야기", story_href, "community", None),
@@ -346,6 +348,11 @@ pub fn render_launcher_page(
             shortcuts.insert(
                 3,
                 ("fpa", "경영통계", "/fpa/", "fpa", Some("사업장별 손익 · 자금 · 퍼널과 목표 달성률을 한눈에 봐요.")),
+            );
+        }
+        if u.can_admin {
+            shortcuts.push(
+                ("ops", "서버 · 워치독", "/tbox/admin/servers", "shield", Some("연결 서버 자원 · 보안 점검 · 외부 워치독")),
             );
         }
         let mut sc_html = String::new();
@@ -435,6 +442,17 @@ pub fn render_launcher_page(
         };
         let ic_asst = render_moa_icon("assistant");
         let ic_story = render_moa_icon("community");
+        let ic_review = render_moa_icon("review");
+        let ic_sql = render_moa_icon("sql");
+        let ic_ops = render_moa_icon("shield");
+        let ops_card = if ctx.user.is_some_and(|(u, _)| u.can_admin) {
+            format!(
+                r##"<a class="moa-service-card" data-service="ops" href="/tbox/admin/servers"><span class="moa-shortcut-icon">{ic_ops}</span><span class="moa-service-label">서버 · 워치독</span><h3>서버와 경보를 점검해요</h3><p>컨테이너 · 보안 점검 · 외부 워치독<br>장애 복구 상태를 확인해요.</p><span class="moa-service-go">서버 · 워치독 열기 <b aria-hidden="true">↗</b></span></a>
+"##
+            )
+        } else {
+            String::new()
+        };
         let recent_block = if launcher_live {
             r##"<section data-home-widget="recent" class="q-start moa-recent" id="q-start" data-base="/tbox" data-community-base="/community" aria-labelledby="q-start-title"><div class="q-start-head"><h2 id="q-start-title">최근 작업 · 즐겨찾기</h2><button type="button" class="btn btn--quiet btn--small" id="q-start-retry">새로고침</button></div><div class="toolbar"><button type="button" class="btn btn--quiet btn--small" data-start-view="recent" aria-pressed="true">최근</button><button type="button" class="btn btn--quiet btn--small" data-start-view="favorites" aria-pressed="false">즐겨찾기</button></div><div id="q-start-list" class="q-start-list"></div><p id="q-start-status" class="help" role="status"></p><section id="product-home" data-base="/tbox" hidden><div class="q-start-head"><h3>내 공간의 최근 활동</h3><button type="button" class="btn btn--quiet">활동 새로 불러오기</button></div><div data-product-list class="q-start-list"></div><p class="help" role="status" aria-live="polite"></p></section></section>"##
         } else {
@@ -456,7 +474,9 @@ pub fn render_launcher_page(
 <a class="moa-service-card" data-service="work" href="{community_href}"><span class="moa-shortcut-icon">{ic_work}</span><span class="moa-service-label">업무 홈</span><h3>할 일과 기록을 정리해요</h3><p>작업과 프로젝트를 관리하고,<br>문서로 진행 상황을 남겨요.</p><span class="moa-service-go">업무 홈 열기 <b aria-hidden="true">↗</b></span></a>
 <a class="moa-service-card" data-service="library" href="/tbox/"><span class="moa-shortcut-icon">{ic_lib}</span><span class="moa-service-label">자료실</span><h3>팀 파일을 함께 써요</h3><p>파일을 보관하고 찾아보세요.<br>공유 범위를 정해 전달할 수 있어요.</p><span class="moa-service-go">자료실 열기 <b aria-hidden="true">↗</b></span></a>
 <a class="moa-service-card" data-service="erp" href="{erp_href}"><span class="moa-shortcut-icon">{ic_erp}</span><span class="moa-service-label">ERP</span><h3>재고와 구매를 관리해요</h3><p>품목 · 거래처 · 발주 · 단가와<br>전표를 모아 계정으로 바로 열어요.</p><span class="moa-service-go">ERP 열기 <b aria-hidden="true">↗</b></span></a>
-{fpa_card}<a class="moa-service-card" data-service="assistant"{hid} href="/tbox/welcome?section=pc-assistant"><span class="moa-shortcut-icon">{ic_asst}</span><span class="moa-service-label">PC 비서</span><h3>반복하는 일에 도움을 받아요</h3><p>웹에서 AI에게 질문하거나,<br>PC 비서를 연결해 글을 다듬어요.</p><span class="moa-service-go">PC 비서 연결 <b aria-hidden="true">↗</b></span></a>
+{fpa_card}<a class="moa-service-card" data-service="review" href="/review/"><span class="moa-shortcut-icon">{ic_review}</span><span class="moa-service-label">문서 리뷰</span><h3>페이지마다 바로 판서해요</h3><p>HTML · PDF · PPT 슬라이드에<br>Excalidraw 주석·피드백을 남겨요.</p><span class="moa-service-go">문서 리뷰 열기 <b aria-hidden="true">↗</b></span></a>
+<a class="moa-service-card" data-service="sql" href="/sql/"><span class="moa-shortcut-icon">{ic_sql}</span><span class="moa-service-label">SQL 워크벤치</span><h3>병원 데이터를 직접 엮어요</h3><p>로컬 DuckDB-Wasm과 BigQuery로<br>일일·월간 실적을 자동 오케스트레이션해요.</p><span class="moa-service-go">SQL 워크벤치 열기 <b aria-hidden="true">↗</b></span></a>
+{ops_card}<a class="moa-service-card" data-service="assistant"{hid} href="/tbox/welcome?section=pc-assistant"><span class="moa-shortcut-icon">{ic_asst}</span><span class="moa-service-label">PC 비서</span><h3>반복하는 일에 도움을 받아요</h3><p>웹에서 AI에게 질문하거나,<br>PC 비서를 연결해 글을 다듬어요.</p><span class="moa-service-go">PC 비서 연결 <b aria-hidden="true">↗</b></span></a>
 <a class="moa-service-card" data-service="story"{hid} href="{story_href}"><span class="moa-shortcut-icon">{ic_story}</span><span class="moa-service-label">이야기</span><h3>함께한 순간을 남겨요</h3><p>사진과 짧은 글로 기록하는<br>우리의 일상과 여행 이야기.</p><span class="moa-service-go">이야기 둘러보기 <b aria-hidden="true">↗</b></span></a>
 </nav></section>
 {recent_block}
