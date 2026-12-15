@@ -374,6 +374,91 @@
   background: #1d2428;
 }
 
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .review-stage-wrap {
+    background: #1d2428;
+  }
+}
+
+.review-board.is-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 950;
+  height: 100dvh;
+  max-height: 100dvh;
+  min-height: 0;
+  padding: 8px;
+  gap: 6px;
+  background: var(--bg, #0f172a);
+}
+
+.review-board.is-fullscreen .review-thumbs,
+.review-board.is-fullscreen .review-inspector {
+  display: none;
+}
+
+.review-board.is-fullscreen .review-workspace {
+  grid-template-columns: 1fr;
+}
+
+.review-board.is-fullscreen .review-stage-wrap {
+  min-height: 0;
+  height: 100%;
+}
+
+body.review-fullscreen-lock {
+  overflow: hidden;
+}
+
+.review-stage-fab {
+  position: absolute;
+  bottom: 12px;
+  right: 14px;
+  z-index: 6;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #f8fafc;
+  backdrop-filter: blur(6px);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+}
+
+.review-stage-fab__pct {
+  min-width: 40px;
+  text-align: center;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: #e2e8f0;
+}
+
+.review-stage-fab__btn {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f8fafc;
+  border-radius: 999px;
+  padding: 4px 9px;
+  min-height: 30px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.review-stage-fab__btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.review-stage-fab__btn--primary {
+  background: var(--primary, #0f766e);
+  border-color: var(--primary, #0f766e);
+  color: var(--primary-fg, #ffffff);
+}
+
 .review-underlay-box {
   position: absolute;
   inset: 0;
@@ -697,6 +782,14 @@
     flex: 0 0 180px;
   }
   .review-stage-wrap {
-    min-height: 520px;
+    min-height: 68vh;
+  }
+  .review-mode-hint {
+    display: none;
+  }
+  .review-stage-fab {
+    bottom: 64px;
+    left: 10px;
+    right: auto;
   }
 }

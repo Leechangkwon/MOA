@@ -69,7 +69,17 @@
     iframeEl: null,
     iframeVersionKey: '',
     statusEl: null,
-    connEl: null
+    connEl: null,
+    zoomLabelEl: null,
+    fullscreenBtns: [],
+    fitMode: 'auto',
+    userZoomed: false,
+    lastFitZoom: 1,
+    lastStageW: 0,
+    lastStageH: 0,
+    isFullscreen: false,
+    resizeObserver: null,
+    resizeRaf: null
   };
 
   function el(tag, cls, text) {
@@ -169,11 +179,18 @@
     var sy = typeof appState.scrollY === 'number' ? appState.scrollY : 0;
     app.underlayWrap.style.transform =
       'translate(' + String(sx * zoom) + 'px, ' + String(sy * zoom) + 'px) scale(' + String(zoom) + ')';
+    if (app.zoomLabelEl) {
+      app.zoomLabelEl.textContent = String(Math.round(zoom * 100)) + '%';
+    }
   }
 
-  function fitStageToPage(page) {
+  function fitStageToPage(page, modeOverride) {
     if (!app.engine || !app.stageWrap || !page) {
       return;
+    }
+    if (modeOverride === 'width' || modeOverride === 'contain' || modeOverride === 'auto') {
+      app.fitMode = modeOverride;
+      app.userZoomed = false;
     }
     var w = Math.max(320, Number(page.width || 1360));
     var h = Math.max(240, Number(page.height || 765));
@@ -182,11 +199,28 @@
       app.underlayWrap.style.height = String(h) + 'px';
     }
     var rect = app.stageWrap.getBoundingClientRect();
-    var vw = Math.max(320, rect.width || 960);
-    var vh = Math.max(320, rect.height || 620);
-    var zoom = Math.max(0.25, Math.min(1.4, Math.min((vw - 40) / w, (vh - 40) / h)));
+    var vw = Math.max(300, rect.width || 960);
+    var vh = Math.max(300, rect.height || 620);
+    app.lastStageW = vw;
+    app.lastStageH = vh;
+
+    var isCompact = vw < 960;
+    var padX = isCompact ? 8 : 20;
+    var padTop = isCompact ? 64 : 52;
+    var padBot = isCompact ? 62 : 24;
+    var availW = Math.max(240, vw - padX * 2);
+    var availH = Math.max(200, vh - padTop - padBot);
+
+    var useWidthFit = app.fitMode === 'width' || (app.fitMode === 'auto' && isCompact);
+    var zoom = useWidthFit
+      ? Math.max(0.25, Math.min(2.2, availW / w))
+      : Math.max(0.25, Math.min(2.2, Math.min(availW / w, availH / h)));
     var scrollX = (vw / zoom - w) / 2;
-    var scrollY = (vh / zoom - h) / 2;
+    var scrollY =
+      h * zoom <= availH
+        ? (padTop + (availH - h * zoom) / 2) / zoom
+        : padTop / zoom;
+    app.lastFitZoom = zoom;
 
     app.applying = true;
     app.engine.api.updateScene({
@@ -200,7 +234,7 @@
       },
       captureUpdate: app.adapter.CaptureUpdateAction.NEVER
     });
-    syncUnderlayTransform(app.engine.api.getAppState());
+    syncUnderlayTransform({ scrollX: scrollX, scrollY: scrollY, zoom: { value: zoom } });
     app.applying = false;
   }
 
@@ -208,6 +242,7 @@
     if (!app.engine) {
       return;
     }
+    app.userZoomed = true;
     var st = app.engine.api.getAppState();
     var cur = st.zoom && typeof st.zoom.value === 'number' ? st.zoom.value : 1;
     var next = deltaFactor === 1 ? 1 : Math.max(0.25, Math.min(3.0, cur * deltaFactor));
@@ -216,8 +251,51 @@
       appState: { zoom: { value: next } },
       captureUpdate: app.adapter.CaptureUpdateAction.NEVER
     });
-    syncUnderlayTransform(app.engine.api.getAppState());
+    syncUnderlayTransform({ scrollX: st.scrollX, scrollY: st.scrollY, zoom: { value: next } });
     app.applying = false;
+  }
+
+  function toggleFullscreen(forceVal) {
+    app.isFullscreen = typeof forceVal === 'boolean' ? forceVal : !app.isFullscreen;
+    ROOT.classList.toggle('is-fullscreen', app.isFullscreen);
+    if (document.body) {
+      document.body.classList.toggle('review-fullscreen-lock', app.isFullscreen);
+    }
+    app.fullscreenBtns.forEach(function (btn) {
+      if (!btn) return;
+      btn.textContent = app.isFullscreen ? '✕ 전체화면 닫기' : '⛶ 크게 보기';
+      btn.setAttribute('aria-pressed', app.isFullscreen ? 'true' : 'false');
+    });
+    app.userZoomed = false;
+    window.requestAnimationFrame(function () {
+      fitStageToPage(currentPage());
+    });
+  }
+
+  function bindStageResizeObserver() {
+    if (app.resizeObserver) {
+      app.resizeObserver.disconnect();
+      app.resizeObserver = null;
+    }
+    if (!app.stageWrap || typeof ResizeObserver !== 'function') {
+      return;
+    }
+    app.resizeObserver = new ResizeObserver(function () {
+      if (app.resizeRaf) {
+        window.cancelAnimationFrame(app.resizeRaf);
+      }
+      app.resizeRaf = window.requestAnimationFrame(function () {
+        app.resizeRaf = null;
+        if (!app.stageWrap || !app.engine || app.userZoomed) {
+          return;
+        }
+        var r = app.stageWrap.getBoundingClientRect();
+        if (Math.abs(r.width - app.lastStageW) > 8 || Math.abs(r.height - app.lastStageH) > 8) {
+          fitStageToPage(currentPage());
+        }
+      });
+    });
+    app.resizeObserver.observe(app.stageWrap);
   }
 
   function renderUnderlay(page) {
@@ -439,6 +517,11 @@
 
   function onSceneChange(elements, appState) {
     syncUnderlayTransform(appState);
+    if (!app.applying && appState && appState.zoom && typeof appState.zoom.value === 'number') {
+      if (Math.abs(appState.zoom.value - app.lastFitZoom) > 0.03) {
+        app.userZoomed = true;
+      }
+    }
     if (app.applying || !CAN_EDIT) {
       return;
     }
@@ -722,6 +805,7 @@
 
     return flushElements().then(function () {
       app.currentPageNo = page.page_no;
+      app.userZoomed = false;
       app.replyToId = null;
       app.dirtyBlocks.clear();
       app.dirtyElements.clear();
@@ -777,6 +861,16 @@
           });
           app.applying = false;
           fitStageToPage(page);
+          window.requestAnimationFrame(function () {
+            if (!app.userZoomed && app.currentPageNo === page.page_no) {
+              fitStageToPage(page);
+            }
+          });
+          window.setTimeout(function () {
+            if (!app.userZoomed && app.currentPageNo === page.page_no) {
+              fitStageToPage(page);
+            }
+          }, 180);
         }
         renderInspector();
         setStatus((CAN_EDIT ? '저장됨' : '보기 전용') + ' · ' + String(app.lastSeq) + '번째 기록');
@@ -1626,10 +1720,15 @@
     zoomOut.addEventListener('click', function () {
       stepZoom(0.85);
     });
-    var zoomFit = el('button', 'btn btn--quiet btn--small', '맞춤');
-    zoomFit.type = 'button';
-    zoomFit.addEventListener('click', function () {
-      fitStageToPage(currentPage());
+    var zoomFitWidth = el('button', 'btn btn--quiet btn--small', '가로 맞춤');
+    zoomFitWidth.type = 'button';
+    zoomFitWidth.addEventListener('click', function () {
+      fitStageToPage(currentPage(), 'width');
+    });
+    var zoomFitContain = el('button', 'btn btn--quiet btn--small', '화면 맞춤');
+    zoomFitContain.type = 'button';
+    zoomFitContain.addEventListener('click', function () {
+      fitStageToPage(currentPage(), 'contain');
     });
     var zoomIn = el('button', 'btn btn--quiet btn--small', '+');
     zoomIn.type = 'button';
@@ -1650,7 +1749,8 @@
     center.appendChild(indicator);
     center.appendChild(nextBtn);
     center.appendChild(zoomOut);
-    center.appendChild(zoomFit);
+    center.appendChild(zoomFitWidth);
+    center.appendChild(zoomFitContain);
     center.appendChild(zoomIn);
     center.appendChild(modeBtn);
     bar.appendChild(center);
@@ -1668,6 +1768,12 @@
       '/versions/' +
       String(app.activeVersion.version_no) +
       '/download';
+    var fullBtn = el('button', 'btn btn--quiet btn--small', app.isFullscreen ? '✕ 전체화면 닫기' : '⛶ 크게 보기');
+    fullBtn.type = 'button';
+    fullBtn.setAttribute('aria-pressed', app.isFullscreen ? 'true' : 'false');
+    fullBtn.addEventListener('click', function () {
+      toggleFullscreen();
+    });
     var toggleInspector = el('button', 'btn btn--quiet btn--small', '우측 패널');
     toggleInspector.type = 'button';
     toggleInspector.addEventListener('click', function () {
@@ -1682,6 +1788,7 @@
     right.appendChild(app.statusEl);
     right.appendChild(dlBtn);
     right.appendChild(reportBtn);
+    right.appendChild(fullBtn);
     right.appendChild(toggleInspector);
     bar.appendChild(right);
     ROOT.appendChild(bar);
@@ -1714,7 +1821,49 @@
     var modeHint = el('div', 'review-mode-hint', '');
     modeHint.id = 'review-mode-hint';
     stageWrap.appendChild(modeHint);
+
+    var fab = el('div', 'review-stage-fab');
+    var fabOut = el('button', 'review-stage-fab__btn', '−');
+    fabOut.type = 'button';
+    fabOut.setAttribute('aria-label', '축소');
+    fabOut.addEventListener('click', function () {
+      stepZoom(0.85);
+    });
+    var fabPct = el('span', 'review-stage-fab__pct', '100%');
+    app.zoomLabelEl = fabPct;
+    var fabIn = el('button', 'review-stage-fab__btn', '+');
+    fabIn.type = 'button';
+    fabIn.setAttribute('aria-label', '확대');
+    fabIn.addEventListener('click', function () {
+      stepZoom(1.18);
+    });
+    var fabWidth = el('button', 'review-stage-fab__btn', '가로 맞춤');
+    fabWidth.type = 'button';
+    fabWidth.addEventListener('click', function () {
+      fitStageToPage(currentPage(), 'width');
+    });
+    var fabContain = el('button', 'review-stage-fab__btn', '전체 페이지');
+    fabContain.type = 'button';
+    fabContain.addEventListener('click', function () {
+      fitStageToPage(currentPage(), 'contain');
+    });
+    var fabFull = el('button', 'review-stage-fab__btn review-stage-fab__btn--primary', app.isFullscreen ? '✕ 전체화면 닫기' : '⛶ 크게 보기');
+    fabFull.type = 'button';
+    fabFull.setAttribute('aria-pressed', app.isFullscreen ? 'true' : 'false');
+    fabFull.addEventListener('click', function () {
+      toggleFullscreen();
+    });
+    app.fullscreenBtns = [fullBtn, fabFull];
+    fab.appendChild(fabOut);
+    fab.appendChild(fabPct);
+    fab.appendChild(fabIn);
+    fab.appendChild(fabWidth);
+    fab.appendChild(fabContain);
+    fab.appendChild(fabFull);
+    stageWrap.appendChild(fab);
+
     workspace.appendChild(stageWrap);
+    bindStageResizeObserver();
 
     var inspector = el('aside', 'review-inspector');
     inspector.id = 'review-inspector';
@@ -1783,6 +1932,18 @@
     if (app.dirtyElements.size > 0 || app.dirtyBlocks.size > 0 || app.saving) {
       e.preventDefault();
       e.returnValue = '';
+    }
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && app.isFullscreen && !document.querySelector('dialog[open]')) {
+      toggleFullscreen(false);
+    }
+  });
+
+  window.addEventListener('resize', function () {
+    if (app.engine && !app.userZoomed) {
+      fitStageToPage(currentPage());
     }
   });
 
