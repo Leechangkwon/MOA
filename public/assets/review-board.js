@@ -33,7 +33,9 @@
     currentPageNo: 1,
     activeTab: 'comments',
     interactMode: false,
-    inspectorHidden: false,
+    thumbsHidden: typeof window !== 'undefined' && window.innerWidth <= 1120,
+    inspectorHidden: typeof window !== 'undefined' && window.innerWidth <= 1120,
+    moreOpen: false,
     htmlNonce: Date.now(),
 
     adapter: null,
@@ -70,6 +72,12 @@
     iframeVersionKey: '',
     statusEl: null,
     connEl: null,
+    connDotEl: null,
+    moreMenuEl: null,
+    moreBtnEl: null,
+    panelBtnEl: null,
+    thumbsBtnEl: null,
+    modeBtnEl: null,
     zoomLabelEl: null,
     fullscreenBtns: [],
     fitMode: 'auto',
@@ -91,6 +99,62 @@
       node.textContent = String(text);
     }
     return node;
+  }
+
+  function svgIconNode(tag, attrs) {
+    var node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    if (attrs) {
+      Object.keys(attrs).forEach(function (k) {
+        node.setAttribute(k, String(attrs[k]));
+      });
+    }
+    return node;
+  }
+
+  function makeIconSvg(name) {
+    var svg = svgIconNode('svg', {
+      viewBox: '0 0 16 16',
+      width: '16',
+      height: '16',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': '1.7',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      'aria-hidden': 'true'
+    });
+    if (name === 'back') {
+      svg.appendChild(svgIconNode('path', { d: 'M10 3.5 5.5 8 10 12.5' }));
+    } else if (name === 'prev') {
+      svg.appendChild(svgIconNode('path', { d: 'M9.5 4 5.5 8l4 4' }));
+    } else if (name === 'next') {
+      svg.appendChild(svgIconNode('path', { d: 'M6.5 4 10.5 8l-4 4' }));
+    } else if (name === 'minus') {
+      svg.appendChild(svgIconNode('path', { d: 'M3.5 8h9' }));
+    } else if (name === 'plus') {
+      svg.appendChild(svgIconNode('path', { d: 'M8 3.5v9M3.5 8h9' }));
+    } else if (name === 'expand') {
+      svg.appendChild(svgIconNode('path', { d: 'M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10' }));
+    } else if (name === 'compress') {
+      svg.appendChild(svgIconNode('path', { d: 'M6 2.5V6H2.5M10 6h3.5V2.5M10 13.5V10h3.5M2.5 10H6v3.5' }));
+    } else if (name === 'panel') {
+      svg.appendChild(svgIconNode('rect', { x: '2', y: '2.5', width: '12', height: '11', rx: '1.5' }));
+      svg.appendChild(svgIconNode('path', { d: 'M10 2.5v11' }));
+    } else if (name === 'cursor') {
+      svg.appendChild(svgIconNode('path', { d: 'M3.5 2.5 12.5 8l-4 1.2L7 13.5z' }));
+    } else if (name === 'pen') {
+      svg.appendChild(svgIconNode('path', { d: 'M11.5 2.5 13.5 4.5 5.5 12.5H3.5v-2z' }));
+    } else if (name === 'more') {
+      svg.appendChild(svgIconNode('circle', { cx: '3.5', cy: '8', r: '1.1', fill: 'currentColor', stroke: 'none' }));
+      svg.appendChild(svgIconNode('circle', { cx: '8', cy: '8', r: '1.1', fill: 'currentColor', stroke: 'none' }));
+      svg.appendChild(svgIconNode('circle', { cx: '12.5', cy: '8', r: '1.1', fill: 'currentColor', stroke: 'none' }));
+    }
+    return svg;
+  }
+
+  function setBtnIcon(btn, iconName) {
+    if (!btn) return;
+    btn.replaceChildren(makeIconSvg(iconName));
   }
 
   function formatWhen(iso) {
@@ -154,16 +218,38 @@
     return app.pages[0] || null;
   }
 
+  function updateConnDot() {
+    if (!app.connDotEl) {
+      return;
+    }
+    var connTxt = app.connEl ? app.connEl.textContent : '';
+    var statTxt = app.statusEl ? app.statusEl.textContent : '';
+    var cls = 'review-conn-dot';
+    if (connTxt.indexOf('실시간') >= 0) {
+      cls += ' is-ok';
+    } else if (connTxt.indexOf('정지') >= 0 || connTxt.indexOf('폴링') >= 0) {
+      cls += ' is-off';
+    } else {
+      cls += ' is-warn';
+    }
+    app.connDotEl.className = cls;
+    var summary = [connTxt, statTxt].filter(Boolean).join(' · ');
+    app.connDotEl.setAttribute('title', summary);
+    app.connDotEl.setAttribute('aria-label', summary);
+  }
+
   function setStatus(txt) {
     if (app.statusEl) {
       app.statusEl.textContent = txt;
     }
+    updateConnDot();
   }
 
   function setConnection(txt) {
     if (app.connEl) {
       app.connEl.textContent = txt;
     }
+    updateConnDot();
   }
 
   function elemStamp(e) {
@@ -217,9 +303,11 @@
       : Math.max(0.25, Math.min(2.2, Math.min(availW / w, availH / h)));
     var scrollX = (vw / zoom - w) / 2;
     var scrollY =
-      h * zoom <= availH
-        ? (padTop + (availH - h * zoom) / 2) / zoom
-        : padTop / zoom;
+      isCompact
+        ? padTop / zoom
+        : h * zoom <= availH
+          ? (padTop + (availH - h * zoom) / 2) / zoom
+          : padTop / zoom;
     app.lastFitZoom = zoom;
 
     app.applying = true;
@@ -255,6 +343,48 @@
     app.applying = false;
   }
 
+  function setThumbsHidden(hidden) {
+    app.thumbsHidden = Boolean(hidden);
+    var ws = document.getElementById('review-workspace');
+    if (ws) {
+      ws.classList.toggle('is-thumbs-hidden', app.thumbsHidden);
+    }
+    if (app.thumbsBtnEl) {
+      app.thumbsBtnEl.classList.toggle('is-active', !app.thumbsHidden);
+      app.thumbsBtnEl.setAttribute('aria-expanded', app.thumbsHidden ? 'false' : 'true');
+    }
+    window.requestAnimationFrame(function () {
+      if (!app.userZoomed) fitStageToPage(currentPage());
+    });
+  }
+
+  function setInspectorHidden(hidden) {
+    app.inspectorHidden = Boolean(hidden);
+    var ws = document.getElementById('review-workspace');
+    if (ws) {
+      ws.classList.toggle('is-inspector-hidden', app.inspectorHidden);
+    }
+    ROOT.classList.toggle('is-inspector-open', !app.inspectorHidden);
+    if (app.panelBtnEl) {
+      app.panelBtnEl.classList.toggle('is-active', !app.inspectorHidden);
+      app.panelBtnEl.setAttribute('aria-pressed', app.inspectorHidden ? 'false' : 'true');
+    }
+    window.requestAnimationFrame(function () {
+      if (!app.userZoomed) fitStageToPage(currentPage());
+    });
+  }
+
+  function setMoreMenuOpen(open) {
+    app.moreOpen = Boolean(open);
+    if (app.moreMenuEl) {
+      app.moreMenuEl.hidden = !app.moreOpen;
+    }
+    if (app.moreBtnEl) {
+      app.moreBtnEl.classList.toggle('is-active', app.moreOpen);
+      app.moreBtnEl.setAttribute('aria-expanded', app.moreOpen ? 'true' : 'false');
+    }
+  }
+
   function toggleFullscreen(forceVal) {
     app.isFullscreen = typeof forceVal === 'boolean' ? forceVal : !app.isFullscreen;
     ROOT.classList.toggle('is-fullscreen', app.isFullscreen);
@@ -263,7 +393,10 @@
     }
     app.fullscreenBtns.forEach(function (btn) {
       if (!btn) return;
-      btn.textContent = app.isFullscreen ? '✕ 전체화면 닫기' : '⛶ 크게 보기';
+      setBtnIcon(btn, app.isFullscreen ? 'compress' : 'expand');
+      var lbl = app.isFullscreen ? '전체화면 닫기' : '크게 보기';
+      btn.setAttribute('title', lbl);
+      btn.setAttribute('aria-label', lbl);
       btn.setAttribute('aria-pressed', app.isFullscreen ? 'true' : 'false');
     });
     app.userZoomed = false;
@@ -892,6 +1025,9 @@
         if (p.page_no !== app.currentPageNo) {
           loadPageState(p.page_no);
         }
+        if (window.innerWidth <= 1120) {
+          setThumbsHidden(true);
+        }
       });
       var head = el('div', 'review-thumb__head');
       head.appendChild(el('span', '', 'p.' + String(p.page_no)));
@@ -922,9 +1058,10 @@
 
   function updateToolbarControls() {
     var pageLabel = document.getElementById('review-page-indicator');
+    var total = app.pages.length || 1;
     if (pageLabel) {
-      pageLabel.textContent =
-        'p.' + String(app.currentPageNo) + ' / ' + String(app.pages.length || 1);
+      pageLabel.textContent = String(app.currentPageNo) + '/' + String(total) + ' ▾';
+      pageLabel.setAttribute('aria-label', '페이지 ' + String(app.currentPageNo) + ' / ' + String(total) + ' · 페이지 목록 열기');
     }
     var prevBtn = document.getElementById('review-prev-page');
     var nextBtn = document.getElementById('review-next-page');
@@ -940,7 +1077,13 @@
     var supportsInteract = kind === 'html' || (kind === 'pdf' && app.activeVersion.render_status === 'partial');
     if (modeBtn) {
       modeBtn.hidden = !supportsInteract;
-      modeBtn.textContent = app.interactMode ? '그리기 모드로 돌아가기' : kind === 'html' ? 'HTML 시연 모드' : 'PDF 스크롤 조작';
+      var activeInteract = Boolean(app.interactMode && supportsInteract);
+      setBtnIcon(modeBtn, activeInteract ? 'pen' : 'cursor');
+      modeBtn.classList.toggle('is-active', activeInteract);
+      var modeLabel = activeInteract ? '그리기 모드로 돌아가기' : kind === 'html' ? 'HTML 시연 모드' : 'PDF 스크롤 조작';
+      modeBtn.setAttribute('title', modeLabel);
+      modeBtn.setAttribute('aria-label', modeLabel);
+      modeBtn.setAttribute('aria-pressed', activeInteract ? 'true' : 'false');
     }
     if (app.stageWrap) {
       app.stageWrap.classList.toggle('is-interact', app.interactMode && supportsInteract);
@@ -1669,16 +1812,145 @@
 
   function buildBoardChrome() {
     ROOT.replaceChildren();
+    app.moreOpen = false;
+    ROOT.classList.toggle('is-fullscreen', app.isFullscreen);
+    ROOT.classList.toggle('is-inspector-open', !app.inspectorHidden);
 
     var bar = el('header', 'review-bar');
-    var left = el('div', 'review-bar__group');
-    var back = el('a', 'btn btn--quiet btn--small', '← 목록');
-    back.href = '/review/';
-    left.appendChild(back);
-    var title = el('h1', 'review-bar__title', app.doc.title || '');
-    left.appendChild(title);
 
+    // Left: compact back icon + inline pager cluster (‹ [1/4 ▾] ›)
+    var left = el('div', 'review-bar__left');
+    var back = el('a', 'review-icon-btn');
+    back.href = '/review/';
+    back.setAttribute('aria-label', '문서 목록으로');
+    back.setAttribute('title', '문서 목록');
+    back.appendChild(makeIconSvg('back'));
+    left.appendChild(back);
+
+    var pager = el('div', 'review-pager');
+    var prevBtn = el('button', 'review-icon-btn');
+    prevBtn.type = 'button';
+    prevBtn.id = 'review-prev-page';
+    prevBtn.setAttribute('aria-label', '이전 페이지');
+    prevBtn.setAttribute('title', '이전 페이지');
+    prevBtn.appendChild(makeIconSvg('prev'));
+    prevBtn.addEventListener('click', function () {
+      if (app.currentPageNo > 1) {
+        loadPageState(app.currentPageNo - 1);
+      }
+    });
+
+    var indicator = el('button', 'review-pager__btn' + (!app.thumbsHidden ? ' is-active' : ''), '1/1 ▾');
+    indicator.type = 'button';
+    indicator.id = 'review-page-indicator';
+    indicator.setAttribute('aria-expanded', app.thumbsHidden ? 'false' : 'true');
+    indicator.setAttribute('title', '페이지 목록 펼치기/접기');
+    indicator.addEventListener('click', function () {
+      setThumbsHidden(!app.thumbsHidden);
+    });
+    app.thumbsBtnEl = indicator;
+
+    var nextBtn = el('button', 'review-icon-btn');
+    nextBtn.type = 'button';
+    nextBtn.id = 'review-next-page';
+    nextBtn.setAttribute('aria-label', '다음 페이지');
+    nextBtn.setAttribute('title', '다음 페이지');
+    nextBtn.appendChild(makeIconSvg('next'));
+    nextBtn.addEventListener('click', function () {
+      if (app.currentPageNo < app.pages.length) {
+        loadPageState(app.currentPageNo + 1);
+      }
+    });
+
+    pager.appendChild(prevBtn);
+    pager.appendChild(indicator);
+    pager.appendChild(nextBtn);
+    left.appendChild(pager);
+    bar.appendChild(left);
+
+    // Middle: document title (visible cleanly on wider screens; mobile appbar already shows title)
+    var title = el('h1', 'review-bar__title', app.doc.title || '');
+    bar.appendChild(title);
+
+    // Right: status dot + compact action icons (Mode, Fullscreen, Inspector Panel, More ⋯)
+    var right = el('div', 'review-bar__right');
+    var connDot = el('span', 'review-conn-dot is-warn');
+    connDot.setAttribute('aria-label', '연결 상태');
+    app.connDotEl = connDot;
+
+    var modeBtn = el('button', 'review-icon-btn');
+    modeBtn.type = 'button';
+    modeBtn.id = 'review-mode-toggle';
+    modeBtn.hidden = true;
+    modeBtn.setAttribute('aria-label', 'HTML 시연 모드');
+    modeBtn.setAttribute('title', 'HTML 시연 모드');
+    modeBtn.appendChild(makeIconSvg('cursor'));
+    modeBtn.addEventListener('click', function () {
+      app.interactMode = !app.interactMode;
+      updateToolbarControls();
+    });
+    app.modeBtnEl = modeBtn;
+
+    var fullBtn = el('button', 'review-icon-btn');
+    fullBtn.type = 'button';
+    fullBtn.setAttribute('aria-label', app.isFullscreen ? '전체화면 닫기' : '크게 보기');
+    fullBtn.setAttribute('title', app.isFullscreen ? '전체화면 닫기' : '크게 보기');
+    fullBtn.setAttribute('aria-pressed', app.isFullscreen ? 'true' : 'false');
+    fullBtn.appendChild(makeIconSvg(app.isFullscreen ? 'compress' : 'expand'));
+    fullBtn.addEventListener('click', function () {
+      toggleFullscreen();
+    });
+
+    var toggleInspector = el('button', 'review-icon-btn' + (!app.inspectorHidden ? ' is-active' : ''));
+    toggleInspector.type = 'button';
+    toggleInspector.setAttribute('aria-label', '피드백 · 댓글 패널');
+    toggleInspector.setAttribute('title', '피드백 · 댓글 패널 열기/닫기');
+    toggleInspector.setAttribute('aria-pressed', app.inspectorHidden ? 'false' : 'true');
+    toggleInspector.appendChild(makeIconSvg('panel'));
+    toggleInspector.addEventListener('click', function () {
+      setInspectorHidden(!app.inspectorHidden);
+    });
+    app.panelBtnEl = toggleInspector;
+
+    var moreBtn = el('button', 'review-icon-btn');
+    moreBtn.type = 'button';
+    moreBtn.setAttribute('aria-label', '더보기 메뉴');
+    moreBtn.setAttribute('title', '버전 · 내보내기 · 화면 맞춤');
+    moreBtn.setAttribute('aria-haspopup', 'menu');
+    moreBtn.setAttribute('aria-expanded', 'false');
+    moreBtn.appendChild(makeIconSvg('more'));
+    moreBtn.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      setMoreMenuOpen(!app.moreOpen);
+    });
+    app.moreBtnEl = moreBtn;
+
+    right.appendChild(connDot);
+    right.appendChild(modeBtn);
+    right.appendChild(fullBtn);
+    right.appendChild(toggleInspector);
+    right.appendChild(moreBtn);
+    bar.appendChild(right);
+
+    // Popover overflow menu for secondary controls (title, sync status, version, fit, report, download)
+    var moreMenu = el('div', 'review-more-menu');
+    moreMenu.hidden = true;
+    moreMenu.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+    });
+    moreMenu.appendChild(el('div', 'review-more-menu__title', app.doc.title || '문서 리뷰'));
+
+    var statusRow = el('div', 'review-more-menu__status');
+    app.connEl = el('span', 'review-pill', '연결 중');
+    app.statusEl = el('span', 'muted', '준비 중');
+    statusRow.appendChild(app.connEl);
+    statusRow.appendChild(app.statusEl);
+    moreMenu.appendChild(statusRow);
+
+    var verRow = el('div', 'review-more-menu__row');
+    verRow.appendChild(el('span', 'muted', '문서 버전'));
     var verSel = document.createElement('select');
+    verSel.className = 'review-select';
     verSel.setAttribute('aria-label', '버전 선택');
     app.versions.forEach(function (v) {
       var o = el('option', '', 'v' + String(v.version_no) + ' · ' + v.file_kind.toUpperCase());
@@ -1689,78 +1961,37 @@
       verSel.appendChild(o);
     });
     verSel.addEventListener('change', function () {
+      setMoreMenuOpen(false);
       app.htmlNonce = Date.now();
       loadDocument(Number(verSel.value), 1);
     });
-    left.appendChild(verSel);
-    bar.appendChild(left);
+    verRow.appendChild(verSel);
+    moreMenu.appendChild(verRow);
 
-    var center = el('div', 'review-bar__group');
-    var prevBtn = el('button', 'btn btn--quiet btn--small', '◀');
-    prevBtn.type = 'button';
-    prevBtn.id = 'review-prev-page';
-    prevBtn.addEventListener('click', function () {
-      if (app.currentPageNo > 1) {
-        loadPageState(app.currentPageNo - 1);
-      }
-    });
-    var indicator = el('span', 'review-pill', 'p.1 / 1');
-    indicator.id = 'review-page-indicator';
-    var nextBtn = el('button', 'btn btn--quiet btn--small', '▶');
-    nextBtn.type = 'button';
-    nextBtn.id = 'review-next-page';
-    nextBtn.addEventListener('click', function () {
-      if (app.currentPageNo < app.pages.length) {
-        loadPageState(app.currentPageNo + 1);
-      }
-    });
-
-    var zoomOut = el('button', 'btn btn--quiet btn--small', '−');
-    zoomOut.type = 'button';
-    zoomOut.addEventListener('click', function () {
-      stepZoom(0.85);
-    });
-    var zoomFitWidth = el('button', 'btn btn--quiet btn--small', '가로 맞춤');
-    zoomFitWidth.type = 'button';
-    zoomFitWidth.addEventListener('click', function () {
+    var fitRow = el('div', 'review-more-menu__actions');
+    var fitWBtn = el('button', 'btn btn--quiet btn--small', '가로 맞춤');
+    fitWBtn.type = 'button';
+    fitWBtn.addEventListener('click', function () {
+      setMoreMenuOpen(false);
       fitStageToPage(currentPage(), 'width');
     });
-    var zoomFitContain = el('button', 'btn btn--quiet btn--small', '화면 맞춤');
-    zoomFitContain.type = 'button';
-    zoomFitContain.addEventListener('click', function () {
+    var fitCBtn = el('button', 'btn btn--quiet btn--small', '전체 페이지');
+    fitCBtn.type = 'button';
+    fitCBtn.addEventListener('click', function () {
+      setMoreMenuOpen(false);
       fitStageToPage(currentPage(), 'contain');
     });
-    var zoomIn = el('button', 'btn btn--quiet btn--small', '+');
-    zoomIn.type = 'button';
-    zoomIn.addEventListener('click', function () {
-      stepZoom(1.18);
-    });
+    fitRow.appendChild(fitWBtn);
+    fitRow.appendChild(fitCBtn);
+    moreMenu.appendChild(fitRow);
 
-    var modeBtn = el('button', 'btn btn--quiet btn--small', 'HTML 시연 모드');
-    modeBtn.type = 'button';
-    modeBtn.id = 'review-mode-toggle';
-    modeBtn.hidden = true;
-    modeBtn.addEventListener('click', function () {
-      app.interactMode = !app.interactMode;
-      updateToolbarControls();
-    });
-
-    center.appendChild(prevBtn);
-    center.appendChild(indicator);
-    center.appendChild(nextBtn);
-    center.appendChild(zoomOut);
-    center.appendChild(zoomFitWidth);
-    center.appendChild(zoomFitContain);
-    center.appendChild(zoomIn);
-    center.appendChild(modeBtn);
-    bar.appendChild(center);
-
-    var right = el('div', 'review-bar__group');
-    app.statusEl = el('span', 'muted', '준비 중');
-    app.connEl = el('span', 'review-pill', '연결 중');
+    var actRow = el('div', 'review-more-menu__actions');
     var reportBtn = el('button', 'btn btn--primary btn--small', '리포트 내보내기');
     reportBtn.type = 'button';
-    reportBtn.addEventListener('click', openReportDialog);
+    reportBtn.addEventListener('click', function () {
+      setMoreMenuOpen(false);
+      openReportDialog();
+    });
     var dlBtn = el('a', 'btn btn--quiet btn--small', '파일 받기');
     dlBtn.href =
       '/review/api/docs/' +
@@ -1768,30 +1999,14 @@
       '/versions/' +
       String(app.activeVersion.version_no) +
       '/download';
-    var fullBtn = el('button', 'btn btn--quiet btn--small', app.isFullscreen ? '✕ 전체화면 닫기' : '⛶ 크게 보기');
-    fullBtn.type = 'button';
-    fullBtn.setAttribute('aria-pressed', app.isFullscreen ? 'true' : 'false');
-    fullBtn.addEventListener('click', function () {
-      toggleFullscreen();
-    });
-    var toggleInspector = el('button', 'btn btn--quiet btn--small', '우측 패널');
-    toggleInspector.type = 'button';
-    toggleInspector.addEventListener('click', function () {
-      app.inspectorHidden = !app.inspectorHidden;
-      var ws = document.getElementById('review-workspace');
-      if (ws) {
-        ws.classList.toggle('is-inspector-hidden', app.inspectorHidden);
-      }
-      fitStageToPage(currentPage());
-    });
-    right.appendChild(app.connEl);
-    right.appendChild(app.statusEl);
-    right.appendChild(dlBtn);
-    right.appendChild(reportBtn);
-    right.appendChild(fullBtn);
-    right.appendChild(toggleInspector);
-    bar.appendChild(right);
+    actRow.appendChild(dlBtn);
+    actRow.appendChild(reportBtn);
+    moreMenu.appendChild(actRow);
+
+    app.moreMenuEl = moreMenu;
+    bar.appendChild(moreMenu);
     ROOT.appendChild(bar);
+    updateConnDot();
 
     if (app.activeVersion.render_status === 'partial' && app.activeVersion.render_note) {
       ROOT.appendChild(el('div', 'review-banner', app.activeVersion.render_note));
@@ -1799,6 +2014,8 @@
 
     var workspace = el('div', 'review-workspace');
     workspace.id = 'review-workspace';
+    workspace.classList.toggle('is-thumbs-hidden', app.thumbsHidden);
+    workspace.classList.toggle('is-inspector-hidden', app.inspectorHidden);
 
     var thumbs = el('aside', 'review-thumbs');
     thumbs.id = 'review-thumbs';
@@ -1822,34 +2039,36 @@
     modeHint.id = 'review-mode-hint';
     stageWrap.appendChild(modeHint);
 
+    // Compact 4-item floating zoom/fullscreen pill
     var fab = el('div', 'review-stage-fab');
-    var fabOut = el('button', 'review-stage-fab__btn', '−');
+    var fabOut = el('button', 'review-stage-fab__btn');
     fabOut.type = 'button';
     fabOut.setAttribute('aria-label', '축소');
+    fabOut.appendChild(makeIconSvg('minus'));
     fabOut.addEventListener('click', function () {
       stepZoom(0.85);
     });
-    var fabPct = el('span', 'review-stage-fab__pct', '100%');
+    var fabPct = el('button', 'review-stage-fab__pct', '100%');
+    fabPct.type = 'button';
+    fabPct.setAttribute('title', '눌러서 가로 맞춤 / 전체 페이지 전환');
+    fabPct.addEventListener('click', function () {
+      var nextMode = app.fitMode === 'contain' ? 'width' : 'contain';
+      fitStageToPage(currentPage(), nextMode);
+    });
     app.zoomLabelEl = fabPct;
-    var fabIn = el('button', 'review-stage-fab__btn', '+');
+    var fabIn = el('button', 'review-stage-fab__btn');
     fabIn.type = 'button';
     fabIn.setAttribute('aria-label', '확대');
+    fabIn.appendChild(makeIconSvg('plus'));
     fabIn.addEventListener('click', function () {
       stepZoom(1.18);
     });
-    var fabWidth = el('button', 'review-stage-fab__btn', '가로 맞춤');
-    fabWidth.type = 'button';
-    fabWidth.addEventListener('click', function () {
-      fitStageToPage(currentPage(), 'width');
-    });
-    var fabContain = el('button', 'review-stage-fab__btn', '전체 페이지');
-    fabContain.type = 'button';
-    fabContain.addEventListener('click', function () {
-      fitStageToPage(currentPage(), 'contain');
-    });
-    var fabFull = el('button', 'review-stage-fab__btn review-stage-fab__btn--primary', app.isFullscreen ? '✕ 전체화면 닫기' : '⛶ 크게 보기');
+    var fabFull = el('button', 'review-stage-fab__btn review-stage-fab__btn--primary');
     fabFull.type = 'button';
+    fabFull.setAttribute('aria-label', app.isFullscreen ? '전체화면 닫기' : '크게 보기');
+    fabFull.setAttribute('title', app.isFullscreen ? '전체화면 닫기' : '크게 보기');
     fabFull.setAttribute('aria-pressed', app.isFullscreen ? 'true' : 'false');
+    fabFull.appendChild(makeIconSvg(app.isFullscreen ? 'compress' : 'expand'));
     fabFull.addEventListener('click', function () {
       toggleFullscreen();
     });
@@ -1857,8 +2076,6 @@
     fab.appendChild(fabOut);
     fab.appendChild(fabPct);
     fab.appendChild(fabIn);
-    fab.appendChild(fabWidth);
-    fab.appendChild(fabContain);
     fab.appendChild(fabFull);
     stageWrap.appendChild(fab);
 
@@ -1900,6 +2117,9 @@
   }
 
   document.addEventListener('click', function (e) {
+    if (app.moreOpen) {
+      setMoreMenuOpen(false);
+    }
     var t = e.target instanceof Element ? e.target.closest('[data-review-upload-open]') : null;
     if (t) {
       e.preventDefault();
@@ -1936,8 +2156,14 @@
   });
 
   document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && app.isFullscreen && !document.querySelector('dialog[open]')) {
-      toggleFullscreen(false);
+    if (e.key === 'Escape') {
+      if (app.moreOpen) {
+        setMoreMenuOpen(false);
+        return;
+      }
+      if (app.isFullscreen && !document.querySelector('dialog[open]')) {
+        toggleFullscreen(false);
+      }
     }
   });
 
