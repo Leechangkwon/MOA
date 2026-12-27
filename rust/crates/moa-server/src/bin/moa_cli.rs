@@ -30,7 +30,8 @@ fn print_usage() {
   seed-users              로컬 초기·검토 계정 시드
   review-account-setup    검토 계정 초기 비밀번호·TOTP 설정
   backfill-search         검색 색인 백필(qf2)
-  backfill-files          파일 검색 색인 백필(qf2b)"
+  backfill-files          파일 검색 색인 백필(qf2b)
+  migrate-moa-mini        moa-mini NDJSON 내보내기 데이터를 PostgreSQL atlas_*로 이관"
     );
 }
 
@@ -95,6 +96,9 @@ async fn main() {
         }
         "backfill-files" | "qf2b-backfill-files" | "qf2b_backfill_files" => {
             cli::alerts_ops::cmd_backfill_files(rest).await
+        }
+        "migrate-moa-mini" | "migrate_moa_mini" => {
+            cli::migrate_moa_mini::cmd_migrate_moa_mini(rest).await
         }
         other => {
             eprintln!("[사용법 오류] 알 수 없는 서브커맨드: {other}");

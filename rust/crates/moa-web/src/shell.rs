@@ -14,6 +14,7 @@ pub enum ShellModule {
     Fpa,
     Review,
     Sql,
+    Atlas,
 }
 
 #[derive(Debug, Clone)]
@@ -79,6 +80,7 @@ pub fn render_moa_icon(key: &str) -> String {
         "fpa" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18M6 20v-7M11 20V6M16 20v-10M21 20v-4M4.5 9l5-4 4 3 6-5"/></svg>"##.to_string(),
         "review" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="14" height="16" rx="2.2"/><path d="M7 9h6M7 13h4M15.5 14.5l4.5-4.5a1.5 1.5 0 0 1 2.1 2.1l-4.5 4.5-2.8.7z"/></svg>"##.to_string(),
         "sql" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="7.5" ry="3"/><path d="M4.5 5.5v6.5c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V5.5M4.5 12v6.5c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V12"/></svg>"##.to_string(),
+        "atlas" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a13 13 0 0 1 0 18M12 3a13 13 0 0 0 0 18"/></svg>"##.to_string(),
         "messages" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-5 3V6a2 2 0 0 1 2-2zM7 9h10M7 13h6"/></svg>"##.to_string(),
         "assistant" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l2.5 6.5L21 11l-6.5 2.5L12 20l-2.5-6.5L3 11l6.5-2.5L12 2zM20 17v5M17.5 19.5h5"/></svg>"##.to_string(),
         "shield" => r##"<svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5z"/></svg>"##.to_string(),
@@ -99,6 +101,7 @@ pub fn render_icon_templates() -> &'static str {
 <template id="tpl-icon-fpa"><svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18M6 20v-7M11 20V6M16 20v-10M21 20v-4M4.5 9l5-4 4 3 6-5"/></svg></template>
 <template id="tpl-icon-review"><svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="14" height="16" rx="2.2"/><path d="M7 9h6M7 13h4M15.5 14.5l4.5-4.5a1.5 1.5 0 0 1 2.1 2.1l-4.5 4.5-2.8.7z"/></svg></template>
 <template id="tpl-icon-sql"><svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="7.5" ry="3"/><path d="M4.5 5.5v6.5c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V5.5M4.5 12v6.5c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V12"/></svg></template>
+<template id="tpl-icon-atlas"><svg class="moa-module-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a13 13 0 0 1 0 18M12 3a13 13 0 0 0 0 18"/></svg></template>
 <template id="tpl-icon-trash"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg></template>
 <template id="tpl-icon-settings"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></template>
 <template id="tpl-icon-users"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg></template>
@@ -585,6 +588,24 @@ fn help_content(key: &str) -> Option<(&'static str, Vec<(&'static str, Vec<&'sta
                 ),
             ],
         )),
+        "atlas" => Some((
+            "데이터 지도 · 통합 수집 콘솔",
+            vec![
+                (
+                    "부서별 업무 · '24~'26 커버리지 레이더",
+                    vec![
+                        "각 부서(전략기획·재무·운영지원·임상 등)가 해온 업무와 보유한 노션·Google Sheets·Slides·Docs·BigQuery 가공본·Looker Studio 대시보드를 한곳에서 파악합니다.",
+                        "주제×연월 매트릭스에서 확보(정형 표)·분산(문서)·미수집 공백을 즉시 확인하고 클릭해 원천을 열어볼 수 있습니다.",
+                    ],
+                ),
+                (
+                    "이전 직장 참고자료 2중 잠금",
+                    vec![
+                        "이전 직장 참고자료는 소유자 본인(pkdkak1)에게만 허용되며, 기본 화면에서는 숨겨져 있습니다. 필요할 때만 상단 스위치를 켜서 조회하세요.",
+                    ],
+                ),
+            ],
+        )),
         _ => None,
     }
 }
@@ -945,6 +966,7 @@ fn is_allowed_page_css(rel: &str) -> bool {
             | "ops.css"
             | "review.css"
             | "sql.css"
+            | "atlas.css"
     )
 }
 
@@ -1041,6 +1063,7 @@ pub fn render_module_shell(
         ShellModule::Fpa => "fpa",
         ShellModule::Review => "review",
         ShellModule::Sql => "sql",
+        ShellModule::Atlas => "atlas",
     };
     let (default_here_name, default_icon) = match extra.module {
         ShellModule::Tbox => ("자료실", "library"),
@@ -1049,6 +1072,7 @@ pub fn render_module_shell(
         ShellModule::Fpa => ("경영통계", "fpa"),
         ShellModule::Review => ("문서 리뷰", "review"),
         ShellModule::Sql => ("SQL 워크벤치", "sql"),
+        ShellModule::Atlas => ("데이터 지도", "atlas"),
     };
     let mut here_name = default_here_name.to_string();
     let mut brand_icon_key = default_icon.to_string();
@@ -1067,7 +1091,7 @@ pub fn render_module_shell(
     };
     let mark_key = if matches!(
         extra.module,
-        ShellModule::Tbox | ShellModule::Fpa | ShellModule::Review | ShellModule::Sql
+        ShellModule::Tbox | ShellModule::Fpa | ShellModule::Review | ShellModule::Sql | ShellModule::Atlas
     ) {
         "tbox"
     } else {
@@ -1088,6 +1112,7 @@ pub fn render_module_shell(
             ShellModule::Fpa => "/fpa/",
             ShellModule::Review => "/review/",
             ShellModule::Sql => "/sql/",
+            ShellModule::Atlas => "/atlas/",
         }
     };
     let brand_aria_target = if cafe_area {
@@ -1212,6 +1237,7 @@ pub fn render_module_shell(
         ShellModule::Fpa => "fpa",
         ShellModule::Review => "review",
         ShellModule::Sql => "sql",
+        ShellModule::Atlas => "atlas",
     };
     let page_kind_attr = match extra.page_kind {
         Some(k) if matches!(k, "project" | "task" | "doc") => format!(r#" data-page-kind="{k}""#),
@@ -1219,7 +1245,7 @@ pub fn render_module_shell(
     };
     let comm_base_attr = if matches!(
         extra.module,
-        ShellModule::Tbox | ShellModule::Fpa | ShellModule::Review | ShellModule::Sql
+        ShellModule::Tbox | ShellModule::Fpa | ShellModule::Review | ShellModule::Sql | ShellModule::Atlas
     ) {
         ""
     } else {
@@ -1558,6 +1584,22 @@ pub fn render_module_shell(
       <button id="nav-sql-load-hospital" class="nav__item" type="button" data-sql-action="load-hospital-sandbox" data-tip="가상 병원 데이터 5종 적재"><span class="icon" data-icon="check"></span><span>가상 병원 데이터 적재</span></button>
       <a class="nav__item" href="/tbox/" data-tip="자료실에서 CSV·XLSX 열기"><span class="icon" data-icon="library"></span><span>자료실</span></a>
       <a class="nav__item" href="/review/" data-tip="문서 리뷰로 리포트 검토"><span class="icon" data-icon="review"></span><span>문서 리뷰</span></a>
+    </nav>"##
+            )
+        }
+        ShellModule::Atlas => {
+            let cls_atlas = nav_cls("atlas");
+            format!(
+                r##"    <nav class="nav" aria-label="데이터 지도">
+      <a id="nav-atlas-departments" class="{cls_atlas}" href="#departments" data-atlas-tab="departments" data-tip="부서별 업무·데이터 지도"><span class="icon" data-icon="org"></span><span>부서별 지도</span></a>
+      <a id="nav-atlas-coverage" class="nav__item" href="#coverage" data-atlas-tab="coverage" data-tip="24~26년 커버리지 레이더"><span class="icon" data-icon="fpa"></span><span>'24~'26 커버리지</span></a>
+      <a id="nav-atlas-explorer" class="nav__item" href="#explorer" data-atlas-tab="explorer" data-tip="통합 검색·인스펙터"><span class="icon" data-icon="search"></span><span>통합 검색 · 표</span></a>
+      <a id="nav-atlas-connectors" class="nav__item" href="#connectors" data-atlas-tab="connectors" data-tip="계보·커넥터 연동"><span class="icon" data-icon="link"></span><span>계보 · 커넥터</span></a>
+    </nav>
+    <p class="nav-title">연계 앱</p>
+    <nav class="nav" aria-label="데이터 지도 연계">
+      <a class="nav__item" href="/sql/" data-tip="DuckDB SQL 분석"><span class="icon" data-icon="sql"></span><span>SQL 워크벤치</span></a>
+      <a class="nav__item" href="/review/" data-tip="문서 리뷰"><span class="icon" data-icon="review"></span><span>문서 리뷰</span></a>
     </nav>"##
             )
         }
@@ -2146,5 +2188,46 @@ mod tests {
         assert!(html.contains("sql.js"));
         assert!(html.contains(r#"id="tpl-icon-sql""#));
         assert!(html.contains(r#"href="/sql/""#));
+    }
+
+    #[test]
+    fn atlas_shell_renders_canonical_layout_and_sidebar() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let assets_dir = repo_root.join("public/assets");
+        let html = render_module_shell(
+            &assets_dir,
+            &repo_root,
+            &DesignPrefs::default(),
+            &test_user("Employee"),
+            &ShellOptions {
+                title: "데이터 지도",
+                active_nav: "atlas",
+                page_key: "atlas",
+                msg_top: false,
+                help_key: Some("atlas"),
+                alerts_pwa: false,
+                acting: false,
+                real_role: "",
+                acting_team_name: None,
+                sidebar_collapsed: false,
+            },
+            &ModuleShellExtra {
+                module: ShellModule::Atlas,
+                cafe_area: false,
+                palette_ver: None,
+                page_css: &["atlas.css"],
+                extra_defer_scripts: &["atlas.js"],
+                page_kind: None,
+                sidebar_projects: &[],
+                sidebar_projects_more: false,
+            },
+            r#"<section id="atlas-app"></section>"#,
+        );
+        assert_canonical_shell_contract(&html);
+        assert!(html.contains(r#"data-service="atlas""#));
+        assert!(html.contains("atlas.css"));
+        assert!(html.contains("atlas.js"));
+        assert!(html.contains(r#"id="tpl-icon-atlas""#));
+        assert!(html.contains(r#"href="/atlas/""#));
     }
 }

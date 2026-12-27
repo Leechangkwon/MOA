@@ -1,0 +1,1918 @@
+#![forbid(unsafe_code)]
+
+use std::collections::HashSet;
+
+use axum::extract::{Extension, Path, Query, State};
+use axum::http::header::{
+    CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY, CONTENT_TYPE,
+};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Json, Response};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
+use moa_core::atlas_connectors::{
+    build_google_oauth_authorize_url, exchange_google_oauth_code, exchange_service_account_token,
+    fetch_bigquery_processed_assets, fetch_google_document, fetch_google_presentation,
+    fetch_google_spreadsheet, list_drive_files, parse_looker_snapshot_bytes,
+    refresh_google_oauth_token, sync_notion_workspace, test_notion_connection, CollectedAsset,
+    DEFAULT_MAX_BQ_SCAN_BYTES, GOOGLE_READONLY_SCOPES,
+};
+use moa_core::atlas_crypto::{
+    decrypt_connector_secret, encrypt_connector_secret, generate_pkce_pair,
+};
+use moa_core::atlas_profiler::{extract_looker_studio_urls, CANONICAL_TOPICS};
+use moa_core::authz::{can_admin, can_community_write, ROLE_ADMIN, ROLE_GUEST, ROLE_MANAGER};
+use moa_core::security::{csrf_token, random_hex_token, sha256_hex};
+use moa_core::RequestContext;
+use moa_db::atlas::{
+    AtlasViewer, UpsertAtlasAssetInput, UpsertAtlasBlockInput, UpsertAtlasColumnInput,
+};
+use moa_db::audit::AuditInput;
+use moa_db::models::UserRow;
+use moa_web::html::escape_html;
+use moa_web::shell::{render_module_shell, ModuleShellExtra, ShellModule, ShellOptions};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use crate::middleware::{
+    check_consent_gate, check_forced_gate, parse_design_prefs, redirect_found,
+    require_gated_api_session, resolve_session_with_ip, sidebar_collapsed_from_headers,
+};
+use crate::router::{no_store_html, to_page_user, AppState};
+
+const ATLAS_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+const MAX_SNAPSHOT_DECODED_BYTES: usize = 10 * 1024 * 1024;
+
+fn json_err(status: StatusCode, msg: &str) -> Response {
+    let mut res = (status, Json(json!({ "error": msg }))).into_response();
+    res.headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
+
+fn no_store_json<T: Serialize>(status: StatusCode, body: T) -> Response {
+    let mut res = (status, Json(body)).into_response();
+    res.headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
+
+fn can_access_atlas(user: &UserRow) -> bool {
+    user.role != ROLE_GUEST && can_community_write(&user.role)
+}
+
+pub fn can_toggle_reference_for(username: &str, is_acting: bool) -> bool {
+    !is_acting && username == "pkdkak1"
+}
+
+fn parse_include_reference(raw: Option<&str>, user: &UserRow, is_acting: bool) -> bool {
+    if !can_toggle_reference_for(&user.username, is_acting) {
+        return false;
+    }
+    matches!(
+        raw.map(str::trim),
+        Some("1") | Some("true") | Some("yes")
+    )
+}
+
+fn build_viewer(sess: &moa_db::auth::SessionUser, include_ref_param: Option<&str>) -> AtlasViewer {
+    AtlasViewer {
+        user_id: sess.user.id,
+        is_admin: can_admin(&sess.user.role),
+        team_id: sess.user.team_id,
+        is_acting: sess.acting,
+        include_reference: parse_include_reference(include_ref_param, &sess.user, sess.acting),
+    }
+}
+
+pub fn is_valid_provider(p: &str) -> bool {
+    matches!(
+        p,
+        "notion" | "google_oauth" | "google_sa" | "bigquery" | "looker_studio"
+    )
+}
+
+pub fn is_valid_dept_code(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 48
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+pub fn csv_escape_cell(raw: &str) -> String {
+    let trimmed_start = raw.trim_start();
+    let formula_risk = matches!(
+        trimmed_start.chars().next(),
+        Some('=') | Some('+') | Some('-') | Some('@')
+    );
+    let safe = if formula_risk {
+        format!("'{raw}")
+    } else {
+        raw.to_string()
+    };
+    if safe.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", safe.replace('"', "\"\""))
+    } else {
+        safe
+    }
+}
+
+fn sha256_str(s: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(s.as_bytes());
+    hex::encode(h.finalize())
+}
+
+async fn write_atlas_audit(
+    state: &AppState,
+    ctx: &RequestContext,
+    user: &UserRow,
+    action: &str,
+    target_type: Option<&str>,
+    target_id: Option<i64>,
+    target_name: Option<&str>,
+    result: &str,
+    detail: Option<&Value>,
+    summary: &str,
+) {
+    let _ = state
+        .db
+        .insert_audit_log(
+            &AuditInput {
+                request_id: ctx.request_id,
+                actor_id: Some(user.id),
+                actor_name: Some(&user.username),
+                actor_role: Some(&user.role),
+                action,
+                target_type,
+                target_id,
+                target_name,
+                access_level: None,
+                result,
+                reason: None,
+                ip: ctx.client_ip.as_deref(),
+                user_agent: ctx.user_agent.as_deref(),
+                detail,
+                summary,
+            },
+            &state.config.audit_log_file,
+        )
+        .await;
+}
+
+pub async fn atlas_root_redirect() -> Response {
+    redirect_found("/atlas/")
+}
+
+pub async fn atlas_index_page(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(sess) = resolve_session_with_ip(&state, &headers, ctx.client_ip.as_deref()).await
+    else {
+        return redirect_found("/tbox/login?to=/atlas/");
+    };
+    if let Some(blocked) = check_forced_gate(&state, &ctx, &sess, "GET /atlas/", true, false).await
+    {
+        return blocked;
+    }
+    if let Some(blocked) =
+        check_consent_gate(&state, &ctx, &sess, "GET /atlas/", true, Some("/atlas/")).await
+    {
+        return blocked;
+    }
+    if !can_access_atlas(&sess.user) {
+        return no_store_html(
+            StatusCode::FORBIDDEN,
+            "<!DOCTYPE html><html lang=\"ko\"><body><p>데이터 지도에 접근할 권한이 없습니다.</p><p><a href=\"/\">모아 홈으로</a></p></body></html>".to_string(),
+        );
+    }
+
+    let csrf = csrf_token(&sess.session_id, &state.config.app_secret);
+    let prefs = parse_design_prefs(&headers, sess.user.high_contrast);
+    let sidebar_collapsed = sidebar_collapsed_from_headers(&headers);
+    let team_name = match sess.user.team_id {
+        Some(tid) if sess.acting => state.db.get_team_name(tid).await.ok().flatten(),
+        _ => None,
+    };
+    let can_toggle_ref = can_toggle_reference_for(&sess.user.username, sess.acting);
+    let opts = ShellOptions {
+        title: "데이터 지도 · 부서 업무 · 멀티 수집",
+        active_nav: "atlas",
+        page_key: "atlas",
+        msg_top: false,
+        help_key: Some("atlas"),
+        alerts_pwa: false,
+        acting: sess.acting,
+        real_role: &sess.real_role,
+        acting_team_name: team_name.as_deref(),
+        sidebar_collapsed,
+    };
+    let extra = ModuleShellExtra {
+        module: ShellModule::Atlas,
+        cafe_area: false,
+        palette_ver: None,
+        page_css: &["atlas.css"],
+        extra_defer_scripts: &["atlas.js"],
+        page_kind: None,
+        sidebar_projects: &[],
+        sidebar_projects_more: false,
+    };
+    let body = format!(
+        r##"<section id="atlas-app" class="atlas-app" data-csrf="{csrf}" data-user-id="{uid}" data-username="{uname}" data-user-role="{role}" data-can-toggle-reference="{can_ref}" aria-live="polite">
+  <p class="help">데이터 지도를 불러오는 중입니다…</p>
+</section>"##,
+        csrf = escape_html(&csrf),
+        uid = sess.user.id,
+        uname = escape_html(&sess.user.username),
+        role = escape_html(&sess.user.role),
+        can_ref = if can_toggle_ref { "1" } else { "0" },
+    );
+
+    let html = render_module_shell(
+        &state.config.public_assets_dir,
+        &state.config.repo_root,
+        &prefs,
+        &to_page_user(&sess.user),
+        &opts,
+        &extra,
+        &body,
+    );
+    let mut res = no_store_html(StatusCode::OK, html);
+    res.headers_mut()
+        .insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(ATLAS_CSP));
+    res
+}
+
+#[derive(Deserialize)]
+pub struct RefQuery {
+    pub include_reference: Option<String>,
+    pub dept: Option<String>,
+}
+
+pub async fn get_atlas_bootstrap(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Query(q): Query<RefQuery>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "GET /atlas/api/bootstrap",
+        false,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) {
+        return json_err(StatusCode::FORBIDDEN, "데이터 지도 권한이 없습니다");
+    }
+
+    let viewer = build_viewer(&sess, q.include_reference.as_deref());
+    let can_toggle_ref = can_toggle_reference_for(&sess.user.username, sess.acting);
+    let ref_count = if can_toggle_ref {
+        state
+            .db
+            .count_user_reference_assets(sess.user.id)
+            .await
+            .unwrap_or(0)
+    } else {
+        0
+    };
+
+    let departments = match state.db.list_atlas_departments_overview(viewer).await {
+        Ok(d) => d,
+        Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "부서 현황 조회 실패"),
+    };
+    let connections = state
+        .db
+        .list_atlas_connections(sess.user.id, can_admin(&sess.user.role))
+        .await
+        .unwrap_or_default();
+
+    let mut total_assets = 0i64;
+    let mut sheet_bq_assets = 0i64;
+    let mut doc_slide_assets = 0i64;
+    let mut looker_assets = 0i64;
+    let mut reference_assets = 0i64;
+    for d in &departments {
+        total_assets += d.total_assets;
+        sheet_bq_assets += d.sheet_bq_assets;
+        doc_slide_assets += d.doc_slide_assets;
+        looker_assets += d.looker_assets;
+        reference_assets += d.reference_assets;
+    }
+
+    let google_oauth_ready = std::env::var("MOA_GCP_OAUTH_CLIENT_ID")
+        .ok()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+
+    no_store_json(
+        StatusCode::OK,
+        json!({
+            "user": {
+                "id": sess.user.id,
+                "username": sess.user.username,
+                "display_name": sess.user.display_name,
+                "role": sess.user.role,
+                "is_admin": can_admin(&sess.user.role),
+                "can_edit_dept": matches!(sess.user.role.as_str(), ROLE_ADMIN | ROLE_MANAGER),
+            },
+            "can_toggle_reference": can_toggle_ref,
+            "include_reference": viewer.include_reference,
+            "reference_total_count": ref_count,
+            "google_oauth_ready": google_oauth_ready,
+            "summary": {
+                "total_assets": total_assets,
+                "sheet_bq_assets": sheet_bq_assets,
+                "doc_slide_assets": doc_slide_assets,
+                "looker_assets": looker_assets,
+                "reference_assets": reference_assets,
+            },
+            "topics": CANONICAL_TOPICS.iter().map(|(k, l)| json!({ "key": k, "label": l })).collect::<Vec<_>>(),
+            "departments": departments,
+            "connections": connections,
+        }),
+    )
+}
+
+pub async fn get_atlas_departments(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Query(q): Query<RefQuery>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "GET /atlas/api/departments",
+        false,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) {
+        return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
+    }
+    let viewer = build_viewer(&sess, q.include_reference.as_deref());
+    match state.db.list_atlas_departments_overview(viewer).await {
+        Ok(departments) => no_store_json(StatusCode::OK, json!({ "departments": departments })),
+        Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "부서 현황 조회 실패"),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct DeptPatchBody {
+    pub mission_summary: Option<String>,
+    pub past_work_summary: Option<String>,
+    pub current_focus_summary: Option<String>,
+}
+
+pub async fn patch_atlas_department(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Path(code): Path<String>,
+    Json(body): Json<DeptPatchBody>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "PATCH /atlas/api/departments/{code}",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !matches!(sess.user.role.as_str(), ROLE_ADMIN | ROLE_MANAGER) {
+        return json_err(StatusCode::FORBIDDEN, "관리자 또는 팀장만 부서 요약을 수정할 수 있습니다");
+    }
+    if !is_valid_dept_code(&code) {
+        return json_err(StatusCode::BAD_REQUEST, "올바르지 않은 부서 코드입니다");
+    }
+    let mission = body.mission_summary.as_deref().unwrap_or("").trim();
+    let past = body.past_work_summary.as_deref().unwrap_or("").trim();
+    let current = body.current_focus_summary.as_deref().unwrap_or("").trim();
+    if mission.chars().count() > 1000 || past.chars().count() > 1000 || current.chars().count() > 1000
+    {
+        return json_err(StatusCode::BAD_REQUEST, "요약은 각 1000자 이하여야 합니다");
+    }
+
+    match state
+        .db
+        .update_atlas_department_summary(&code, mission, past, current)
+        .await
+    {
+        Ok(true) => {
+            write_atlas_audit(
+                &state,
+                &ctx,
+                &sess.user,
+                "atlas.dept.update",
+                Some("atlas_department"),
+                None,
+                Some(&code),
+                "allow",
+                None,
+                &format!("부서 업무 요약 수정: {code}"),
+            )
+            .await;
+            no_store_json(StatusCode::OK, json!({ "ok": true }))
+        }
+        Ok(false) => json_err(StatusCode::NOT_FOUND, "부서를 찾을 수 없습니다"),
+        Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "부서 수정 실패"),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct CoverageQuery {
+    pub include_reference: Option<String>,
+    pub dept: Option<String>,
+    pub year: Option<String>,
+}
+
+pub async fn get_atlas_coverage(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Query(q): Query<CoverageQuery>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "GET /atlas/api/coverage",
+        false,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) {
+        return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
+    }
+    let viewer = build_viewer(&sess, q.include_reference.as_deref());
+    let years: Vec<u32> = match q.year.as_deref().map(str::trim) {
+        Some("2024") => vec![2024],
+        Some("2025") => vec![2025],
+        Some("2026") => vec![2026],
+        _ => vec![2024, 2025, 2026],
+    };
+    let mut months = Vec::with_capacity(years.len() * 12);
+    for y in years {
+        for m in 1..=12 {
+            months.push(format!("{y:04}-{m:02}"));
+        }
+    }
+
+    match state
+        .db
+        .get_atlas_coverage_matrix(viewer, &months, q.dept.as_deref())
+        .await
+    {
+        Ok(rows) => no_store_json(
+            StatusCode::OK,
+            json!({
+                "months": months,
+                "rows": rows,
+                "include_reference": viewer.include_reference,
+            }),
+        ),
+        Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "커버리지 집계 실패"),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AssetSearchQuery {
+    pub include_reference: Option<String>,
+    pub q: Option<String>,
+    pub dept: Option<String>,
+    pub source: Option<String>,
+    pub topic: Option<String>,
+    pub month: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+pub async fn get_atlas_assets(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Query(q): Query<AssetSearchQuery>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "GET /atlas/api/assets",
+        false,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) {
+        return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
+    }
+    let viewer = build_viewer(&sess, q.include_reference.as_deref());
+    let limit = q.limit.unwrap_or(40).clamp(1, 200);
+    let offset = q.offset.unwrap_or(0).max(0);
+    match state
+        .db
+        .search_atlas_assets(
+            viewer,
+            q.q.as_deref(),
+            q.dept.as_deref(),
+            q.source.as_deref(),
+            q.topic.as_deref(),
+            q.month.as_deref(),
+            limit,
+            offset,
+        )
+        .await
+    {
+        Ok((items, total)) => no_store_json(
+            StatusCode::OK,
+            json!({
+                "items": items,
+                "total": total,
+                "limit": limit,
+                "offset": offset,
+                "include_reference": viewer.include_reference,
+            }),
+        ),
+        Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "자산 검색 실패"),
+    }
+}
+
+pub async fn get_atlas_asset_detail(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Path(id_str): Path<String>,
+    Query(q): Query<RefQuery>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "GET /atlas/api/assets/{id}",
+        false,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) {
+        return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
+    }
+    let Ok(public_id) = Uuid::parse_str(id_str.trim()) else {
+        return json_err(StatusCode::BAD_REQUEST, "올바르지 않은 자산 ID입니다");
+    };
+    let viewer = build_viewer(&sess, q.include_reference.as_deref());
+    match state.db.get_atlas_asset_detail(viewer, public_id).await {
+        Ok(Some((asset, columns, blocks, lineage))) => no_store_json(
+            StatusCode::OK,
+            json!({
+                "asset": asset,
+                "columns": columns,
+                "blocks": blocks,
+                "lineage": lineage,
+            }),
+        ),
+        Ok(None) => json_err(StatusCode::NOT_FOUND, "자산을 찾을 수 없거나 열람 권한이 없습니다"),
+        Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "자산 상세 조회 실패"),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ExportCsvQuery {
+    pub include_reference: Option<String>,
+    pub block_index: Option<i32>,
+}
+
+pub async fn get_atlas_asset_export_csv(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Path(id_str): Path<String>,
+    Query(q): Query<ExportCsvQuery>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "GET /atlas/api/assets/{id}/export-csv",
+        false,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) {
+        return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
+    }
+    let Ok(public_id) = Uuid::parse_str(id_str.trim()) else {
+        return json_err(StatusCode::BAD_REQUEST, "올바르지 않은 자산 ID입니다");
+    };
+    let viewer = build_viewer(&sess, q.include_reference.as_deref());
+    let Ok(Some((asset, _cols, blocks, _lin))) =
+        state.db.get_atlas_asset_detail(viewer, public_id).await
+    else {
+        return json_err(StatusCode::NOT_FOUND, "자산을 찾을 수 없습니다");
+    };
+    let target_idx = q.block_index.unwrap_or(0);
+    let Some(block) = blocks.iter().find(|b| b.block_index == target_idx) else {
+        return json_err(StatusCode::NOT_FOUND, "대상 시트/블록을 찾을 수 없습니다");
+    };
+
+    let mut csv = String::from("\u{feff}");
+    if let Some(hdrs) = block.headers_json.as_array() {
+        let line: Vec<String> = hdrs
+            .iter()
+            .map(|h| csv_escape_cell(h.as_str().unwrap_or("")))
+            .collect();
+        csv.push_str(&line.join(","));
+        csv.push('\n');
+    }
+    if let Some(rows) = block.rows_json.as_array() {
+        for r in rows {
+            if let Some(cells) = r.as_array() {
+                let line: Vec<String> = cells
+                    .iter()
+                    .map(|c| {
+                        let txt = match c {
+                            Value::String(s) => s.clone(),
+                            Value::Number(n) => n.to_string(),
+                            Value::Bool(b) => b.to_string(),
+                            _ => String::new(),
+                        };
+                        csv_escape_cell(&txt)
+                    })
+                    .collect();
+                csv.push_str(&line.join(","));
+                csv.push('\n');
+            }
+        }
+    }
+
+    let safe_name = format!(
+        "atlas_{}_b{}.csv",
+        asset.public_id.as_simple(),
+        block.block_index
+    );
+    (
+        StatusCode::OK,
+        [
+            (CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (CACHE_CONTROL, "no-store"),
+            (
+                CONTENT_DISPOSITION,
+                &format!("attachment; filename=\"{safe_name}\""),
+            ),
+        ],
+        csv,
+    )
+        .into_response()
+}
+
+pub async fn get_atlas_lineage(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Query(q): Query<RefQuery>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "GET /atlas/api/lineage",
+        false,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) {
+        return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
+    }
+    let viewer = build_viewer(&sess, q.include_reference.as_deref());
+    match state
+        .db
+        .list_atlas_lineage_graph(viewer, q.dept.as_deref())
+        .await
+    {
+        Ok(edges) => no_store_json(StatusCode::OK, json!({ "edges": edges })),
+        Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "계보 조회 실패"),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct LineageCreateBody {
+    pub upstream_public_id: String,
+    pub downstream_public_id: String,
+    pub relation_kind: Option<String>,
+    pub evidence_note: Option<String>,
+}
+
+pub async fn post_atlas_lineage(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Json(body): Json<LineageCreateBody>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "POST /atlas/api/lineage",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !matches!(sess.user.role.as_str(), ROLE_ADMIN | ROLE_MANAGER) {
+        return json_err(StatusCode::FORBIDDEN, "관리자 또는 팀장만 계보를 연결할 수 있습니다");
+    }
+    let (Ok(up_uid), Ok(dn_uid)) = (
+        Uuid::parse_str(body.upstream_public_id.trim()),
+        Uuid::parse_str(body.downstream_public_id.trim()),
+    ) else {
+        return json_err(StatusCode::BAD_REQUEST, "올바르지 않은 자산 UUID입니다");
+    };
+    if up_uid == dn_uid {
+        return json_err(StatusCode::BAD_REQUEST, "자기 자신을 연결할 수 없습니다");
+    }
+    let rel = body
+        .relation_kind
+        .as_deref()
+        .unwrap_or("source_to_looker_studio")
+        .trim();
+    if !matches!(
+        rel,
+        "bq_view_source"
+            | "sheets_to_bq"
+            | "source_to_looker_studio"
+            | "source_to_slide"
+            | "doc_embeds_link"
+            | "manual_link"
+    ) {
+        return json_err(StatusCode::BAD_REQUEST, "지원하지 않는 계보 관계 유형입니다");
+    }
+    let viewer = build_viewer(&sess, None);
+    let (Ok(Some((up_a, _, _, _))), Ok(Some((dn_a, _, _, _)))) = (
+        state.db.get_atlas_asset_detail(viewer, up_uid).await,
+        state.db.get_atlas_asset_detail(viewer, dn_uid).await,
+    ) else {
+        return json_err(StatusCode::NOT_FOUND, "상류 또는 하류 자산을 찾을 수 없습니다");
+    };
+    let note: String = body
+        .evidence_note
+        .as_deref()
+        .unwrap_or("수동 계보 연결")
+        .trim()
+        .chars()
+        .take(300)
+        .collect();
+    if state
+        .db
+        .upsert_atlas_lineage_edge(up_a.id, dn_a.id, rel, &note, sess.user.id)
+        .await
+        .is_err()
+    {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "계보 저장 실패");
+    }
+    no_store_json(StatusCode::CREATED, json!({ "ok": true }))
+}
+
+pub async fn get_atlas_connections(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "GET /atlas/api/connections",
+        false,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) {
+        return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
+    }
+    match state
+        .db
+        .list_atlas_connections(sess.user.id, can_admin(&sess.user.role))
+        .await
+    {
+        Ok(connections) => no_store_json(StatusCode::OK, json!({ "connections": connections })),
+        Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "연결 목록 조회 실패"),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ConnectionCreateBody {
+    pub provider: String,
+    pub label: String,
+    pub default_dept_code: Option<String>,
+    pub account_hint: Option<String>,
+    pub config_json: Option<Value>,
+    pub secret: Option<String>,
+}
+
+pub async fn post_atlas_connection(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Json(body): Json<ConnectionCreateBody>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "POST /atlas/api/connections",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) || sess.acting {
+        return json_err(StatusCode::FORBIDDEN, "커넥터 등록 권한이 없습니다");
+    }
+    let provider = body.provider.trim();
+    if !is_valid_provider(provider) {
+        return json_err(StatusCode::BAD_REQUEST, "지원하지 않는 커넥터 유형입니다");
+    }
+    if provider != "looker_studio" && !can_admin(&sess.user.role) {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "외부 API 인증 커넥터는 관리자만 등록할 수 있습니다",
+        );
+    }
+    let label = body.label.trim();
+    if label.is_empty() || label.chars().count() > 120 {
+        return json_err(StatusCode::BAD_REQUEST, "연결 이름은 1~120자여야 합니다");
+    }
+    let dept = body
+        .default_dept_code
+        .as_deref()
+        .unwrap_or("strategy")
+        .trim();
+    if !is_valid_dept_code(dept) {
+        return json_err(StatusCode::BAD_REQUEST, "올바르지 않은 부서 코드입니다");
+    }
+    let hint: String = body
+        .account_hint
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(120)
+        .collect();
+    let cfg = body.config_json.unwrap_or_else(|| json!({}));
+    if !cfg.is_object() || cfg.to_string().len() > 65_536 {
+        return json_err(StatusCode::BAD_REQUEST, "설정 JSON 크기가 올바르지 않습니다");
+    }
+
+    let (enc_ct, enc_nonce) = if let Some(sec_raw) = body.secret.as_deref().map(str::trim) {
+        if sec_raw.is_empty() {
+            (None, None)
+        } else {
+            let aad = format!("provider:{provider}");
+            match encrypt_connector_secret(&state.config.app_secret, &aad, sec_raw.as_bytes()) {
+                Ok((ct, nn)) => (Some(ct), Some(nn)),
+                Err(msg) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &msg),
+            }
+        }
+    } else {
+        (None, None)
+    };
+
+    let created = match state
+        .db
+        .create_atlas_connection(
+            sess.user.id,
+            provider,
+            label,
+            dept,
+            &hint,
+            &cfg,
+            enc_ct.as_deref(),
+            enc_nonce.as_deref(),
+        )
+        .await
+    {
+        Ok(c) => c,
+        Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "커넥터 저장 실패"),
+    };
+
+    // For Looker Studio URL registration, immediately register the catalog asset + upstream links
+    if provider == "looker_studio" {
+        if let Some(url) = cfg.get("looker_report_url").and_then(|v| v.as_str()) {
+            let urls = extract_looker_studio_urls(url);
+            if let Some(canon_url) = urls.first() {
+                let sens = json!({});
+                let empty_arr = json!([]);
+                let sha = sha256_str(canon_url);
+                let a_in = UpsertAtlasAssetInput {
+                    connection_id: Some(created.id),
+                    source_system: "looker_studio",
+                    external_id: canon_url,
+                    external_url: canon_url,
+                    folder_trail: "Looker Studio (무료)",
+                    title: label,
+                    summary: "무료 Looker Studio 대시보드 (계보·스냅샷 관리)",
+                    dept_code: dept,
+                    doc_genre: "dashboard",
+                    work_status: "recurring",
+                    is_reference_archive: false,
+                    owner_user_id: sess.user.id,
+                    team_id: None,
+                    visibility: "company",
+                    sensitivity_flags: &sens,
+                    period_min: "",
+                    period_max: "",
+                    covered_months: &[],
+                    topic_tags: &[],
+                    sheet_or_tab_names: &[],
+                    row_count: 0,
+                    block_count: 1,
+                    byte_size: 0,
+                    file_ext: "url",
+                    content_sha256: &sha,
+                };
+                let b_in = UpsertAtlasBlockInput {
+                    block_index: 0,
+                    block_kind: "looker_snapshot",
+                    block_title: label,
+                    location_label: canon_url,
+                    headers_json: &empty_arr,
+                    rows_json: &empty_arr,
+                    plain_text: canon_url,
+                    period_months: &[],
+                    topic_tags: &[],
+                    row_count: 0,
+                    block_sha256: &sha,
+                };
+                if let Ok(dn_id) = state
+                    .db
+                    .upsert_atlas_asset_with_children(&a_in, &[], &[b_in])
+                    .await
+                {
+                    if let Some(ups) = cfg
+                        .get("upstream_asset_public_ids")
+                        .and_then(|v| v.as_array())
+                    {
+                        let viewer = build_viewer(&sess, None);
+                        for u in ups {
+                            if let Some(Ok(uid)) = u.as_str().map(Uuid::parse_str) {
+                                if let Ok(Some((up_a, _, _, _))) =
+                                    state.db.get_atlas_asset_detail(viewer, uid).await
+                                {
+                                    let _ = state
+                                        .db
+                                        .upsert_atlas_lineage_edge(
+                                            up_a.id,
+                                            dn_id,
+                                            "source_to_looker_studio",
+                                            "Looker Studio 연결 데이터 원천",
+                                            sess.user.id,
+                                        )
+                                        .await;
+                                }
+                            }
+                        }
+                    }
+                    let _ = state
+                        .db
+                        .update_atlas_connection_status(created.id, "active", Some(1), "", false)
+                        .await;
+                }
+            }
+        }
+    }
+
+    write_atlas_audit(
+        &state,
+        &ctx,
+        &sess.user,
+        "atlas.connection.create",
+        Some("atlas_connection"),
+        Some(created.id),
+        Some(&created.label),
+        "allow",
+        Some(&json!({ "provider": provider, "dept": dept })),
+        &format!("데이터 지도 커넥터 등록: {} ({})", created.label, provider),
+    )
+    .await;
+
+    no_store_json(StatusCode::CREATED, json!({ "connection": created }))
+}
+
+pub async fn delete_atlas_connection(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Path(id_str): Path<String>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "DELETE /atlas/api/connections/{id}",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    let Ok(pub_id) = Uuid::parse_str(id_str.trim()) else {
+        return json_err(StatusCode::BAD_REQUEST, "올바르지 않은 연결 ID입니다");
+    };
+    let Some(conn) = state
+        .db
+        .find_atlas_connection_secret_by_public_id(pub_id)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return json_err(StatusCode::NOT_FOUND, "연결을 찾을 수 없습니다");
+    };
+    if conn.owner_user_id != sess.user.id && !can_admin(&sess.user.role) {
+        return json_err(StatusCode::FORBIDDEN, "삭제 권한이 없습니다");
+    }
+    if state.db.delete_atlas_connection(conn.id).await.unwrap_or(false) {
+        write_atlas_audit(
+            &state,
+            &ctx,
+            &sess.user,
+            "atlas.connection.delete",
+            Some("atlas_connection"),
+            Some(conn.id),
+            Some(&conn.label),
+            "allow",
+            None,
+            &format!("데이터 지도 커넥터 삭제: {}", conn.label),
+        )
+        .await;
+        no_store_json(StatusCode::OK, json!({ "ok": true }))
+    } else {
+        json_err(StatusCode::INTERNAL_SERVER_ERROR, "삭제 실패")
+    }
+}
+
+async fn resolve_connection_access_token(
+    state: &AppState,
+    conn: &moa_db::atlas::AtlasConnectionSecretRow,
+) -> Result<(String, String), String> {
+    let Some(ct) = conn.encrypted_secret.as_deref() else {
+        return Err("저장된 인증 비밀이 없습니다".to_string());
+    };
+    let Some(nonce) = conn.secret_nonce.as_deref() else {
+        return Err("인증 nonce가 없습니다".to_string());
+    };
+    let aad = format!("provider:{}", conn.provider);
+    let plain_bytes = decrypt_connector_secret(&state.config.app_secret, &aad, ct, nonce)?;
+    let secret_str = String::from_utf8(plain_bytes)
+        .map_err(|_| "복호화된 비밀 인코딩 오류".to_string())?;
+
+    match conn.provider.as_str() {
+        "notion" => Ok((secret_str, String::new())),
+        "google_sa" | "bigquery" if secret_str.trim_start().starts_with('{') => {
+            exchange_service_account_token(&secret_str, GOOGLE_READONLY_SCOPES).await
+        }
+        "google_oauth" | "bigquery" => {
+            let tok_json: Value = serde_json::from_str(&secret_str).unwrap_or_else(|_| json!({}));
+            let refresh_tok = tok_json
+                .get("refresh_token")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if !refresh_tok.is_empty() {
+                let cid = std::env::var("MOA_GCP_OAUTH_CLIENT_ID").unwrap_or_default();
+                let csec = std::env::var("MOA_ATLAS_GCP_CLIENT_SECRET").ok();
+                if !cid.is_empty() {
+                    if let Ok(fresh) =
+                        refresh_google_oauth_token(&cid, csec.as_deref(), refresh_tok).await
+                    {
+                        return Ok((fresh, String::new()));
+                    }
+                }
+            }
+            let access = tok_json
+                .get("access_token")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&secret_str)
+                .to_string();
+            Ok((access, String::new()))
+        }
+        _ => Ok((secret_str, String::new())),
+    }
+}
+
+pub async fn post_atlas_connection_test(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Path(id_str): Path<String>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "POST /atlas/api/connections/{id}/test",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_admin(&sess.user.role) || sess.acting {
+        return json_err(StatusCode::FORBIDDEN, "관리자만 커넥터를 테스트할 수 있습니다");
+    }
+    let Ok(pub_id) = Uuid::parse_str(id_str.trim()) else {
+        return json_err(StatusCode::BAD_REQUEST, "올바르지 않은 연결 ID입니다");
+    };
+    let Some(conn) = state
+        .db
+        .find_atlas_connection_secret_by_public_id(pub_id)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return json_err(StatusCode::NOT_FOUND, "연결을 찾을 수 없습니다");
+    };
+
+    let res = match conn.provider.as_str() {
+        "notion" => match resolve_connection_access_token(&state, &conn).await {
+            Ok((tok, _)) => test_notion_connection(&tok).await,
+            Err(e) => Err(e),
+        },
+        "google_oauth" | "google_sa" | "bigquery" => {
+            match resolve_connection_access_token(&state, &conn).await {
+                Ok((tok, proj)) => match list_drive_files(&tok, None, 3).await {
+                    Ok(files) => Ok(format!(
+                        "연결 확인 (Drive 샘플 {}건, BQ 프로젝트: {})",
+                        files.len(),
+                        if proj.is_empty() { "-" } else { &proj }
+                    )),
+                    Err(e) => Err(e),
+                },
+                Err(e) => Err(e),
+            }
+        }
+        "looker_studio" => Ok("Looker Studio URL 카탈로그 활성".to_string()),
+        _ => Err("지원하지 않는 프로바이더".to_string()),
+    };
+
+    match res {
+        Ok(msg) => {
+            let _ = state
+                .db
+                .update_atlas_connection_status(conn.id, "active", None, "", true)
+                .await;
+            no_store_json(StatusCode::OK, json!({ "ok": true, "message": msg }))
+        }
+        Err(err) => {
+            let _ = state
+                .db
+                .update_atlas_connection_status(conn.id, "error", None, &err, true)
+                .await;
+            json_err(StatusCode::BAD_GATEWAY, &err)
+        }
+    }
+}
+
+async fn persist_collected_assets(
+    state: &AppState,
+    conn_id: i64,
+    dept_code: &str,
+    owner_user_id: i64,
+    collected: Vec<CollectedAsset>,
+) -> Result<usize, String> {
+    let mut count = 0usize;
+    let mut ext_to_db_id: Vec<(String, String, i64)> = Vec::new();
+
+    for asset in &collected {
+        let col_inputs: Vec<UpsertAtlasColumnInput<'_>> = asset
+            .columns
+            .iter()
+            .map(|c| UpsertAtlasColumnInput {
+                sheet_or_section: &c.sheet_or_section,
+                col_ordinal: c.col_ordinal,
+                col_name: &c.col_name,
+                normalized_metric: &c.normalized_metric,
+                data_type: &c.data_type,
+                unit_hint: &c.unit_hint,
+                sample_values: &c.sample_values,
+            })
+            .collect();
+        let blk_inputs: Vec<UpsertAtlasBlockInput<'_>> = asset
+            .blocks
+            .iter()
+            .map(|b| UpsertAtlasBlockInput {
+                block_index: b.block_index,
+                block_kind: &b.block_kind,
+                block_title: &b.block_title,
+                location_label: &b.location_label,
+                headers_json: &b.headers_json,
+                rows_json: &b.rows_json,
+                plain_text: &b.plain_text,
+                period_months: &b.period_months,
+                topic_tags: &b.topic_tags,
+                row_count: b.row_count,
+                block_sha256: "",
+            })
+            .collect();
+        let total_rows: i32 = asset.blocks.iter().map(|b| b.row_count).sum();
+        let sha = sha256_str(&format!("{}:{}:{}", asset.source_system, asset.external_id, asset.title));
+
+        let a_in = UpsertAtlasAssetInput {
+            connection_id: Some(conn_id),
+            source_system: &asset.source_system,
+            external_id: &asset.external_id,
+            external_url: &asset.external_url,
+            folder_trail: &asset.folder_trail,
+            title: &asset.title,
+            summary: &asset.summary,
+            dept_code,
+            doc_genre: &asset.doc_genre,
+            work_status: &asset.work_status,
+            is_reference_archive: false,
+            owner_user_id,
+            team_id: None,
+            visibility: "company",
+            sensitivity_flags: &asset.sensitivity_flags,
+            period_min: &asset.period_min,
+            period_max: &asset.period_max,
+            covered_months: &asset.covered_months,
+            topic_tags: &asset.topic_tags,
+            sheet_or_tab_names: &asset.sheet_or_tab_names,
+            row_count: total_rows,
+            block_count: blk_inputs.len() as i32,
+            byte_size: 0,
+            file_ext: "",
+            content_sha256: &sha,
+        };
+
+        let asset_id = state
+            .db
+            .upsert_atlas_asset_with_children(&a_in, &col_inputs, &blk_inputs)
+            .await
+            .map_err(|e| format!("DB 적재 실패({}): {e}", asset.title))?;
+        count += 1;
+        ext_to_db_id.push((asset.source_system.clone(), asset.external_id.clone(), asset_id));
+
+        // Auto-register embedded Looker Studio URLs & lineage
+        for lurl in &asset.discovered_looker_urls {
+            let empty = json!({});
+            let empty_arr = json!([]);
+            let ltitle = format!("Looker Studio ({})", lurl.rsplit('/').next().unwrap_or("report"));
+            let lsha = sha256_str(lurl);
+            let l_in = UpsertAtlasAssetInput {
+                connection_id: Some(conn_id),
+                source_system: "looker_studio",
+                external_id: lurl,
+                external_url: lurl,
+                folder_trail: "Looker Studio (자동 발굴)",
+                title: &ltitle,
+                summary: "문서 내 링크에서 자동 발굴된 무료 Looker Studio 리포트",
+                dept_code,
+                doc_genre: "dashboard",
+                work_status: "recurring",
+                is_reference_archive: false,
+                owner_user_id,
+                team_id: None,
+                visibility: "company",
+                sensitivity_flags: &empty,
+                period_min: "",
+                period_max: "",
+                covered_months: &[],
+                topic_tags: &[],
+                sheet_or_tab_names: &[],
+                row_count: 0,
+                block_count: 1,
+                byte_size: 0,
+                file_ext: "url",
+                content_sha256: &lsha,
+            };
+            let b = UpsertAtlasBlockInput {
+                block_index: 0,
+                block_kind: "looker_snapshot",
+                block_title: &ltitle,
+                location_label: lurl,
+                headers_json: &empty_arr,
+                rows_json: &empty_arr,
+                plain_text: lurl,
+                period_months: &[],
+                topic_tags: &[],
+                row_count: 0,
+                block_sha256: &lsha,
+            };
+            if let Ok(dn_id) = state.db.upsert_atlas_asset_with_children(&l_in, &[], &[b]).await {
+                let _ = state
+                    .db
+                    .upsert_atlas_lineage_edge(asset_id, dn_id, "doc_embeds_link", "본문 내 Looker Studio 링크", owner_user_id)
+                    .await;
+            }
+        }
+    }
+
+    // Link BigQuery VIEW upstream tables and Google doc/slide -> Sheets references
+    for (idx, asset) in collected.iter().enumerate() {
+        let dn_id = ext_to_db_id[idx].2;
+        for src_bq in &asset.discovered_bq_sources {
+            if let Ok(Some(up_id)) = state
+                .db
+                .find_atlas_asset_id_by_external("bigquery_table", src_bq)
+                .await
+            {
+                let _ = state
+                    .db
+                    .upsert_atlas_lineage_edge(up_id, dn_id, "bq_view_source", "BigQuery VIEW SQL 참조", owner_user_id)
+                    .await;
+            }
+        }
+        for (ref_sys, ref_id) in &asset.discovered_google_refs {
+            if let Ok(Some(up_id)) = state
+                .db
+                .find_atlas_asset_id_by_external(ref_sys, ref_id)
+                .await
+            {
+                let _ = state
+                    .db
+                    .upsert_atlas_lineage_edge(up_id, dn_id, "source_to_slide", "문서/슬라이드 참조 링크", owner_user_id)
+                    .await;
+            }
+        }
+    }
+
+    Ok(count)
+}
+
+pub async fn post_atlas_connection_sync(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Path(id_str): Path<String>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "POST /atlas/api/connections/{id}/sync",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_admin(&sess.user.role) || sess.acting {
+        return json_err(StatusCode::FORBIDDEN, "관리자만 커넥터 동기화를 실행할 수 있습니다");
+    }
+    let Ok(pub_id) = Uuid::parse_str(id_str.trim()) else {
+        return json_err(StatusCode::BAD_REQUEST, "올바르지 않은 연결 ID입니다");
+    };
+    let Some(conn) = state
+        .db
+        .find_atlas_connection_secret_by_public_id(pub_id)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return json_err(StatusCode::NOT_FOUND, "연결을 찾을 수 없습니다");
+    };
+
+    let sync_res: Result<Vec<CollectedAsset>, String> = match conn.provider.as_str() {
+        "notion" => match resolve_connection_access_token(&state, &conn).await {
+            Ok((tok, _)) => sync_notion_workspace(&tok, 80).await,
+            Err(e) => Err(e),
+        },
+        "google_oauth" | "google_sa" => match resolve_connection_access_token(&state, &conn).await {
+            Ok((tok, _)) => {
+                let mut out = Vec::new();
+                let mut seen_ids = HashSet::new();
+                let folder_opt = conn
+                    .config_json
+                    .get("root_folder_id")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty());
+                if let Ok(files) = list_drive_files(&tok, folder_opt, 60).await {
+                    for f in files {
+                        let fid = f.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                        let mime = f.get("mimeType").and_then(|v| v.as_str()).unwrap_or("");
+                        if fid.is_empty() || !seen_ids.insert(fid.to_string()) {
+                            continue;
+                        }
+                        match mime {
+                            "application/vnd.google-apps.spreadsheet" => {
+                                if let Ok(a) = fetch_google_spreadsheet(&tok, fid).await {
+                                    out.push(a);
+                                }
+                            }
+                            "application/vnd.google-apps.presentation" => {
+                                if let Ok(a) = fetch_google_presentation(&tok, fid).await {
+                                    out.push(a);
+                                }
+                            }
+                            "application/vnd.google-apps.document" => {
+                                if let Ok(a) = fetch_google_document(&tok, fid).await {
+                                    out.push(a);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                for (key, kind) in [
+                    ("spreadsheet_ids", "sheet"),
+                    ("presentation_ids", "slide"),
+                    ("doc_ids", "doc"),
+                ] {
+                    if let Some(arr) = conn.config_json.get(key).and_then(|v| v.as_array()) {
+                        for id_val in arr {
+                            let Some(fid) = id_val.as_str().map(str::trim) else {
+                                continue;
+                            };
+                            if fid.is_empty() || !seen_ids.insert(fid.to_string()) {
+                                continue;
+                            }
+                            let fetched = match kind {
+                                "sheet" => fetch_google_spreadsheet(&tok, fid).await,
+                                "slide" => fetch_google_presentation(&tok, fid).await,
+                                _ => fetch_google_document(&tok, fid).await,
+                            };
+                            if let Ok(a) = fetched {
+                                out.push(a);
+                            }
+                        }
+                    }
+                }
+                Ok(out)
+            }
+            Err(e) => Err(e),
+        },
+        "bigquery" => match resolve_connection_access_token(&state, &conn).await {
+            Ok((tok, sa_proj)) => {
+                let project_id = conn
+                    .config_json
+                    .get("project_id")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&sa_proj);
+                if project_id.is_empty() {
+                    Err("BigQuery project_id가 설정되지 않았습니다".to_string())
+                } else {
+                    let datasets: Vec<String> = conn
+                        .config_json
+                        .get("dataset_ids")
+                        .and_then(|v| v.as_array())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                                .filter(|s| !s.is_empty())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let queries: Vec<(String, String)> = conn
+                        .config_json
+                        .get("saved_queries")
+                        .and_then(|v| v.as_array())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|x| {
+                                    Some((
+                                        x.get("title")?.as_str()?.to_string(),
+                                        x.get("sql")?.as_str()?.to_string(),
+                                    ))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let max_bytes = conn
+                        .config_json
+                        .get("max_scan_bytes")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(DEFAULT_MAX_BQ_SCAN_BYTES)
+                        .clamp(1024 * 1024, 10 * 1024 * 1024 * 1024);
+                    fetch_bigquery_processed_assets(&tok, project_id, &datasets, &queries, max_bytes)
+                        .await
+                }
+            }
+            Err(e) => Err(e),
+        },
+        _ => Ok(Vec::new()),
+    };
+
+    match sync_res {
+        Ok(items) => {
+            match persist_collected_assets(
+                &state,
+                conn.id,
+                &conn.default_dept_code,
+                sess.user.id,
+                items,
+            )
+            .await
+            {
+                Ok(n) => {
+                    let _ = state
+                        .db
+                        .update_atlas_connection_status(
+                            conn.id,
+                            "active",
+                            Some(n as i32),
+                            "",
+                            false,
+                        )
+                        .await;
+                    write_atlas_audit(
+                        &state,
+                        &ctx,
+                        &sess.user,
+                        "atlas.connection.sync",
+                        Some("atlas_connection"),
+                        Some(conn.id),
+                        Some(&conn.label),
+                        "allow",
+                        Some(&json!({ "synced": n })),
+                        &format!("데이터 지도 커넥터 동기화: {} ({n}건)", conn.label),
+                    )
+                    .await;
+                    no_store_json(StatusCode::OK, json!({ "ok": true, "synced": n }))
+                }
+                Err(e) => {
+                    let _ = state
+                        .db
+                        .update_atlas_connection_status(conn.id, "error", None, &e, false)
+                        .await;
+                    json_err(StatusCode::INTERNAL_SERVER_ERROR, &e)
+                }
+            }
+        }
+        Err(e) => {
+            let _ = state
+                .db
+                .update_atlas_connection_status(conn.id, "error", None, &e, false)
+                .await;
+            json_err(StatusCode::BAD_GATEWAY, &e)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct GoogleOAuthStartBody {
+    pub label: Option<String>,
+    pub default_dept_code: Option<String>,
+    pub root_folder_id: Option<String>,
+}
+
+pub async fn post_atlas_oauth_google_start(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Json(body): Json<GoogleOAuthStartBody>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "POST /atlas/api/oauth/google/start",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_admin(&sess.user.role) || sess.acting {
+        return json_err(StatusCode::FORBIDDEN, "관리자만 Google OAuth를 연결할 수 있습니다");
+    }
+    let client_id = std::env::var("MOA_GCP_OAUTH_CLIENT_ID")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    if client_id.is_empty() {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "서버 .env에 MOA_GCP_OAUTH_CLIENT_ID가 설정되지 않았습니다. Service Account JSON 방식을 사용하거나 Client ID를 설정하세요.",
+        );
+    }
+
+    let raw_state = random_hex_token(24);
+    let state_hash = sha256_hex(raw_state.as_bytes());
+    let (verifier, challenge) = generate_pkce_pair();
+    let aad = format!("oauth_state:{}", sess.user.id);
+    let Ok((enc_v, v_nonce)) =
+        encrypt_connector_secret(&state.config.app_secret, &aad, verifier.as_bytes())
+    else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "PKCE 상태 암호화 실패");
+    };
+
+    let dept = body
+        .default_dept_code
+        .as_deref()
+        .unwrap_or("strategy")
+        .trim();
+    if !is_valid_dept_code(dept) {
+        return json_err(StatusCode::BAD_REQUEST, "올바르지 않은 부서 코드입니다");
+    }
+    let label = body
+        .label
+        .as_deref()
+        .unwrap_or("Google Workspace (OAuth)")
+        .trim();
+    let cfg = json!({
+        "root_folder_id": body.root_folder_id.as_deref().unwrap_or("").trim(),
+    });
+    if state
+        .db
+        .create_atlas_oauth_state(
+            &state_hash,
+            sess.user.id,
+            "google_oauth",
+            label,
+            dept,
+            &cfg,
+            &enc_v,
+            &v_nonce,
+        )
+        .await
+        .is_err()
+    {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "OAuth 상태 저장 실패");
+    }
+
+    let redirect_uri = format!("{}/atlas/oauth/google/callback", state.config.app_url);
+    let auth_url = build_google_oauth_authorize_url(&client_id, &redirect_uri, &raw_state, &challenge);
+    no_store_json(StatusCode::OK, json!({ "authorize_url": auth_url }))
+}
+
+#[derive(Deserialize)]
+pub struct GoogleOAuthCallbackQuery {
+    pub state: Option<String>,
+    pub code: Option<String>,
+    pub error: Option<String>,
+}
+
+pub async fn get_atlas_oauth_google_callback(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Query(q): Query<GoogleOAuthCallbackQuery>,
+) -> Response {
+    let Some(sess) = resolve_session_with_ip(&state, &headers, ctx.client_ip.as_deref()).await
+    else {
+        return redirect_found("/tbox/login?to=/atlas/");
+    };
+    if !can_admin(&sess.user.role) || sess.acting {
+        return no_store_html(StatusCode::FORBIDDEN, "권한이 없습니다".to_string());
+    }
+    if let Some(err) = q.error.as_deref() {
+        return no_store_html(
+            StatusCode::BAD_REQUEST,
+            format!("Google OAuth 거부됨: {}", escape_html(err)),
+        );
+    }
+    let (Some(raw_state), Some(code)) = (q.state.as_deref(), q.code.as_deref()) else {
+        return no_store_html(StatusCode::BAD_REQUEST, "state 또는 code 누락".to_string());
+    };
+    let state_hash = sha256_hex(raw_state.as_bytes());
+    let Ok(Some(st)) = state
+        .db
+        .consume_atlas_oauth_state(&state_hash, sess.user.id)
+        .await
+    else {
+        return no_store_html(
+            StatusCode::BAD_REQUEST,
+            "만료되었거나 유효하지 않은 OAuth state입니다".to_string(),
+        );
+    };
+
+    let aad = format!("oauth_state:{}", sess.user.id);
+    let Ok(v_bytes) = decrypt_connector_secret(
+        &state.config.app_secret,
+        &aad,
+        &st.encrypted_verifier,
+        &st.verifier_nonce,
+    ) else {
+        return no_store_html(StatusCode::INTERNAL_SERVER_ERROR, "PKCE 복호화 실패".to_string());
+    };
+    let verifier = String::from_utf8_lossy(&v_bytes).to_string();
+    let client_id = std::env::var("MOA_GCP_OAUTH_CLIENT_ID").unwrap_or_default();
+    let client_secret = std::env::var("MOA_ATLAS_GCP_CLIENT_SECRET").ok();
+    let redirect_uri = format!("{}/atlas/oauth/google/callback", state.config.app_url);
+
+    let tok_json = match exchange_google_oauth_code(
+        &client_id,
+        client_secret.as_deref(),
+        code,
+        &verifier,
+        &redirect_uri,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => return no_store_html(StatusCode::BAD_GATEWAY, escape_html(&e)),
+    };
+
+    let Ok((ct, nonce)) = encrypt_connector_secret(
+        &state.config.app_secret,
+        "provider:google_oauth",
+        tok_json.to_string().as_bytes(),
+    ) else {
+        return no_store_html(StatusCode::INTERNAL_SERVER_ERROR, "토큰 암호화 실패".to_string());
+    };
+
+    let _ = state
+        .db
+        .create_atlas_connection(
+            sess.user.id,
+            "google_oauth",
+            &st.label,
+            &st.default_dept_code,
+            "",
+            &st.config_json,
+            Some(&ct),
+            Some(&nonce),
+        )
+        .await;
+
+    redirect_found("/atlas/#connectors")
+}
+
+#[derive(Deserialize)]
+pub struct LookerSnapshotBody {
+    pub filename: String,
+    pub content_base64: String,
+}
+
+pub async fn post_atlas_looker_snapshot(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Path(id_str): Path<String>,
+    Json(body): Json<LookerSnapshotBody>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "POST /atlas/api/looker-studio/{id}/snapshot",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) || sess.acting {
+        return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
+    }
+    let Ok(pub_id) = Uuid::parse_str(id_str.trim()) else {
+        return json_err(StatusCode::BAD_REQUEST, "올바르지 않은 자산 UUID입니다");
+    };
+    let viewer = build_viewer(&sess, None);
+    let Ok(Some((asset, _, _, _))) = state.db.get_atlas_asset_detail(viewer, pub_id).await else {
+        return json_err(StatusCode::NOT_FOUND, "Looker Studio 자산을 찾을 수 없습니다");
+    };
+    if asset.source_system != "looker_studio" {
+        return json_err(StatusCode::BAD_REQUEST, "Looker Studio 자산에만 스냅샷을 첨부할 수 있습니다");
+    }
+    let Ok(decoded) = STANDARD.decode(body.content_base64.trim().as_bytes()) else {
+        return json_err(StatusCode::BAD_REQUEST, "Base64 디코딩 실패");
+    };
+    if decoded.is_empty() || decoded.len() > MAX_SNAPSHOT_DECODED_BYTES {
+        return json_err(StatusCode::BAD_REQUEST, "파일 크기는 1B~10MiB여야 합니다");
+    }
+    let (blocks, cols, months, topics) =
+        match parse_looker_snapshot_bytes(&body.filename, &decoded).await {
+            Ok(v) => v,
+            Err(e) => return json_err(StatusCode::BAD_REQUEST, &e),
+        };
+
+    let col_inputs: Vec<UpsertAtlasColumnInput<'_>> = cols
+        .iter()
+        .map(|c| UpsertAtlasColumnInput {
+            sheet_or_section: &c.sheet_or_section,
+            col_ordinal: c.col_ordinal,
+            col_name: &c.col_name,
+            normalized_metric: &c.normalized_metric,
+            data_type: &c.data_type,
+            unit_hint: &c.unit_hint,
+            sample_values: &c.sample_values,
+        })
+        .collect();
+    let blk_inputs: Vec<UpsertAtlasBlockInput<'_>> = blocks
+        .iter()
+        .map(|b| UpsertAtlasBlockInput {
+            block_index: b.block_index,
+            block_kind: &b.block_kind,
+            block_title: &b.block_title,
+            location_label: &b.location_label,
+            headers_json: &b.headers_json,
+            rows_json: &b.rows_json,
+            plain_text: &b.plain_text,
+            period_months: &b.period_months,
+            topic_tags: &b.topic_tags,
+            row_count: b.row_count,
+            block_sha256: "",
+        })
+        .collect();
+    let pmin = months.first().cloned().unwrap_or_default();
+    let pmax = months.last().cloned().unwrap_or_default();
+    let sens = json!({});
+    let total_rows: i32 = blocks.iter().map(|b| b.row_count).sum();
+    let a_in = UpsertAtlasAssetInput {
+        connection_id: None,
+        source_system: "looker_studio",
+        external_id: &asset.external_id,
+        external_url: &asset.external_url,
+        folder_trail: &asset.folder_trail,
+        title: &asset.title,
+        summary: &format!("Looker Studio 스냅샷 첨부 ({})", body.filename.trim()),
+        dept_code: &asset.dept_code,
+        doc_genre: "dashboard",
+        work_status: "recurring",
+        is_reference_archive: false,
+        owner_user_id: asset.owner_user_id,
+        team_id: None,
+        visibility: &asset.visibility,
+        sensitivity_flags: &sens,
+        period_min: &pmin,
+        period_max: &pmax,
+        covered_months: &months,
+        topic_tags: &topics,
+        sheet_or_tab_names: &[body.filename.clone()],
+        row_count: total_rows,
+        block_count: blk_inputs.len() as i32,
+        byte_size: decoded.len() as i64,
+        file_ext: body.filename.rsplit('.').next().unwrap_or(""),
+        content_sha256: &sha256_str(&body.filename),
+    };
+    if state
+        .db
+        .upsert_atlas_asset_with_children(&a_in, &col_inputs, &blk_inputs)
+        .await
+        .is_err()
+    {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "스냅샷 저장 실패");
+    }
+    no_store_json(
+        StatusCode::OK,
+        json!({ "ok": true, "blocks": blk_inputs.len(), "rows": total_rows }),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enforces_owner_only_toggle_exclusively_for_pkdkak1_non_acting() {
+        assert!(can_toggle_reference_for("pkdkak1", false));
+        assert!(!can_toggle_reference_for("pkdkak1", true));
+        assert!(!can_toggle_reference_for("claude_admin01", false));
+        assert!(!can_toggle_reference_for("employee01", false));
+    }
+
+    #[test]
+    fn csv_escape_blocks_spreadsheet_formula_injection() {
+        assert_eq!(csv_escape_cell("=cmd|' /C calc'!A0"), "'=cmd|' /C calc'!A0");
+        assert_eq!(csv_escape_cell("+123"), "'+123");
+        assert_eq!(csv_escape_cell("-123"), "'-123");
+        assert_eq!(csv_escape_cell("@SUM(A1)"), "'@SUM(A1)");
+        assert_eq!(csv_escape_cell("1,200,000"), "\"1,200,000\"");
+    }
+}

@@ -1,0 +1,1037 @@
+(function () {
+  "use strict";
+
+  const root = document.getElementById("atlas-app");
+  if (!root) return;
+
+  const csrfToken = root.getAttribute("data-csrf") || "";
+  const canToggleRef = root.getAttribute("data-can-toggle-reference") === "1";
+
+  const state = {
+    tab: "departments",
+    includeReference: false,
+    canToggleReference: canToggleRef,
+    referenceTotalCount: 0,
+    googleOauthReady: false,
+    bootstrap: null,
+    coverage: null,
+    coverageYear: "all",
+    coverageDept: "",
+    assets: [],
+    assetsTotal: 0,
+    selectedAsset: null,
+    selectedBlockIdx: 0,
+    lineage: [],
+    filters: { q: "", dept: "", source: "", topic: "", month: "" },
+    loading: false,
+    error: "",
+  };
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function clearNode(node) {
+    while (node.firstChild) {
+      node.removeChild(node.firstChild);
+    }
+  }
+
+  function refParam() {
+    return state.includeReference ? "1" : "0";
+  }
+
+  async function apiJson(url, opts) {
+    const headers = Object.assign({ Accept: "application/json" }, (opts && opts.headers) || {});
+    if (opts && opts.method && opts.method !== "GET") {
+      headers["X-CSRF-Token"] = csrfToken;
+      if (opts.body && !headers["Content-Type"]) {
+        headers["Content-Type"] = "application/json";
+      }
+    }
+    const res = await fetch(url, Object.assign({}, opts, { headers, credentials: "same-origin" }));
+    const data = await res.json().catch(function () {
+      return {};
+    });
+    if (!res.ok) {
+      throw new Error(data.error || "요청 처리 실패 (HTTP " + res.status + ")");
+    }
+    return data;
+  }
+
+  function setStatus(msg, isError) {
+    const bar = document.getElementById("atlas-status-bar");
+    if (!bar) return;
+    bar.textContent = msg || "";
+    bar.setAttribute("data-error", isError ? "1" : "0");
+  }
+
+  function syncSidebarTabs() {
+    const links = document.querySelectorAll("[data-atlas-tab]");
+    links.forEach(function (a) {
+      const t = a.getAttribute("data-atlas-tab");
+      if (t === state.tab) {
+        a.classList.add("is-active");
+        a.setAttribute("aria-current", "page");
+      } else {
+        a.classList.remove("is-active");
+        a.removeAttribute("aria-current");
+      }
+    });
+  }
+
+  function switchTab(nextTab) {
+    state.tab = nextTab;
+    syncSidebarTabs();
+    if (nextTab === "coverage" && !state.coverage) {
+      loadCoverage();
+      return;
+    }
+    if (nextTab === "explorer" && state.assets.length === 0) {
+      loadAssets();
+      return;
+    }
+    if (nextTab === "connectors") {
+      loadLineage();
+      return;
+    }
+    render();
+  }
+
+  async function loadBootstrap() {
+    state.loading = true;
+    state.error = "";
+    render();
+    try {
+      const data = await apiJson("/atlas/api/bootstrap?include_reference=" + refParam());
+      state.bootstrap = data;
+      state.canToggleReference = Boolean(data.can_toggle_reference);
+      state.referenceTotalCount = Number(data.reference_total_count || 0);
+      state.googleOauthReady = Boolean(data.google_oauth_ready);
+      state.loading = false;
+      render();
+    } catch (err) {
+      state.loading = false;
+      state.error = err.message;
+      render();
+    }
+  }
+
+  async function loadCoverage() {
+    state.loading = true;
+    state.error = "";
+    render();
+    try {
+      const qs = new URLSearchParams({
+        include_reference: refParam(),
+        year: state.coverageYear,
+        dept: state.coverageDept,
+      });
+      state.coverage = await apiJson("/atlas/api/coverage?" + qs.toString());
+      state.loading = false;
+      render();
+    } catch (err) {
+      state.loading = false;
+      state.error = err.message;
+      render();
+    }
+  }
+
+  async function loadAssets() {
+    state.loading = true;
+    state.error = "";
+    render();
+    try {
+      const qs = new URLSearchParams({
+        include_reference: refParam(),
+        q: state.filters.q,
+        dept: state.filters.dept,
+        source: state.filters.source,
+        topic: state.filters.topic,
+        month: state.filters.month,
+        limit: "50",
+      });
+      const data = await apiJson("/atlas/api/assets?" + qs.toString());
+      state.assets = data.items || [];
+      state.assetsTotal = Number(data.total || 0);
+      state.loading = false;
+      render();
+    } catch (err) {
+      state.loading = false;
+      state.error = err.message;
+      render();
+    }
+  }
+
+  async function loadAssetDetail(publicId) {
+    try {
+      const data = await apiJson(
+        "/atlas/api/assets/" + encodeURIComponent(publicId) + "?include_reference=" + refParam()
+      );
+      state.selectedAsset = data;
+      state.selectedBlockIdx = 0;
+      render();
+    } catch (err) {
+      setStatus(err.message, true);
+    }
+  }
+
+  async function loadLineage() {
+    try {
+      const data = await apiJson("/atlas/api/lineage?include_reference=" + refParam());
+      state.lineage = data.edges || [];
+      render();
+    } catch (err) {
+      setStatus(err.message, true);
+    }
+  }
+
+  function openDeptEditDialog(dept) {
+    const dlg = el("dialog", "atlas-dialog");
+    const h = el("h3", "", dept.dept_name + " 업무 요약 편집");
+    const form = el("form", "atlas-form");
+
+    const f1 = el("label", "atlas-field", "부서 역할 · 미션");
+    const i1 = el("textarea", "atlas-textarea");
+    i1.rows = 2;
+    i1.value = dept.mission_summary || "";
+    f1.appendChild(i1);
+
+    const f2 = el("label", "atlas-field", "그동안 해온 업무 · 주요 산출물");
+    const i2 = el("textarea", "atlas-textarea");
+    i2.rows = 2;
+    i2.value = dept.past_work_summary || "";
+    f2.appendChild(i2);
+
+    const f3 = el("label", "atlas-field", "현재 중점 업무 · 정기 루틴");
+    const i3 = el("textarea", "atlas-textarea");
+    i3.rows = 2;
+    i3.value = dept.current_focus_summary || "";
+    f3.appendChild(i3);
+
+    const foot = el("div", "atlas-dialog__foot");
+    const cancelBtn = el("button", "btn btn--quiet", "취소");
+    cancelBtn.type = "button";
+    cancelBtn.addEventListener("click", function () {
+      dlg.close();
+      dlg.remove();
+    });
+    const saveBtn = el("button", "btn", "저장");
+    saveBtn.type = "submit";
+    foot.appendChild(cancelBtn);
+    foot.appendChild(saveBtn);
+
+    form.appendChild(f1);
+    form.appendChild(f2);
+    form.appendChild(f3);
+    form.appendChild(foot);
+    form.addEventListener("submit", async function (ev) {
+      ev.preventDefault();
+      saveBtn.disabled = true;
+      saveBtn.setAttribute("aria-busy", "true");
+      try {
+        await apiJson("/atlas/api/departments/" + encodeURIComponent(dept.dept_code), {
+          method: "PATCH",
+          body: JSON.stringify({
+            mission_summary: i1.value,
+            past_work_summary: i2.value,
+            current_focus_summary: i3.value,
+          }),
+        });
+        dlg.close();
+        dlg.remove();
+        await loadBootstrap();
+      } catch (err) {
+        saveBtn.disabled = false;
+        saveBtn.removeAttribute("aria-busy");
+        setStatus(err.message, true);
+      }
+    });
+
+    dlg.appendChild(h);
+    dlg.appendChild(form);
+    document.body.appendChild(dlg);
+    dlg.showModal();
+  }
+
+  function openNewConnectionDialog() {
+    const dlg = el("dialog", "atlas-dialog");
+    const h = el("h3", "", "외부 데이터 소스 연결 (읽기 전용)");
+    const form = el("form", "atlas-form");
+
+    const fProv = el("label", "atlas-field", "커넥터 유형");
+    const sProv = el("select", "atlas-select");
+    [
+      ["notion", "Notion API (페이지 + 데이터베이스)"],
+      ["google_sa", "Google Workspace Service Account (Drive · Sheets · Slides · Docs)"],
+      ["bigquery", "GCP BigQuery (가공본 테이블 · VIEW · 저장 쿼리)"],
+      ["looker_studio", "무료 Looker Studio 대시보드 URL 등록"],
+    ].forEach(function (pair) {
+      const opt = el("option", "", pair[1]);
+      opt.value = pair[0];
+      sProv.appendChild(opt);
+    });
+    fProv.appendChild(sProv);
+
+    const fLabel = el("label", "atlas-field", "연결 이름");
+    const iLabel = el("input", "atlas-input");
+    iLabel.required = true;
+    iLabel.placeholder = "예: 전략기획 노션 / 재무 Google Sheets / 치과 BQ 마트";
+    fLabel.appendChild(iLabel);
+
+    const fDept = el("label", "atlas-field", "기본 부서");
+    const sDept = el("select", "atlas-select");
+    const depts = (state.bootstrap && state.bootstrap.departments) || [];
+    depts.forEach(function (d) {
+      const opt = el("option", "", d.dept_name);
+      opt.value = d.dept_code;
+      sDept.appendChild(opt);
+    });
+    fDept.appendChild(sDept);
+
+    const fExtra = el("label", "atlas-field", "추가 설정 (폴더 ID / BQ project_id / Looker URL)");
+    const iExtra = el("input", "atlas-input");
+    iExtra.placeholder = "Looker: https://lookerstudio.google.com/reporting/... | BQ: project_id";
+    fExtra.appendChild(iExtra);
+
+    const fSecret = el("label", "atlas-field", "인증 토큰 또는 Service Account JSON (Looker URL은 비워둠)");
+    const iSecret = el("textarea", "atlas-textarea");
+    iSecret.rows = 4;
+    iSecret.placeholder = "Notion secret_... 또는 Google Service Account JSON 전문";
+    fSecret.appendChild(iSecret);
+
+    const foot = el("div", "atlas-dialog__foot");
+    const cancelBtn = el("button", "btn btn--quiet", "닫기");
+    cancelBtn.type = "button";
+    cancelBtn.addEventListener("click", function () {
+      dlg.close();
+      dlg.remove();
+    });
+    const saveBtn = el("button", "btn", "암호화 저장");
+    saveBtn.type = "submit";
+    foot.appendChild(cancelBtn);
+    foot.appendChild(saveBtn);
+
+    form.appendChild(fProv);
+    form.appendChild(fLabel);
+    form.appendChild(fDept);
+    form.appendChild(fExtra);
+    form.appendChild(fSecret);
+    form.appendChild(foot);
+
+    form.addEventListener("submit", async function (ev) {
+      ev.preventDefault();
+      saveBtn.disabled = true;
+      const prov = sProv.value;
+      const extraVal = iExtra.value.trim();
+      const cfg = {};
+      if (prov === "looker_studio") {
+        cfg.looker_report_url = extraVal;
+      } else if (prov === "bigquery") {
+        cfg.project_id = extraVal;
+      } else if (prov === "google_sa") {
+        cfg.root_folder_id = extraVal;
+      }
+      try {
+        await apiJson("/atlas/api/connections", {
+          method: "POST",
+          body: JSON.stringify({
+            provider: prov,
+            label: iLabel.value.trim(),
+            default_dept_code: sDept.value,
+            config_json: cfg,
+            secret: iSecret.value.trim(),
+          }),
+        });
+        dlg.close();
+        dlg.remove();
+        await loadBootstrap();
+      } catch (err) {
+        saveBtn.disabled = false;
+        setStatus(err.message, true);
+      }
+    });
+
+    dlg.appendChild(h);
+    dlg.appendChild(form);
+    document.body.appendChild(dlg);
+    dlg.showModal();
+  }
+
+  function openLookerSnapshotDialog(asset) {
+    const dlg = el("dialog", "atlas-dialog");
+    const h = el("h3", "", "Looker Studio 스냅샷 첨부: " + asset.title);
+    const desc = el(
+      "p",
+      "atlas-header__sub",
+      "무료 Looker Studio에서 내보낸 PDF 또는 CSV 파일을 첨부하면 표와 본문을 추출해 검색할 수 있습니다."
+    );
+    const form = el("form", "atlas-form");
+    const fileInput = el("input", "atlas-input");
+    fileInput.type = "file";
+    fileInput.accept = ".pdf,.csv,.tsv";
+    fileInput.required = true;
+
+    const foot = el("div", "atlas-dialog__foot");
+    const cancelBtn = el("button", "btn btn--quiet", "취소");
+    cancelBtn.type = "button";
+    cancelBtn.addEventListener("click", function () {
+      dlg.close();
+      dlg.remove();
+    });
+    const upBtn = el("button", "btn", "스냅샷 업로드");
+    upBtn.type = "submit";
+    foot.appendChild(cancelBtn);
+    foot.appendChild(upBtn);
+
+    form.appendChild(fileInput);
+    form.appendChild(foot);
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) return;
+      upBtn.disabled = true;
+      const reader = new FileReader();
+      reader.onload = async function () {
+        const resStr = String(reader.result || "");
+        const b64 = resStr.includes(",") ? resStr.split(",")[1] : resStr;
+        try {
+          await apiJson("/atlas/api/looker-studio/" + encodeURIComponent(asset.public_id) + "/snapshot", {
+            method: "POST",
+            body: JSON.stringify({ filename: file.name, content_base64: b64 }),
+          });
+          dlg.close();
+          dlg.remove();
+          await loadAssetDetail(asset.public_id);
+        } catch (err) {
+          upBtn.disabled = false;
+          setStatus(err.message, true);
+        }
+      };
+      reader.readAsDataURL(file);
+    });
+
+    dlg.appendChild(h);
+    dlg.appendChild(desc);
+    dlg.appendChild(form);
+    document.body.appendChild(dlg);
+    dlg.showModal();
+  }
+
+  function renderHeader() {
+    const header = el("header", "atlas-header");
+    const left = el("div");
+    const title = el("h1", "atlas-header__title", "MOA 데이터 지도 · 멀티 수집 콘솔");
+    const sub = el(
+      "p",
+      "atlas-header__sub",
+      "부서별 업무 현황 · Notion · Google Sheets/Slides/Docs · BigQuery 가공본 · 무료 Looker Studio 통합 카탈로그"
+    );
+    left.appendChild(title);
+    left.appendChild(sub);
+
+    const ctrls = el("div", "atlas-header__controls");
+    if (state.canToggleReference) {
+      const sw = el(
+        "button",
+        "atlas-ref-switch",
+        (state.includeReference ? "🔓 이전 직장 참고자료 표시 중 (" : "🔒 이전 직장 참고자료 보기 (") +
+          state.referenceTotalCount +
+          "건)"
+      );
+      sw.type = "button";
+      sw.setAttribute("role", "switch");
+      sw.setAttribute("aria-checked", state.includeReference ? "true" : "false");
+      sw.addEventListener("click", async function () {
+        state.includeReference = !state.includeReference;
+        state.coverage = null;
+        state.selectedAsset = null;
+        await loadBootstrap();
+        if (state.tab === "coverage") await loadCoverage();
+        if (state.tab === "explorer") await loadAssets();
+        if (state.tab === "connectors") await loadLineage();
+      });
+      ctrls.appendChild(sw);
+    }
+
+    const refreshBtn = el("button", "btn btn--quiet", "새로고침");
+    refreshBtn.type = "button";
+    refreshBtn.addEventListener("click", loadBootstrap);
+    ctrls.appendChild(refreshBtn);
+
+    header.appendChild(left);
+    header.appendChild(ctrls);
+    return header;
+  }
+
+  function renderKpis() {
+    const sum = (state.bootstrap && state.bootstrap.summary) || {
+      total_assets: 0,
+      sheet_bq_assets: 0,
+      doc_slide_assets: 0,
+      looker_assets: 0,
+    };
+    const grid = el("section", "atlas-kpis");
+    [
+      ["전체 수집 자산", sum.total_assets + "건"],
+      ["정형 표 (Sheets · BQ · Notion DB)", sum.sheet_bq_assets + "건"],
+      ["문서 · 슬라이드 (Notion · Docs · PPT)", sum.doc_slide_assets + "건"],
+      ["무료 Looker Studio 대시보드", sum.looker_assets + "건"],
+    ].forEach(function (pair) {
+      const card = el("div", "atlas-kpi");
+      card.appendChild(el("span", "atlas-kpi__label", pair[0]));
+      card.appendChild(el("strong", "atlas-kpi__value", pair[1]));
+      grid.appendChild(card);
+    });
+    return grid;
+  }
+
+  function renderTabBar() {
+    const nav = el("div", "atlas-tabs");
+    nav.setAttribute("role", "tablist");
+    [
+      ["departments", "1. 부서별 업무 · 데이터 지도"],
+      ["coverage", "2. '24~'26 커버리지 레이더"],
+      ["explorer", "3. 통합 검색 · 표 인스펙터"],
+      ["connectors", "4. 계보 · 커넥터 연동"],
+    ].forEach(function (pair) {
+      const btn = el("button", "atlas-tab", pair[1]);
+      btn.type = "button";
+      btn.setAttribute("role", "tab");
+      btn.setAttribute("aria-selected", state.tab === pair[0] ? "true" : "false");
+      btn.addEventListener("click", function () {
+        switchTab(pair[0]);
+      });
+      nav.appendChild(btn);
+    });
+    return nav;
+  }
+
+  function renderDepartmentsTab() {
+    const depts = (state.bootstrap && state.bootstrap.departments) || [];
+    if (depts.length === 0) {
+      return el("div", "atlas-state-box", "등록된 부서가 없습니다.");
+    }
+    const canEdit = Boolean(state.bootstrap && state.bootstrap.user && state.bootstrap.user.can_edit_dept);
+    const grid = el("section", "atlas-dept-grid");
+    depts.forEach(function (d) {
+      const card = el("article", "atlas-dept-card");
+      const head = el("div", "atlas-dept-card__head");
+      const left = el("div");
+      left.appendChild(el("h2", "atlas-dept-card__title", d.dept_name));
+      left.appendChild(
+        el(
+          "div",
+          "atlas-dept-card__meta",
+          d.dept_code + (d.latest_period_max ? " · 최신 " + d.latest_period_max : "")
+        )
+      );
+      head.appendChild(left);
+      if (canEdit) {
+        const editBtn = el("button", "btn btn--quiet btn--small", "업무 요약 편집");
+        editBtn.type = "button";
+        editBtn.addEventListener("click", function () {
+          openDeptEditDialog(d);
+        });
+        head.appendChild(editBtn);
+      }
+      card.appendChild(head);
+
+      card.appendChild(el("p", "atlas-dept-card__summary", "미션: " + (d.mission_summary || "-")));
+      card.appendChild(el("p", "atlas-dept-card__summary", "기존 업무: " + (d.past_work_summary || "-")));
+      card.appendChild(el("p", "atlas-dept-card__summary", "현재 업무: " + (d.current_focus_summary || "-")));
+
+      const badges = el("div", "atlas-badges");
+      badges.appendChild(el("span", "atlas-badge", "전체 " + d.total_assets));
+      badges.appendChild(el("span", "atlas-badge", "시트/BQ " + d.sheet_bq_assets));
+      badges.appendChild(el("span", "atlas-badge", "문서/PPT " + d.doc_slide_assets));
+      if (d.looker_assets > 0) {
+        badges.appendChild(el("span", "atlas-badge", "Looker " + d.looker_assets));
+      }
+      if (d.reference_assets > 0) {
+        badges.appendChild(el("span", "atlas-badge atlas-badge--ref", "이전직장 " + d.reference_assets));
+      }
+      card.appendChild(badges);
+
+      const openBtn = el("button", "btn btn--quiet btn--small", "이 부서 자료 보기 →");
+      openBtn.type = "button";
+      openBtn.addEventListener("click", function () {
+        state.filters.dept = d.dept_code;
+        state.filters.q = "";
+        state.filters.topic = "";
+        state.filters.month = "";
+        state.tab = "explorer";
+        syncSidebarTabs();
+        loadAssets();
+      });
+      card.appendChild(openBtn);
+      grid.appendChild(card);
+    });
+    return grid;
+  }
+
+  function renderCoverageTab() {
+    const wrap = el("section", "atlas-app");
+    const bar = el("div", "atlas-toolbar");
+    const sYear = el("select", "atlas-select");
+    [
+      ["all", "2024~2026 전체 (36개월)"],
+      ["2024", "2024년"],
+      ["2025", "2025년"],
+      ["2026", "2026년"],
+    ].forEach(function (p) {
+      const o = el("option", "", p[1]);
+      o.value = p[0];
+      if (state.coverageYear === p[0]) o.selected = true;
+      sYear.appendChild(o);
+    });
+    sYear.addEventListener("change", function () {
+      state.coverageYear = sYear.value;
+      loadCoverage();
+    });
+
+    const sDept = el("select", "atlas-select");
+    const allOpt = el("option", "", "전사 전체 부서");
+    allOpt.value = "";
+    sDept.appendChild(allOpt);
+    ((state.bootstrap && state.bootstrap.departments) || []).forEach(function (d) {
+      const o = el("option", "", d.dept_name);
+      o.value = d.dept_code;
+      if (state.coverageDept === d.dept_code) o.selected = true;
+      sDept.appendChild(o);
+    });
+    sDept.addEventListener("change", function () {
+      state.coverageDept = sDept.value;
+      loadCoverage();
+    });
+
+    bar.appendChild(sYear);
+    bar.appendChild(sDept);
+    bar.appendChild(el("span", "atlas-badge", "🟢 정형 확보 · 🟡 문서 산재 · 🔴 미수집 공백"));
+    wrap.appendChild(bar);
+
+    if (!state.coverage || !state.coverage.rows) {
+      wrap.appendChild(el("div", "atlas-state-box", "커버리지 데이터를 불러오는 중…"));
+      return wrap;
+    }
+
+    const tblWrap = el("div", "atlas-table-wrap");
+    const tbl = el("table", "atlas-matrix");
+    const thead = el("thead");
+    const hr = el("tr");
+    hr.appendChild(el("th", "", "주제 / 연월"));
+    (state.coverage.months || []).forEach(function (m) {
+      hr.appendChild(el("th", "", m.slice(2)));
+    });
+    thead.appendChild(hr);
+    tbl.appendChild(thead);
+
+    const tbody = el("tbody");
+    state.coverage.rows.forEach(function (row) {
+      const tr = el("tr");
+      tr.appendChild(el("td", "", row.label));
+      (row.cells || []).forEach(function (cell) {
+        const td = el("td");
+        const btn = el(
+          "button",
+          "atlas-cell-btn atlas-cell-btn--" + cell.status,
+          cell.asset_count > 0 ? String(cell.asset_count) : "·"
+        );
+        btn.type = "button";
+        btn.title = row.label + " / " + cell.month + " (" + cell.status + ", " + cell.asset_count + "건)";
+        btn.addEventListener("click", function () {
+          state.filters.topic = row.topic;
+          state.filters.month = cell.month;
+          state.filters.dept = state.coverageDept;
+          state.filters.q = "";
+          state.tab = "explorer";
+          syncSidebarTabs();
+          loadAssets();
+        });
+        td.appendChild(btn);
+        tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    });
+    tbl.appendChild(tbody);
+    tblWrap.appendChild(tbl);
+    wrap.appendChild(tblWrap);
+    return wrap;
+  }
+
+  function renderExplorerTab() {
+    const wrap = el("section", "atlas-app");
+    const bar = el("div", "atlas-toolbar");
+
+    const qIn = el("input", "atlas-input atlas-input--grow");
+    qIn.type = "search";
+    qIn.placeholder = "검색어 (예: 기공료, 2025-03, 강남본원, Looker...)";
+    qIn.value = state.filters.q;
+    qIn.addEventListener("keydown", function (ev) {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === "Enter") {
+        state.filters.q = qIn.value;
+        loadAssets();
+      }
+    });
+
+    const sDept = el("select", "atlas-select");
+    const oAllDept = el("option", "", "전체 부서");
+    oAllDept.value = "";
+    sDept.appendChild(oAllDept);
+    ((state.bootstrap && state.bootstrap.departments) || []).forEach(function (d) {
+      const o = el("option", "", d.dept_name);
+      o.value = d.dept_code;
+      if (state.filters.dept === d.dept_code) o.selected = true;
+      sDept.appendChild(o);
+    });
+
+    const sTopic = el("select", "atlas-select");
+    const oAllTopic = el("option", "", "전체 주제");
+    oAllTopic.value = "";
+    sTopic.appendChild(oAllTopic);
+    ((state.bootstrap && state.bootstrap.topics) || []).forEach(function (t) {
+      const o = el("option", "", t.label);
+      o.value = t.key;
+      if (state.filters.topic === t.key) o.selected = true;
+      sTopic.appendChild(o);
+    });
+
+    const mIn = el("input", "atlas-input");
+    mIn.placeholder = "YYYY-MM";
+    mIn.maxLength = 7;
+    mIn.value = state.filters.month;
+
+    const searchBtn = el("button", "btn", "검색");
+    searchBtn.type = "button";
+    searchBtn.addEventListener("click", function () {
+      state.filters.q = qIn.value;
+      state.filters.dept = sDept.value;
+      state.filters.topic = sTopic.value;
+      state.filters.month = mIn.value.trim();
+      loadAssets();
+    });
+
+    const presetBtn = el("button", "btn btn--quiet", "기공료 빠른조회");
+    presetBtn.type = "button";
+    presetBtn.addEventListener("click", function () {
+      state.filters.q = "기공";
+      state.filters.topic = "";
+      state.filters.month = "";
+      loadAssets();
+    });
+
+    bar.appendChild(qIn);
+    bar.appendChild(sDept);
+    bar.appendChild(sTopic);
+    bar.appendChild(mIn);
+    bar.appendChild(searchBtn);
+    bar.appendChild(presetBtn);
+    wrap.appendChild(bar);
+
+    const split = el("div", "atlas-split");
+    const listPane = el("div", "atlas-list");
+    if (state.assets.length === 0) {
+      listPane.appendChild(el("div", "atlas-state-box", "조건에 맞는 수집 자산이 없습니다."));
+    } else {
+      state.assets.forEach(function (a) {
+        const item = el("button", "atlas-asset-item");
+        item.type = "button";
+        const isSel = state.selectedAsset && state.selectedAsset.asset.public_id === a.public_id;
+        item.setAttribute("aria-pressed", isSel ? "true" : "false");
+
+        item.appendChild(el("strong", "", a.title));
+        const meta = el("div", "atlas-badges");
+        meta.appendChild(el("span", "atlas-badge", a.source_system));
+        meta.appendChild(el("span", "atlas-badge", a.dept_code));
+        if (a.period_min) {
+          meta.appendChild(el("span", "atlas-badge", a.period_min + "~" + (a.period_max || a.period_min)));
+        }
+        if (a.is_reference_archive) {
+          meta.appendChild(el("span", "atlas-badge atlas-badge--ref", "이전직장 owner_only"));
+        }
+        item.appendChild(meta);
+        if (a.summary) {
+          item.appendChild(el("span", "atlas-dept-card__meta", a.summary));
+        }
+        item.addEventListener("click", function () {
+          loadAssetDetail(a.public_id);
+        });
+        listPane.appendChild(item);
+      });
+    }
+
+    const insp = el("div", "atlas-inspector");
+    if (!state.selectedAsset) {
+      insp.appendChild(el("div", "atlas-state-box", "왼쪽 목록에서 자산을 선택하면 시트 표 · 슬라이드 · 문서 내용을 확인할 수 있습니다."));
+    } else {
+      const a = state.selectedAsset.asset;
+      const blocks = state.selectedAsset.blocks || [];
+      insp.appendChild(el("h2", "atlas-dept-card__title", a.title));
+      insp.appendChild(el("div", "atlas-dept-card__meta", (a.folder_trail || a.source_system) + " · " + a.block_count + "블록"));
+
+      const actions = el("div", "atlas-badges");
+      if (a.external_url) {
+        const extA = el("a", "btn btn--quiet btn--small", "원본 열기 ↗");
+        extA.href = a.external_url;
+        extA.target = "_blank";
+        extA.rel = "noopener noreferrer";
+        actions.appendChild(extA);
+      }
+      if (a.source_system === "looker_studio") {
+        const snapBtn = el("button", "btn btn--small", "PDF/CSV 스냅샷 첨부");
+        snapBtn.type = "button";
+        snapBtn.addEventListener("click", function () {
+          openLookerSnapshotDialog(a);
+        });
+        actions.appendChild(snapBtn);
+      }
+      insp.appendChild(actions);
+
+      if (blocks.length > 0) {
+        const bSel = el("select", "atlas-select");
+        blocks.forEach(function (b, idx) {
+          const o = el("option", "", (b.block_title || b.location_label || "블록 " + (idx + 1)) + " [" + b.block_kind + "]");
+          o.value = String(idx);
+          if (idx === state.selectedBlockIdx) o.selected = true;
+          bSel.appendChild(o);
+        });
+        bSel.addEventListener("change", function () {
+          state.selectedBlockIdx = Number(bSel.value || 0);
+          render();
+        });
+        insp.appendChild(bSel);
+
+        const blk = blocks[state.selectedBlockIdx] || blocks[0];
+        const hdrs = Array.isArray(blk.headers_json) ? blk.headers_json : [];
+        const rows = Array.isArray(blk.rows_json) ? blk.rows_json : [];
+
+        if (hdrs.length > 0) {
+          const bActions = el("div", "atlas-badges");
+          const csvA = el("a", "btn btn--quiet btn--small", "CSV 다운로드");
+          csvA.href =
+            "/atlas/api/assets/" +
+            encodeURIComponent(a.public_id) +
+            "/export-csv?block_index=" +
+            blk.block_index +
+            "&include_reference=" +
+            refParam();
+          bActions.appendChild(csvA);
+
+          const sqlBtn = el("button", "btn btn--small", "SQL 워크벤치(/sql/)에서 분석");
+          sqlBtn.type = "button";
+          sqlBtn.addEventListener("click", function () {
+            const targetUrl =
+              "/sql/?import=atlas&asset_id=" +
+              encodeURIComponent(a.public_id) +
+              "&block=" +
+              encodeURIComponent(String(blk.block_index)) +
+              "&ref=" +
+              encodeURIComponent(refParam());
+            window.open(targetUrl, "_blank", "noopener");
+          });
+          bActions.appendChild(sqlBtn);
+          insp.appendChild(bActions);
+
+          const tw = el("div", "atlas-table-wrap");
+          const tbl = el("table", "atlas-data-table");
+          const thd = el("thead");
+          const htr = el("tr");
+          hdrs.forEach(function (h) {
+            htr.appendChild(el("th", "", h));
+          });
+          thd.appendChild(htr);
+          tbl.appendChild(thd);
+          const tb = el("tbody");
+          rows.slice(0, 100).forEach(function (r) {
+            const tr = el("tr");
+            if (Array.isArray(r)) {
+              r.forEach(function (c) {
+                tr.appendChild(el("td", "", c));
+              });
+            }
+            tb.appendChild(tr);
+          });
+          tbl.appendChild(tb);
+          tw.appendChild(tbl);
+          insp.appendChild(tw);
+        } else {
+          insp.appendChild(el("pre", "atlas-pre", blk.plain_text || "(본문 없음)"));
+        }
+      }
+    }
+
+    split.appendChild(listPane);
+    split.appendChild(insp);
+    wrap.appendChild(split);
+    return wrap;
+  }
+
+  function renderConnectorsTab() {
+    const wrap = el("section", "atlas-app");
+    const bar = el("div", "atlas-toolbar");
+    const addBtn = el("button", "btn", "＋ 새 커넥터 등록 (Notion · Google SA · BigQuery · Looker)");
+    addBtn.type = "button";
+    addBtn.addEventListener("click", openNewConnectionDialog);
+    bar.appendChild(addBtn);
+
+    if (state.googleOauthReady) {
+      const oauthBtn = el("button", "btn btn--quiet", "Google OAuth 2.0 (개인 회사계정) 연결");
+      oauthBtn.type = "button";
+      oauthBtn.addEventListener("click", async function () {
+        try {
+          const res = await apiJson("/atlas/api/oauth/google/start", {
+            method: "POST",
+            body: JSON.stringify({ label: "Google Workspace (OAuth)", default_dept_code: "strategy" }),
+          });
+          if (res.authorize_url) {
+            window.location.href = res.authorize_url;
+          }
+        } catch (err) {
+          setStatus(err.message, true);
+        }
+      });
+      bar.appendChild(oauthBtn);
+    }
+    wrap.appendChild(bar);
+
+    const conns = (state.bootstrap && state.bootstrap.connections) || [];
+    const cGrid = el("div", "atlas-dept-grid");
+    if (conns.length === 0) {
+      cGrid.appendChild(el("div", "atlas-state-box", "등록된 외부 커넥터가 없습니다. 상단 버튼으로 Notion, Google, BigQuery, Looker Studio를 연결하세요."));
+    } else {
+      conns.forEach(function (c) {
+        const card = el("article", "atlas-dept-card");
+        card.appendChild(el("h3", "atlas-dept-card__title", c.label));
+        card.appendChild(el("div", "atlas-dept-card__meta", c.provider + " · 부서 " + c.default_dept_code + " · 상태 " + c.status));
+        if (c.last_error) {
+          card.appendChild(el("p", "atlas-dept-card__summary", "최근 오류: " + c.last_error));
+        }
+        const acts = el("div", "atlas-badges");
+        const tBtn = el("button", "btn btn--quiet btn--small", "연결 테스트");
+        tBtn.type = "button";
+        tBtn.addEventListener("click", async function () {
+          try {
+            const r = await apiJson("/atlas/api/connections/" + encodeURIComponent(c.public_id) + "/test", { method: "POST" });
+            setStatus(r.message || "연결 성공", false);
+            await loadBootstrap();
+          } catch (err) {
+            setStatus(err.message, true);
+          }
+        });
+        const sBtn = el("button", "btn btn--small", "지금 수집");
+        sBtn.type = "button";
+        sBtn.addEventListener("click", async function () {
+          sBtn.disabled = true;
+          try {
+            const r = await apiJson("/atlas/api/connections/" + encodeURIComponent(c.public_id) + "/sync", { method: "POST" });
+            setStatus("수집 완료: " + r.synced + "건", false);
+            await loadBootstrap();
+          } catch (err) {
+            sBtn.disabled = false;
+            setStatus(err.message, true);
+          }
+        });
+        const dBtn = el("button", "btn btn--quiet btn--small", "삭제");
+        dBtn.type = "button";
+        dBtn.addEventListener("click", async function () {
+          try {
+            await apiJson("/atlas/api/connections/" + encodeURIComponent(c.public_id), { method: "DELETE" });
+            await loadBootstrap();
+          } catch (err) {
+            setStatus(err.message, true);
+          }
+        });
+        acts.appendChild(tBtn);
+        acts.appendChild(sBtn);
+        acts.appendChild(dBtn);
+        card.appendChild(acts);
+        cGrid.appendChild(card);
+      });
+    }
+    wrap.appendChild(cGrid);
+
+    const linTitle = el("h2", "atlas-dept-card__title", "데이터 계보 (Sheets → BigQuery 가공본 → Looker Studio / 문서)");
+    wrap.appendChild(linTitle);
+    if (state.lineage.length === 0) {
+      wrap.appendChild(el("div", "atlas-state-box", "연결된 계보가 아직 없습니다. 노션/문서/BQ VIEW 수집 시 자동으로 연결됩니다."));
+    } else {
+      const tw = el("div", "atlas-table-wrap");
+      const tbl = el("table", "atlas-data-table");
+      const thd = el("thead");
+      const htr = el("tr");
+      ["상류 원천", "관계", "하류 자산", "근거"].forEach(function (t) {
+        htr.appendChild(el("th", "", t));
+      });
+      thd.appendChild(htr);
+      tbl.appendChild(thd);
+      const tb = el("tbody");
+      state.lineage.forEach(function (e) {
+        const tr = el("tr");
+        tr.appendChild(el("td", "", e.upstream_title + " [" + e.upstream_source + "]"));
+        tr.appendChild(el("td", "", e.relation_kind));
+        tr.appendChild(el("td", "", e.downstream_title + " [" + e.downstream_source + "]"));
+        tr.appendChild(el("td", "", e.evidence_note));
+        tb.appendChild(tr);
+      });
+      tbl.appendChild(tb);
+      tw.appendChild(tbl);
+      wrap.appendChild(tw);
+    }
+    return wrap;
+  }
+
+  function render() {
+    clearNode(root);
+    root.appendChild(renderHeader());
+    const statusP = el("p", "atlas-header__sub");
+    statusP.id = "atlas-status-bar";
+    statusP.setAttribute("role", "status");
+    root.appendChild(statusP);
+
+    if (state.loading && !state.bootstrap) {
+      root.appendChild(el("div", "atlas-state-box", "데이터 지도를 불러오는 중입니다…"));
+      return;
+    }
+    if (state.error) {
+      const errBox = el("div", "atlas-state-box");
+      errBox.appendChild(el("p", "", "오류: " + state.error));
+      const retry = el("button", "btn btn--quiet", "다시 시도");
+      retry.type = "button";
+      retry.addEventListener("click", loadBootstrap);
+      errBox.appendChild(retry);
+      root.appendChild(errBox);
+      return;
+    }
+
+    root.appendChild(renderKpis());
+    root.appendChild(renderTabBar());
+
+    if (state.tab === "departments") {
+      root.appendChild(renderDepartmentsTab());
+    } else if (state.tab === "coverage") {
+      root.appendChild(renderCoverageTab());
+    } else if (state.tab === "explorer") {
+      root.appendChild(renderExplorerTab());
+    } else {
+      root.appendChild(renderConnectorsTab());
+    }
+  }
+
+  document.querySelectorAll("[data-atlas-tab]").forEach(function (a) {
+    a.addEventListener("click", function (ev) {
+      ev.preventDefault();
+      const target = a.getAttribute("data-atlas-tab");
+      if (target) switchTab(target);
+    });
+  });
+
+  if (window.location.hash === "#coverage") state.tab = "coverage";
+  else if (window.location.hash === "#explorer") state.tab = "explorer";
+  else if (window.location.hash === "#connectors") state.tab = "connectors";
+  syncSidebarTabs();
+  loadBootstrap();
+})();

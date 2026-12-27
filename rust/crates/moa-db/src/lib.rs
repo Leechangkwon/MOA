@@ -1,5 +1,6 @@
 pub mod access;
 pub mod admin;
+pub mod atlas;
 pub mod audit;
 pub mod auth;
 pub mod consents;

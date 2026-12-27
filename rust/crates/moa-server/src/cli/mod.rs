@@ -1,5 +1,6 @@
 pub mod alerts_ops;
 pub mod audit_consistency;
+pub mod migrate_moa_mini;
 pub mod purge_workers;
 
 use std::fs::OpenOptions;

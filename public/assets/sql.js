@@ -223,10 +223,12 @@
         setStatus(`초기 데이터를 불러오지 못했습니다: ${err.message}`, true);
       }
       render();
-      // Support ?import=tbox&file_id=<uuid>
+      // Support ?import=tbox&file_id=<uuid> or ?import=atlas&asset_id=<uuid>&block=0&ref=0
       const qs = new URLSearchParams(window.location.search);
       if (qs.get('import') === 'tbox' && qs.get('file_id')) {
         await importFromTbox(qs.get('file_id'));
+      } else if (qs.get('import') === 'atlas' && qs.get('asset_id')) {
+        await importFromAtlas(qs.get('asset_id'), qs.get('block') || '0', qs.get('ref') || '0');
       }
     }
 
@@ -245,6 +247,23 @@
         await ingestBinaryOrTextFile(origName, buf);
       } catch (err) {
         setStatus(`자료실 불러오기 실패: ${err.message}`, true);
+      }
+    }
+
+    async function importFromAtlas(assetId, blockIdx, refFlag) {
+      try {
+        setStatus('데이터 지도 표를 브라우저 로컬 메모리로 불러오는 중입니다…', false);
+        const url = `/atlas/api/assets/${encodeURIComponent(assetId)}/export-csv?block_index=${encodeURIComponent(blockIdx)}&include_reference=${encodeURIComponent(refFlag)}`;
+        const res = await fetch(url, { credentials: 'same-origin' });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.error || `HTTP ${res.status}`);
+        }
+        const buf = new Uint8Array(await res.arrayBuffer());
+        const safeName = `atlas_${String(assetId).slice(0, 8)}_b${Number(blockIdx) || 0}.csv`;
+        await ingestBinaryOrTextFile(safeName, buf);
+      } catch (err) {
+        setStatus(`데이터 지도 불러오기 실패: ${err.message}`, true);
       }
     }
 

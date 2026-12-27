@@ -49,12 +49,20 @@
     "order": 6
   },
   {
+    "key": "atlas",
+    "name": "데이터 지도",
+    "desc": "부서별 업무 · 노션/GCP 수집 · 커버리지",
+    "path": "/atlas/",
+    "icon": "atlas",
+    "order": 7
+  },
+  {
     "key": "spaces",
     "name": "우리 공간",
     "desc": "카페 · 게시판 · 익명게시판",
     "path": "/community/cafe",
     "icon": "spaces",
-    "order": 7
+    "order": 8
   },
   {
     "key": "story",
@@ -62,7 +70,7 @@
     "desc": "스레드 · 여행 — 일상 나누기",
     "path": "/community/memories",
     "icon": "community",
-    "order": 8,
+    "order": 9,
     "group": "more"
   }
 ]

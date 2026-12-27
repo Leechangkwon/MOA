@@ -1,6 +1,7 @@
 mod access_handlers;
 mod admin_handlers;
 mod assistant_handlers;
+mod atlas_handlers;
 mod auth_handlers;
 mod client_handlers;
 mod consent_handlers;

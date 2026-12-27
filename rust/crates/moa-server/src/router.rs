@@ -20,6 +20,7 @@ use tower_http::services::ServeDir;
 use crate::access_handlers;
 use crate::admin_handlers;
 use crate::assistant_handlers;
+use crate::atlas_handlers;
 use crate::auth_handlers;
 use crate::client_handlers;
 use crate::consent_handlers;
@@ -557,6 +558,13 @@ pub fn build_router(state: AppState) -> Router {
             "/sql/gcp-callback",
             get(sql_handlers::sql_gcp_oauth_callback_page),
         )
+        // P5: Data Atlas HTML shell & OAuth callback
+        .route("/atlas", get(atlas_handlers::atlas_root_redirect))
+        .route("/atlas/", get(atlas_handlers::atlas_index_page))
+        .route(
+            "/atlas/oauth/google/callback",
+            get(atlas_handlers::get_atlas_oauth_google_callback),
+        )
         .route("/assets", any(legacy_assets_redirect))
         .route("/assets/", any(legacy_assets_redirect))
         .route("/assets/{*path}", any(legacy_assets_redirect))
@@ -626,9 +634,54 @@ pub fn build_router(state: AppState) -> Router {
                     "/sql/api/tbox-files/{id}/raw",
                     get(sql_handlers::get_tbox_file_for_sql),
                 )
+                .route("/atlas/api/bootstrap", get(atlas_handlers::get_atlas_bootstrap))
+                .route("/atlas/api/departments", get(atlas_handlers::get_atlas_departments))
+                .route("/atlas/api/departments/{code}", patch(atlas_handlers::patch_atlas_department))
+                .route("/atlas/api/coverage", get(atlas_handlers::get_atlas_coverage))
+                .route("/atlas/api/assets", get(atlas_handlers::get_atlas_assets))
+                .route("/atlas/api/assets/{id}", get(atlas_handlers::get_atlas_asset_detail))
+                .route(
+                    "/atlas/api/assets/{id}/export-csv",
+                    get(atlas_handlers::get_atlas_asset_export_csv),
+                )
+                .route(
+                    "/atlas/api/lineage",
+                    get(atlas_handlers::get_atlas_lineage).post(atlas_handlers::post_atlas_lineage),
+                )
+                .route(
+                    "/atlas/api/connections",
+                    get(atlas_handlers::get_atlas_connections)
+                        .post(atlas_handlers::post_atlas_connection),
+                )
+                .route(
+                    "/atlas/api/connections/{id}",
+                    delete(atlas_handlers::delete_atlas_connection),
+                )
+                .route(
+                    "/atlas/api/connections/{id}/test",
+                    post(atlas_handlers::post_atlas_connection_test),
+                )
+                .route(
+                    "/atlas/api/connections/{id}/sync",
+                    post(atlas_handlers::post_atlas_connection_sync),
+                )
+                .route(
+                    "/atlas/api/oauth/google/start",
+                    post(atlas_handlers::post_atlas_oauth_google_start),
+                )
                 .with_state(state.clone())
                 .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
                 .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024)),
+        )
+        .merge(
+            Router::new()
+                .route(
+                    "/atlas/api/looker-studio/{id}/snapshot",
+                    post(atlas_handlers::post_atlas_looker_snapshot),
+                )
+                .with_state(state.clone())
+                .layer(DefaultBodyLimit::max(14 * 1024 * 1024))
+                .layer(RequestBodyLimitLayer::new(14 * 1024 * 1024)),
         )
         .merge(moa_community::p4_router(
             state.db.clone(),

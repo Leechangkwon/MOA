@@ -338,6 +338,7 @@ pub fn render_launcher_page(
             ("erp", "ERP", "/erp/", "erp", Some("재고 · 구매 · 단가 · 전표를 관리해요.")),
             ("review", "문서 리뷰", "/review/", "review", Some("HTML · PDF · PPT 페이지별 주석 · 피드백")),
             ("sql", "SQL 워크벤치", "/sql/", "sql", Some("로컬 DuckDB · 병원 오케스트레이션")),
+            ("atlas", "데이터 지도", "/atlas/", "atlas", Some("부서별 업무 · 노션/구글/BQ 데이터 지도")),
             ("messages", "메신저", "/tbox/messages", "messages", None),
             ("spaces", "우리 공간", "/community/cafe", "spaces", None),
             ("story", "이야기", story_href, "community", None),
@@ -444,6 +445,7 @@ pub fn render_launcher_page(
         let ic_story = render_moa_icon("community");
         let ic_review = render_moa_icon("review");
         let ic_sql = render_moa_icon("sql");
+        let ic_atlas = render_moa_icon("atlas");
         let ic_ops = render_moa_icon("shield");
         let ops_card = if ctx.user.is_some_and(|(u, _)| u.can_admin) {
             format!(
@@ -476,6 +478,7 @@ pub fn render_launcher_page(
 <a class="moa-service-card" data-service="erp" href="{erp_href}"><span class="moa-shortcut-icon">{ic_erp}</span><span class="moa-service-label">ERP</span><h3>재고와 구매를 관리해요</h3><p>품목 · 거래처 · 발주 · 단가와<br>전표를 모아 계정으로 바로 열어요.</p><span class="moa-service-go">ERP 열기 <b aria-hidden="true">↗</b></span></a>
 {fpa_card}<a class="moa-service-card" data-service="review" href="/review/"><span class="moa-shortcut-icon">{ic_review}</span><span class="moa-service-label">문서 리뷰</span><h3>페이지마다 바로 판서해요</h3><p>HTML · PDF · PPT 슬라이드에<br>Excalidraw 주석·피드백을 남겨요.</p><span class="moa-service-go">문서 리뷰 열기 <b aria-hidden="true">↗</b></span></a>
 <a class="moa-service-card" data-service="sql" href="/sql/"><span class="moa-shortcut-icon">{ic_sql}</span><span class="moa-service-label">SQL 워크벤치</span><h3>병원 데이터를 직접 엮어요</h3><p>로컬 DuckDB-Wasm과 BigQuery로<br>일일·월간 실적을 자동 오케스트레이션해요.</p><span class="moa-service-go">SQL 워크벤치 열기 <b aria-hidden="true">↗</b></span></a>
+<a class="moa-service-card" data-service="atlas" href="/atlas/"><span class="moa-shortcut-icon">{ic_atlas}</span><span class="moa-service-label">데이터 지도</span><h3>부서 업무와 데이터를 찾아요</h3><p>노션 · Google Sheets/Slides · BigQuery<br>Looker 계보와 연월 공백을 한눈에 봐요.</p><span class="moa-service-go">데이터 지도 열기 <b aria-hidden="true">↗</b></span></a>
 {ops_card}<a class="moa-service-card" data-service="assistant"{hid} href="/tbox/welcome?section=pc-assistant"><span class="moa-shortcut-icon">{ic_asst}</span><span class="moa-service-label">PC 비서</span><h3>반복하는 일에 도움을 받아요</h3><p>웹에서 AI에게 질문하거나,<br>PC 비서를 연결해 글을 다듬어요.</p><span class="moa-service-go">PC 비서 연결 <b aria-hidden="true">↗</b></span></a>
 <a class="moa-service-card" data-service="story"{hid} href="{story_href}"><span class="moa-shortcut-icon">{ic_story}</span><span class="moa-service-label">이야기</span><h3>함께한 순간을 남겨요</h3><p>사진과 짧은 글로 기록하는<br>우리의 일상과 여행 이야기.</p><span class="moa-service-go">이야기 둘러보기 <b aria-hidden="true">↗</b></span></a>
 </nav></section>
