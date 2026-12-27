@@ -34,4 +34,9 @@ assert.ok(css.includes("min-height: 44px"), "Interactive controls must satisfy 4
 assert.ok(css.includes("prefers-reduced-motion: reduce"), "Reduced motion media query must exist");
 assert.ok(css.includes("word-break: keep-all"), "Korean typography keep-all must exist");
 
+// 6. Phase 2 RAG tab & deliverables checks
+assert.ok(js.includes('"#rag"') && js.includes("renderRagTab"), "Phase 2 RAG tab must exist");
+assert.ok(js.includes("/export.xlsx") && js.includes("/report.html"), "XLSX and 4-slide HTML links must exist");
+assert.ok(js.includes("submitRagToReview") && js.includes('"private"'), "Review handoff must preserve private visibility");
+
 console.log("ATLAS_UI_TESTS: ALL PASSED (0 XSS, 0 inline styles, IME & a11y verified)");

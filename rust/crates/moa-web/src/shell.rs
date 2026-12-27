@@ -1595,6 +1595,7 @@ pub fn render_module_shell(
       <a id="nav-atlas-coverage" class="nav__item" href="#coverage" data-atlas-tab="coverage" data-tip="24~26년 커버리지 레이더"><span class="icon" data-icon="fpa"></span><span>'24~'26 커버리지</span></a>
       <a id="nav-atlas-explorer" class="nav__item" href="#explorer" data-atlas-tab="explorer" data-tip="통합 검색·인스펙터"><span class="icon" data-icon="search"></span><span>통합 검색 · 표</span></a>
       <a id="nav-atlas-connectors" class="nav__item" href="#connectors" data-atlas-tab="connectors" data-tip="계보·커넥터 연동"><span class="icon" data-icon="link"></span><span>계보 · 커넥터</span></a>
+      <a id="nav-atlas-rag" class="nav__item" href="#rag" data-atlas-tab="rag" data-tip="AI 인사이트·병합 보고"><span class="icon" data-icon="assistant"></span><span>AI 병합 보고 (RAG)</span></a>
     </nav>
     <p class="nav-title">연계 앱</p>
     <nav class="nav" aria-label="데이터 지도 연계">

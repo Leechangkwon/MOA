@@ -1,6 +1,8 @@
 pub mod atlas_connectors;
 pub mod atlas_crypto;
+pub mod atlas_deliverables;
 pub mod atlas_profiler;
+pub mod atlas_rag;
 pub mod authz;
 pub mod config;
 pub mod error;

@@ -941,4 +941,402 @@ impl Database {
         .fetch_optional(self.pool())
         .await
     }
+
+    pub async fn find_latest_atlas_gemini_connection(
+        &self,
+    ) -> Result<Option<AtlasConnectionSecretRow>, sqlx::Error> {
+        sqlx::query_as::<_, AtlasConnectionSecretRow>(
+            "SELECT id, public_id, owner_user_id, provider, label, default_dept_code, account_hint, \
+                    config_json, encrypted_secret, secret_nonce, cursor_value, status \
+             FROM public.atlas_connections \
+             WHERE provider = 'gemini' AND encrypted_secret IS NOT NULL AND status <> 'disabled' \
+             ORDER BY updated_at DESC, id DESC LIMIT 1",
+        )
+        .fetch_optional(self.pool())
+        .await
+    }
+
+    pub async fn count_atlas_embedding_stats(
+        &self,
+        v: AtlasViewer,
+    ) -> Result<(i64, i64), sqlx::Error> {
+        sqlx::query_as::<_, (i64, i64)>(
+            "SELECT COUNT(b.id)::BIGINT, COUNT(e.block_id)::BIGINT \
+             FROM public.atlas_blocks b \
+             JOIN public.atlas_assets a ON a.id = b.asset_id \
+             LEFT JOIN public.atlas_block_embeddings e ON e.block_id = b.id \
+             WHERE ( \
+                CASE \
+                  WHEN a.is_reference_archive OR a.visibility = 'owner_only' THEN \
+                    (NOT $4 AND a.owner_user_id = $1 AND (NOT a.is_reference_archive OR $5)) \
+                  WHEN a.visibility = 'private' THEN \
+                    ((NOT $4 AND a.owner_user_id = $1) OR ($2 AND NOT $4)) \
+                  WHEN a.visibility = 'team' THEN \
+                    (a.owner_user_id = $1 OR ($2 AND NOT $4) OR ($3 IS NOT NULL AND a.team_id = $3)) \
+                  WHEN a.visibility = 'company' THEN true \
+                  ELSE false \
+                END \
+             )",
+        )
+        .bind(v.user_id)
+        .bind(v.is_admin)
+        .bind(v.team_id)
+        .bind(v.is_acting)
+        .bind(v.include_reference)
+        .fetch_one(self.pool())
+        .await
+    }
+
+    pub async fn list_unembedded_atlas_blocks(
+        &self,
+        v: AtlasViewer,
+        limit: i64,
+    ) -> Result<Vec<AtlasUnembeddedBlock>, sqlx::Error> {
+        sqlx::query_as::<_, AtlasUnembeddedBlock>(
+            "SELECT b.id AS block_id, b.asset_id, a.title AS asset_title, b.block_title, \
+                    b.location_label, b.plain_text, a.sensitivity_flags \
+             FROM public.atlas_blocks b \
+             JOIN public.atlas_assets a ON a.id = b.asset_id \
+             LEFT JOIN public.atlas_block_embeddings e ON e.block_id = b.id \
+             WHERE e.block_id IS NULL \
+               AND ( \
+                CASE \
+                  WHEN a.is_reference_archive OR a.visibility = 'owner_only' THEN \
+                    (NOT $4 AND a.owner_user_id = $1 AND (NOT a.is_reference_archive OR $5)) \
+                  WHEN a.visibility = 'private' THEN \
+                    ((NOT $4 AND a.owner_user_id = $1) OR ($2 AND NOT $4)) \
+                  WHEN a.visibility = 'team' THEN \
+                    (a.owner_user_id = $1 OR ($2 AND NOT $4) OR ($3 IS NOT NULL AND a.team_id = $3)) \
+                  WHEN a.visibility = 'company' THEN true \
+                  ELSE false \
+                END \
+               ) \
+             ORDER BY a.is_reference_archive ASC, b.id ASC \
+             LIMIT $6",
+        )
+        .bind(v.user_id)
+        .bind(v.is_admin)
+        .bind(v.team_id)
+        .bind(v.is_acting)
+        .bind(v.include_reference)
+        .bind(limit.clamp(1, 100))
+        .fetch_all(self.pool())
+        .await
+    }
+
+    pub async fn upsert_atlas_block_embedding(
+        &self,
+        block_id: i64,
+        asset_id: i64,
+        model_name: &str,
+        dims: i32,
+        vec: &[f32],
+        text_sha256: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO public.atlas_block_embeddings (block_id, asset_id, model_name, dims, vec, text_sha256, embedded_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, now()) \
+             ON CONFLICT (block_id) DO UPDATE SET \
+                model_name = EXCLUDED.model_name, \
+                dims = EXCLUDED.dims, \
+                vec = EXCLUDED.vec, \
+                text_sha256 = EXCLUDED.text_sha256, \
+                embedded_at = now()",
+        )
+        .bind(block_id)
+        .bind(asset_id)
+        .bind(model_name)
+        .bind(dims)
+        .bind(vec)
+        .bind(text_sha256)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    pub async fn fetch_rag_candidate_blocks(
+        &self,
+        v: AtlasViewer,
+        query_text: &str,
+        topic: Option<&str>,
+        dept: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<AtlasRagDbCandidate>, sqlx::Error> {
+        let q_trim = query_text.trim();
+        let kw_pats: Vec<String> = q_trim
+            .split_whitespace()
+            .filter(|w| !w.is_empty())
+            .take(12)
+            .map(|w| {
+                let escaped = w
+                    .replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_");
+                format!("%{escaped}%")
+            })
+            .collect();
+        let topic_val = topic.unwrap_or("").trim();
+        let dept_val = dept.unwrap_or("").trim();
+
+        sqlx::query_as::<_, AtlasRagDbCandidate>(
+            "SELECT b.id AS block_id, b.asset_id, a.public_id AS asset_public_id, \
+                    a.source_system, a.title AS asset_title, a.dept_code, a.folder_trail, \
+                    a.external_url, a.is_reference_archive, b.block_index, b.block_kind, \
+                    b.block_title, b.location_label, b.headers_json, b.rows_json, b.plain_text, \
+                    b.period_months, b.topic_tags, e.vec \
+             FROM public.atlas_blocks b \
+             JOIN public.atlas_assets a ON a.id = b.asset_id \
+             LEFT JOIN public.atlas_block_embeddings e ON e.block_id = b.id \
+             WHERE ( \
+                CASE \
+                  WHEN a.is_reference_archive OR a.visibility = 'owner_only' THEN \
+                    (NOT $4 AND a.owner_user_id = $1 AND (NOT a.is_reference_archive OR $5)) \
+                  WHEN a.visibility = 'private' THEN \
+                    ((NOT $4 AND a.owner_user_id = $1) OR ($2 AND NOT $4)) \
+                  WHEN a.visibility = 'team' THEN \
+                    (a.owner_user_id = $1 OR ($2 AND NOT $4) OR ($3 IS NOT NULL AND a.team_id = $3)) \
+                  WHEN a.visibility = 'company' THEN true \
+                  ELSE false \
+                END \
+             ) \
+             AND ($6 = '' OR a.dept_code = $6) \
+             AND ( \
+                ($7 <> '' AND ($7 = ANY(b.topic_tags) OR $7 = ANY(a.topic_tags))) \
+                OR ($8 <> '' AND ( \
+                    a.title ILIKE ANY($9) OR b.block_title ILIKE ANY($9) OR b.plain_text ILIKE ANY($9) OR \
+                    a.search_tsv @@ plainto_tsquery('simple', $8) OR \
+                    b.search_tsv @@ plainto_tsquery('simple', $8) \
+                )) \
+                OR ($7 = '' AND $8 = '') \
+                OR e.vec IS NOT NULL \
+             ) \
+             ORDER BY \
+                (CASE WHEN $7 <> '' AND ($7 = ANY(b.topic_tags) OR $7 = ANY(a.topic_tags)) THEN 0 ELSE 1 END), \
+                (CASE WHEN $8 <> '' AND (a.title ILIKE ANY($9) OR b.block_title ILIKE ANY($9) OR b.plain_text ILIKE ANY($9)) THEN 0 ELSE 1 END), \
+                (CASE WHEN jsonb_array_length(b.headers_json) > 0 THEN 0 ELSE 1 END), \
+                a.is_reference_archive ASC, \
+                a.updated_at DESC, \
+                b.block_index ASC \
+             LIMIT $10",
+        )
+        .bind(v.user_id)
+        .bind(v.is_admin)
+        .bind(v.team_id)
+        .bind(v.is_acting)
+        .bind(v.include_reference)
+        .bind(dept_val)
+        .bind(topic_val)
+        .bind(q_trim)
+        .bind(&kw_pats)
+        .bind(limit.clamp(1, 300))
+        .fetch_all(self.pool())
+        .await
+    }
+
+    pub async fn create_atlas_rag_run(
+        &self,
+        actor_user_id: i64,
+        run_kind: &str,
+        query_text: &str,
+        target_metric: &str,
+        period_start: &str,
+        period_end: &str,
+        dept_code: &str,
+        used_reference_archive: bool,
+        visibility: &str,
+        ai_mode: &str,
+        result_json: &Value,
+    ) -> Result<AtlasRagRunRow, sqlx::Error> {
+        sqlx::query_as::<_, AtlasRagRunRow>(
+            "INSERT INTO public.atlas_rag_runs ( \
+                actor_user_id, run_kind, query_text, target_metric, period_start, period_end, \
+                dept_code, used_reference_archive, visibility, ai_mode, result_json \
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
+             RETURNING id, public_id, actor_user_id, run_kind, query_text, target_metric, \
+                       period_start, period_end, dept_code, used_reference_archive, visibility, \
+                       ai_mode, result_json, review_doc_public_id, created_at",
+        )
+        .bind(actor_user_id)
+        .bind(run_kind)
+        .bind(query_text)
+        .bind(target_metric)
+        .bind(period_start)
+        .bind(period_end)
+        .bind(dept_code)
+        .bind(used_reference_archive)
+        .bind(visibility)
+        .bind(ai_mode)
+        .bind(result_json)
+        .fetch_one(self.pool())
+        .await
+    }
+
+    pub async fn list_atlas_rag_runs(
+        &self,
+        v: AtlasViewer,
+        limit: i64,
+    ) -> Result<Vec<AtlasRagRunSummary>, sqlx::Error> {
+        sqlx::query_as::<_, AtlasRagRunSummary>(
+            "SELECT id, public_id, actor_user_id, run_kind, query_text, target_metric, \
+                    period_start, period_end, dept_code, used_reference_archive, visibility, \
+                    ai_mode, review_doc_public_id, created_at \
+             FROM public.atlas_rag_runs r \
+             WHERE ( \
+                CASE \
+                  WHEN r.used_reference_archive OR r.visibility = 'owner_only' THEN \
+                    (NOT $4 AND r.actor_user_id = $1 AND (NOT r.used_reference_archive OR $5)) \
+                  WHEN r.visibility = 'private' THEN \
+                    ((NOT $4 AND r.actor_user_id = $1) OR ($2 AND NOT $4)) \
+                  WHEN r.visibility = 'company' THEN true \
+                  ELSE false \
+                END \
+             ) \
+             ORDER BY r.created_at DESC, r.id DESC \
+             LIMIT $6",
+        )
+        .bind(v.user_id)
+        .bind(v.is_admin)
+        .bind(v.team_id)
+        .bind(v.is_acting)
+        .bind(v.include_reference)
+        .bind(limit.clamp(1, 50))
+        .fetch_all(self.pool())
+        .await
+    }
+
+    pub async fn get_atlas_rag_run(
+        &self,
+        v: AtlasViewer,
+        public_id: Uuid,
+    ) -> Result<Option<AtlasRagRunRow>, sqlx::Error> {
+        sqlx::query_as::<_, AtlasRagRunRow>(
+            "SELECT id, public_id, actor_user_id, run_kind, query_text, target_metric, \
+                    period_start, period_end, dept_code, used_reference_archive, visibility, \
+                    ai_mode, result_json, review_doc_public_id, created_at \
+             FROM public.atlas_rag_runs r \
+             WHERE r.public_id = $6 \
+               AND ( \
+                CASE \
+                  WHEN r.used_reference_archive OR r.visibility = 'owner_only' THEN \
+                    (NOT $4 AND r.actor_user_id = $1 AND (NOT r.used_reference_archive OR $5)) \
+                  WHEN r.visibility = 'private' THEN \
+                    ((NOT $4 AND r.actor_user_id = $1) OR ($2 AND NOT $4)) \
+                  WHEN r.visibility = 'company' THEN true \
+                  ELSE false \
+                END \
+               )",
+        )
+        .bind(v.user_id)
+        .bind(v.is_admin)
+        .bind(v.team_id)
+        .bind(v.is_acting)
+        .bind(v.include_reference)
+        .bind(public_id)
+        .fetch_optional(self.pool())
+        .await
+    }
+
+    pub async fn set_atlas_rag_run_review_doc(
+        &self,
+        v: AtlasViewer,
+        public_id: Uuid,
+        review_doc_public_id: Uuid,
+    ) -> Result<bool, sqlx::Error> {
+        let res = sqlx::query(
+            "UPDATE public.atlas_rag_runs r \
+             SET review_doc_public_id = $7 \
+             WHERE r.public_id = $6 \
+               AND ( \
+                CASE \
+                  WHEN r.used_reference_archive OR r.visibility = 'owner_only' THEN \
+                    (NOT $4 AND r.actor_user_id = $1 AND (NOT r.used_reference_archive OR $5)) \
+                  WHEN r.visibility = 'private' THEN \
+                    ((NOT $4 AND r.actor_user_id = $1) OR ($2 AND NOT $4)) \
+                  WHEN r.visibility = 'company' THEN true \
+                  ELSE false \
+                END \
+               )",
+        )
+        .bind(v.user_id)
+        .bind(v.is_admin)
+        .bind(v.team_id)
+        .bind(v.is_acting)
+        .bind(v.include_reference)
+        .bind(public_id)
+        .bind(review_doc_public_id)
+        .execute(self.pool())
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct AtlasUnembeddedBlock {
+    pub block_id: i64,
+    pub asset_id: i64,
+    pub asset_title: String,
+    pub block_title: String,
+    pub location_label: String,
+    pub plain_text: String,
+    pub sensitivity_flags: Value,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct AtlasRagDbCandidate {
+    pub block_id: i64,
+    pub asset_id: i64,
+    pub asset_public_id: Uuid,
+    pub source_system: String,
+    pub asset_title: String,
+    pub dept_code: String,
+    pub folder_trail: String,
+    pub external_url: String,
+    pub is_reference_archive: bool,
+    pub block_index: i32,
+    pub block_kind: String,
+    pub block_title: String,
+    pub location_label: String,
+    pub headers_json: Value,
+    pub rows_json: Value,
+    pub plain_text: String,
+    pub period_months: Vec<String>,
+    pub topic_tags: Vec<String>,
+    pub vec: Option<Vec<f32>>,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct AtlasRagRunSummary {
+    pub id: i64,
+    pub public_id: Uuid,
+    pub actor_user_id: i64,
+    pub run_kind: String,
+    pub query_text: String,
+    pub target_metric: String,
+    pub period_start: String,
+    pub period_end: String,
+    pub dept_code: String,
+    pub used_reference_archive: bool,
+    pub visibility: String,
+    pub ai_mode: String,
+    pub review_doc_public_id: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct AtlasRagRunRow {
+    pub id: i64,
+    pub public_id: Uuid,
+    pub actor_user_id: i64,
+    pub run_kind: String,
+    pub query_text: String,
+    pub target_metric: String,
+    pub period_start: String,
+    pub period_end: String,
+    pub dept_code: String,
+    pub used_reference_archive: bool,
+    pub visibility: String,
+    pub ai_mode: String,
+    pub result_json: Value,
+    pub review_doc_public_id: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
 }

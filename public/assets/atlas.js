@@ -23,6 +23,14 @@
     selectedBlockIdx: 0,
     lineage: [],
     filters: { q: "", dept: "", source: "", topic: "", month: "" },
+    ragStatus: null,
+    ragQuery: "25~26년 기공료 집계해서 보고해 줘",
+    ragStart: "",
+    ragEnd: "",
+    ragDept: "",
+    ragUseGemini: true,
+    ragBusy: false,
+    ragResult: null,
     loading: false,
     error: "",
   };
@@ -98,7 +106,116 @@
       loadLineage();
       return;
     }
+    if (nextTab === "rag") {
+      loadRagStatus();
+      return;
+    }
     render();
+  }
+
+  async function loadRagStatus() {
+    try {
+      state.ragStatus = await apiJson("/atlas/api/rag/status?include_reference=" + refParam());
+      render();
+    } catch (err) {
+      setStatus(err.message, true);
+    }
+  }
+
+  async function runRagQuery(customQuery) {
+    const q = (customQuery !== undefined ? customQuery : state.ragQuery).trim();
+    if (!q) {
+      setStatus("질의를 입력해 주세요.", true);
+      return;
+    }
+    state.ragQuery = q;
+    state.ragBusy = true;
+    render();
+    try {
+      const data = await apiJson("/atlas/api/rag/query", {
+        method: "POST",
+        body: JSON.stringify({
+          query: q,
+          dept_code: state.ragDept,
+          period_start: state.ragStart,
+          period_end: state.ragEnd,
+          include_reference: state.includeReference,
+          use_gemini: state.ragUseGemini,
+        }),
+      });
+      state.ragResult = data;
+      state.ragBusy = false;
+      await loadRagStatus();
+    } catch (err) {
+      state.ragBusy = false;
+      setStatus(err.message, true);
+      render();
+    }
+  }
+
+  async function runDeptBriefing() {
+    const dept = state.ragDept || "strategy";
+    state.ragBusy = true;
+    render();
+    try {
+      const data = await apiJson("/atlas/api/rag/dept-briefing", {
+        method: "POST",
+        body: JSON.stringify({
+          dept_code: dept,
+          include_reference: state.includeReference,
+          use_gemini: state.ragUseGemini,
+        }),
+      });
+      state.ragResult = data;
+      state.ragBusy = false;
+      await loadRagStatus();
+    } catch (err) {
+      state.ragBusy = false;
+      setStatus(err.message, true);
+      render();
+    }
+  }
+
+  async function submitRagToReview(runId, report, usedRef) {
+    try {
+      setStatus("4슬라이드 보고서를 문서 리뷰(/review/)로 상신하는 중…", false);
+      const htmlRes = await fetch(
+        "/atlas/api/rag/runs/" + encodeURIComponent(runId) + "/report.html?include_reference=" + refParam(),
+        { credentials: "same-origin" }
+      );
+      if (!htmlRes.ok) throw new Error("보고서 HTML 생성 실패");
+      const htmlBlob = await htmlRes.blob();
+      const fd = new FormData();
+      fd.append("file", htmlBlob, "atlas_report_" + String(runId).slice(0, 8) + ".html");
+      fd.append("title", report.title || "MOA 데이터 지도 보고서");
+      fd.append("description", "MOA 데이터 지도 RAG · 결정론적 병합 보고서 (" + (report.ai_mode || "deterministic") + ")");
+      const vis = usedRef ? "private" : "private";
+      fd.append("visibility", vis);
+
+      const res = await fetch("/review/api/docs", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "X-CSRF-Token": csrfToken },
+        body: fd,
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok) throw new Error(data.error || "상신 실패 (HTTP " + res.status + ")");
+      const doc = data.doc || {};
+      if (doc.public_id) {
+        await apiJson("/atlas/api/rag/runs/" + encodeURIComponent(runId) + "/review-link", {
+          method: "PATCH",
+          body: JSON.stringify({
+            review_doc_public_id: doc.public_id,
+            include_reference: state.includeReference,
+          }),
+        });
+        state.ragResult.review_doc_public_id = doc.public_id;
+        setStatus("문서 리뷰 상신 완료 (/review/" + doc.public_id + ")", false);
+        render();
+      }
+    } catch (err) {
+      setStatus("문서 리뷰 상신 실패: " + err.message, true);
+    }
   }
 
   async function loadBootstrap() {
@@ -269,6 +386,7 @@
       ["google_sa", "Google Workspace Service Account (Drive · Sheets · Slides · Docs)"],
       ["bigquery", "GCP BigQuery (가공본 테이블 · VIEW · 저장 쿼리)"],
       ["looker_studio", "무료 Looker Studio 대시보드 URL 등록"],
+      ["gemini", "Google Gemini API 키 (하이브리드 RAG · 임베딩)"],
     ].forEach(function (pair) {
       const opt = el("option", "", pair[1]);
       opt.value = pair[0];
@@ -497,6 +615,7 @@
       ["coverage", "2. '24~'26 커버리지 레이더"],
       ["explorer", "3. 통합 검색 · 표 인스펙터"],
       ["connectors", "4. 계보 · 커넥터 연동"],
+      ["rag", "5. AI 인사이트 · 병합 보고"],
     ].forEach(function (pair) {
       const btn = el("button", "atlas-tab", pair[1]);
       btn.type = "button";
@@ -984,6 +1103,255 @@
     return wrap;
   }
 
+  function formatKrw(v) {
+    const n = Number(v || 0);
+    return n.toLocaleString("ko-KR") + "원";
+  }
+
+  function renderRagTab() {
+    const wrap = el("section", "atlas-app");
+    const st = state.ragStatus || { gemini_configured: false, total_blocks: 0, embedded_blocks: 0, runs: [] };
+
+    const statusBar = el("div", "atlas-toolbar");
+    statusBar.appendChild(
+      el(
+        "span",
+        "atlas-badge",
+        st.gemini_configured
+          ? "✨ Gemini 하이브리드 모드 활성 (임베딩 " + st.embedded_blocks + "/" + st.total_blocks + "블록)"
+          : "🧮 결정론적 병합 모드 (Gemini 키 미등록 시에도 전표 합산 · 엑셀 · 4슬라이드 즉시 작동)"
+      )
+    );
+    const isAdmin = Boolean(state.bootstrap && state.bootstrap.user && state.bootstrap.user.is_admin);
+    if (isAdmin && st.gemini_configured) {
+      const idxBtn = el("button", "btn btn--quiet btn--small", "벡터 임베딩 증분 색인 (40블록)");
+      idxBtn.type = "button";
+      idxBtn.addEventListener("click", async function () {
+        idxBtn.disabled = true;
+        try {
+          const r = await apiJson("/atlas/api/rag/embed-sync", {
+            method: "POST",
+            body: JSON.stringify({ batch_size: 40, include_reference: state.includeReference }),
+          });
+          setStatus("임베딩 색인 완료: " + r.embedded + "건 (민감제외 " + r.skipped_sensitive + "건)", false);
+          await loadRagStatus();
+        } catch (err) {
+          idxBtn.disabled = false;
+          setStatus(err.message, true);
+        }
+      });
+      statusBar.appendChild(idxBtn);
+    }
+    wrap.appendChild(statusBar);
+
+    const bar = el("div", "atlas-toolbar");
+    const qIn = el("input", "atlas-input atlas-input--grow");
+    qIn.type = "search";
+    qIn.placeholder = "질의 예: 25~26년 기공료 집계해서 보고해 줘";
+    qIn.value = state.ragQuery;
+    qIn.addEventListener("input", function () { state.ragQuery = qIn.value; });
+    qIn.addEventListener("keydown", function (ev) {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === "Enter") runRagQuery(qIn.value);
+    });
+
+    const sDept = el("select", "atlas-select");
+    const oAll = el("option", "", "전사 전체 부서");
+    oAll.value = "";
+    sDept.appendChild(oAll);
+    ((state.bootstrap && state.bootstrap.departments) || []).forEach(function (d) {
+      const o = el("option", "", d.dept_name);
+      o.value = d.dept_code;
+      if (state.ragDept === d.dept_code) o.selected = true;
+      sDept.appendChild(o);
+    });
+    sDept.addEventListener("change", function () { state.ragDept = sDept.value; });
+
+    const runBtn = el("button", "btn", state.ragBusy ? "분석·집계 중…" : "집계 · 인사이트 생성");
+    runBtn.type = "button";
+    runBtn.disabled = state.ragBusy;
+    if (state.ragBusy) runBtn.setAttribute("aria-busy", "true");
+    runBtn.addEventListener("click", function () { runRagQuery(qIn.value); });
+
+    const briefBtn = el("button", "btn btn--quiet", "부서 인수인계 브리핑");
+    briefBtn.type = "button";
+    briefBtn.disabled = state.ragBusy;
+    briefBtn.addEventListener("click", runDeptBriefing);
+
+    bar.appendChild(qIn);
+    bar.appendChild(sDept);
+    bar.appendChild(runBtn);
+    bar.appendChild(briefBtn);
+    wrap.appendChild(bar);
+
+    const presets = el("div", "atlas-badges");
+    [
+      "25~26년 기공료 집계해서 보고해 줘",
+      "24~26년 매출 수납 월별 추이",
+      "마케팅 광고비 및 DB 단가 정리",
+      "개원 준비 및 인수인계 매뉴얼 요약",
+    ].forEach(function (pq) {
+      const pb = el("button", "btn btn--quiet btn--small", pq);
+      pb.type = "button";
+      pb.disabled = state.ragBusy;
+      pb.addEventListener("click", function () { runRagQuery(pq); });
+      presets.appendChild(pb);
+    });
+    wrap.appendChild(presets);
+
+    if (state.ragResult && state.ragResult.report) {
+      const resObj = state.ragResult;
+      const rep = resObj.report;
+      const agg = rep.aggregation || {};
+      const runId = resObj.run_public_id;
+
+      const delivBar = el("div", "atlas-toolbar");
+      const copyBtn = el("button", "btn btn--quiet btn--small", "💬 카톡 3줄 보고 복사");
+      copyBtn.type = "button";
+      copyBtn.addEventListener("click", async function () {
+        try {
+          await navigator.clipboard.writeText(rep.kakao_summary || "");
+          setStatus("카톡 보고 요약이 클립보드에 복사되었습니다.", false);
+        } catch (_e) {
+          setStatus("아래 요약 상자에서 직접 복사하세요.", false);
+        }
+      });
+      const xlsxA = el("a", "btn btn--quiet btn--small", "📊 검증용 Excel(.xlsx) 다운로드");
+      xlsxA.href = "/atlas/api/rag/runs/" + encodeURIComponent(runId) + "/export.xlsx?include_reference=" + refParam();
+
+      const slideA = el("a", "btn btn--quiet btn--small", "🖥 4슬라이드 보고서 열기");
+      slideA.href = "/atlas/api/rag/runs/" + encodeURIComponent(runId) + "/report.html?include_reference=" + refParam();
+      slideA.target = "_blank";
+      slideA.rel = "noopener noreferrer";
+
+      const revBtn = el("button", "btn btn--small", "📤 문서 리뷰(/review/)로 상신");
+      revBtn.type = "button";
+      revBtn.addEventListener("click", function () {
+        submitRagToReview(runId, rep, Boolean(resObj.used_reference_archive));
+      });
+
+      delivBar.appendChild(copyBtn);
+      delivBar.appendChild(xlsxA);
+      delivBar.appendChild(slideA);
+      delivBar.appendChild(revBtn);
+      if (resObj.review_doc_public_id) {
+        const revLink = el("a", "atlas-badge", "리뷰 보드 열기 ↗");
+        revLink.href = "/review/" + encodeURIComponent(resObj.review_doc_public_id);
+        revLink.target = "_blank";
+        revLink.rel = "noopener noreferrer";
+        delivBar.appendChild(revLink);
+      }
+      wrap.appendChild(delivBar);
+
+      const kpiGrid = el("div", "atlas-kpis");
+      const k1 = el("div", "atlas-kpi");
+      k1.appendChild(el("span", "atlas-kpi__label", "확정 병합 합계 (" + (agg.metric_label || "-") + ")"));
+      k1.appendChild(el("strong", "atlas-kpi__value", formatKrw(agg.grand_total_krw || 0)));
+      kpiGrid.appendChild(k1);
+
+      const k2 = el("div", "atlas-kpi");
+      k2.appendChild(el("span", "atlas-kpi__label", "정렬 행 / 출처 수"));
+      k2.appendChild(el("strong", "atlas-kpi__value", (agg.total_aligned_rows || 0) + "행 / " + (rep.citations || []).length + "건"));
+      kpiGrid.appendChild(k2);
+
+      const k3 = el("div", "atlas-kpi");
+      k3.appendChild(el("span", "atlas-kpi__label", "요청 기간 미확보 공백"));
+      k3.appendChild(el("strong", "atlas-kpi__value", ((agg.missing_months || []).length) + "개월"));
+      kpiGrid.appendChild(k3);
+
+      const k4 = el("div", "atlas-kpi");
+      k4.appendChild(el("span", "atlas-kpi__label", "실행 모드"));
+      k4.appendChild(el("strong", "atlas-kpi__value", rep.ai_mode === "gemini_hybrid" ? "Gemini 하이브리드" : "결정론적 집계"));
+      kpiGrid.appendChild(k4);
+      wrap.appendChild(kpiGrid);
+
+      const kakaoBox = el("pre", "atlas-pre", rep.kakao_summary || "");
+      wrap.appendChild(kakaoBox);
+
+      if ((agg.missing_months || []).length > 0) {
+        const missBar = el("div", "atlas-badges");
+        missBar.appendChild(el("span", "atlas-badge atlas-badge--ref", "미확보 공백: " + agg.missing_months.join(", ")));
+        wrap.appendChild(missBar);
+      }
+
+      const insBox = el("pre", "atlas-pre", rep.insight_markdown || "");
+      wrap.appendChild(insBox);
+
+      if ((agg.monthly_rollups || []).length > 0) {
+        const tw = el("div", "atlas-table-wrap");
+        const tbl = el("table", "atlas-data-table");
+        const thd = el("thead");
+        const htr = el("tr");
+        ["연월", "집계 금액(원)", "행수", "출처", "근거"].forEach(function (h) { htr.appendChild(el("th", "", h)); });
+        thd.appendChild(htr);
+        tbl.appendChild(thd);
+        const tb = el("tbody");
+        agg.monthly_rollups.forEach(function (m) {
+          const tr = el("tr");
+          tr.appendChild(el("td", "", m.month));
+          tr.appendChild(el("td", "", formatKrw(m.total_krw)));
+          tr.appendChild(el("td", "", m.row_count));
+          tr.appendChild(el("td", "", (m.sources || []).join(", ")));
+          tr.appendChild(el("td", "", (m.citation_nos || []).map(function (n) { return "[" + n + "]"; }).join(" ")));
+          tb.appendChild(tr);
+        });
+        tbl.appendChild(tb);
+        tw.appendChild(tbl);
+        wrap.appendChild(tw);
+      }
+
+      const citTitle = el("h3", "atlas-dept-card__title", "근거 출처 (클릭 시 인스펙터 열기)");
+      wrap.appendChild(citTitle);
+      const citList = el("div", "atlas-badges");
+      (rep.citations || []).forEach(function (c) {
+        const cb = el(
+          "button",
+          "btn btn--quiet btn--small",
+          "[" + c.citation_no + "] " + c.asset_title + " (" + c.source_system + ")"
+        );
+        cb.type = "button";
+        cb.addEventListener("click", async function () {
+          state.tab = "explorer";
+          syncSidebarTabs();
+          await loadAssets();
+          await loadAssetDetail(c.asset_public_id);
+        });
+        citList.appendChild(cb);
+      });
+      wrap.appendChild(citList);
+    }
+
+    if ((st.runs || []).length > 0) {
+      wrap.appendChild(el("h3", "atlas-dept-card__title", "최근 실행 이력"));
+      const rList = el("div", "atlas-badges");
+      st.runs.forEach(function (r) {
+        const rb = el("button", "btn btn--quiet btn--small", r.target_metric + " · " + r.query_text.slice(0, 28));
+        rb.type = "button";
+        rb.addEventListener("click", async function () {
+          try {
+            const det = await apiJson("/atlas/api/rag/runs/" + encodeURIComponent(r.public_id) + "?include_reference=" + refParam());
+            if (det.run) {
+              state.ragResult = {
+                run_public_id: det.run.public_id,
+                used_reference_archive: det.run.used_reference_archive,
+                visibility: det.run.visibility,
+                review_doc_public_id: det.run.review_doc_public_id,
+                report: det.run.result_json,
+              };
+              render();
+            }
+          } catch (err) {
+            setStatus(err.message, true);
+          }
+        });
+        rList.appendChild(rb);
+      });
+      wrap.appendChild(rList);
+    }
+
+    return wrap;
+  }
+
   function render() {
     clearNode(root);
     root.appendChild(renderHeader());
@@ -1016,8 +1384,10 @@
       root.appendChild(renderCoverageTab());
     } else if (state.tab === "explorer") {
       root.appendChild(renderExplorerTab());
-    } else {
+    } else if (state.tab === "connectors") {
       root.appendChild(renderConnectorsTab());
+    } else {
+      root.appendChild(renderRagTab());
     }
   }
 
@@ -1032,6 +1402,7 @@
   if (window.location.hash === "#coverage") state.tab = "coverage";
   else if (window.location.hash === "#explorer") state.tab = "explorer";
   else if (window.location.hash === "#connectors") state.tab = "connectors";
+  else if (window.location.hash === "#rag") state.tab = "rag";
   syncSidebarTabs();
   loadBootstrap();
 })();

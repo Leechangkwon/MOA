@@ -20,8 +20,17 @@ use moa_core::atlas_connectors::{
 use moa_core::atlas_crypto::{
     decrypt_connector_secret, encrypt_connector_secret, generate_pkce_pair,
 };
+use moa_core::atlas_deliverables::{
+    build_deterministic_insight_and_kakao, build_rag_four_slide_html, build_rag_xlsx_bytes,
+    format_krw_human, AtlasRagReportPayload,
+};
 use moa_core::atlas_profiler::{extract_looker_studio_urls, CANONICAL_TOPICS};
+use moa_core::atlas_rag::{
+    aggregate_cross_source_tables, gemini_embed_batch, gemini_synthesize_grounded_insight,
+    gemini_test_api_key, parse_atlas_query_intent, rank_hybrid_rrf, RagCandidateBlock,
+};
 use moa_core::authz::{can_admin, can_community_write, ROLE_ADMIN, ROLE_GUEST, ROLE_MANAGER};
+use moa_core::gemini::valid_gemini_key;
 use moa_core::security::{csrf_token, random_hex_token, sha256_hex};
 use moa_core::RequestContext;
 use moa_db::atlas::{
@@ -90,7 +99,7 @@ fn build_viewer(sess: &moa_db::auth::SessionUser, include_ref_param: Option<&str
 pub fn is_valid_provider(p: &str) -> bool {
     matches!(
         p,
-        "notion" | "google_oauth" | "google_sa" | "bigquery" | "looker_studio"
+        "notion" | "google_oauth" | "google_sa" | "bigquery" | "looker_studio" | "gemini"
     )
 }
 
@@ -1192,6 +1201,10 @@ pub async fn post_atlas_connection_test(
             }
         }
         "looker_studio" => Ok("Looker Studio URL 카탈로그 활성".to_string()),
+        "gemini" => match resolve_connection_access_token(&state, &conn).await {
+            Ok((tok, _)) => gemini_test_api_key(&tok).await,
+            Err(e) => Err(e),
+        },
         _ => Err("지원하지 않는 프로바이더".to_string()),
     };
 
@@ -1893,6 +1906,722 @@ pub async fn post_atlas_looker_snapshot(
         StatusCode::OK,
         json!({ "ok": true, "blocks": blk_inputs.len(), "rows": total_rows }),
     )
+}
+
+// --- Phase 2: Hybrid RAG, Cross-Source Aggregation & Deliverables ---
+
+#[cfg(unix)]
+fn read_secure_key_file(path: &std::path::Path) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 4096 {
+        return None;
+    }
+    if (meta.permissions().mode() & 0o077) != 0 {
+        return None;
+    }
+    let raw = std::fs::read_to_string(path).ok()?;
+    let trimmed = raw.trim().to_string();
+    valid_gemini_key(&trimmed).then_some(trimmed)
+}
+
+#[cfg(not(unix))]
+fn read_secure_key_file(_path: &std::path::Path) -> Option<String> {
+    None
+}
+
+async fn resolve_atlas_gemini_key(state: &AppState) -> Option<String> {
+    if let Ok(Some(conn)) = state.db.find_latest_atlas_gemini_connection().await {
+        if let (Some(ct), Some(nn)) = (conn.encrypted_secret.as_deref(), conn.secret_nonce.as_deref()) {
+            if let Ok(pt) = decrypt_connector_secret(&state.config.app_secret, "provider:gemini", ct, nn) {
+                if let Ok(s) = String::from_utf8(pt) {
+                    let t = s.trim().to_string();
+                    if valid_gemini_key(&t) {
+                        return Some(t);
+                    }
+                }
+            }
+        }
+    }
+    let p1 = state.config.storage_dir.join("private-ai/gemini.key");
+    if let Some(k) = read_secure_key_file(&p1) {
+        return Some(k);
+    }
+    if let Some(parent) = state.config.storage_dir.parent() {
+        let p2 = parent.join("private-messenger-ai/gemini.key");
+        if let Some(k) = read_secure_key_file(&p2) {
+            return Some(k);
+        }
+    }
+    None
+}
+
+fn json_str_array(v: &Value) -> Vec<String> {
+    v.as_array()
+        .map(|arr| {
+            arr.iter()
+                .map(|x| match x {
+                    Value::String(s) => s.clone(),
+                    Value::Number(n) => n.to_string(),
+                    Value::Bool(b) => b.to_string(),
+                    _ => String::new(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn json_str_matrix(v: &Value) -> Vec<Vec<String>> {
+    v.as_array()
+        .map(|rows| rows.iter().map(json_str_array).collect())
+        .unwrap_or_default()
+}
+
+pub async fn get_atlas_rag_status(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Query(q): Query<RefQuery>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "GET /atlas/api/rag/status",
+        false,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) {
+        return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
+    }
+    let viewer = build_viewer(&sess, q.include_reference.as_deref());
+    let (total_blocks, embedded_blocks) = state
+        .db
+        .count_atlas_embedding_stats(viewer)
+        .await
+        .unwrap_or((0, 0));
+    let runs = state
+        .db
+        .list_atlas_rag_runs(viewer, 15)
+        .await
+        .unwrap_or_default();
+    let gemini_configured = resolve_atlas_gemini_key(&state).await.is_some();
+
+    no_store_json(
+        StatusCode::OK,
+        json!({
+            "gemini_configured": gemini_configured,
+            "total_blocks": total_blocks,
+            "embedded_blocks": embedded_blocks,
+            "runs": runs,
+            "include_reference": viewer.include_reference,
+        }),
+    )
+}
+
+#[derive(Deserialize)]
+pub struct EmbedSyncBody {
+    pub batch_size: Option<i64>,
+    pub include_reference: Option<bool>,
+}
+
+pub async fn post_atlas_rag_embed_sync(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Json(body): Json<EmbedSyncBody>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "POST /atlas/api/rag/embed-sync",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_admin(&sess.user.role) || sess.acting {
+        return json_err(StatusCode::FORBIDDEN, "관리자만 벡터 임베딩 색인을 실행할 수 있습니다");
+    }
+    let Some(api_key) = resolve_atlas_gemini_key(&state).await else {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "Gemini API 키가 등록되지 않았습니다. 커넥터 탭에서 Google Gemini 키를 먼저 등록하세요.",
+        );
+    };
+    let inc_ref = if body.include_reference.unwrap_or(false) {
+        Some("1")
+    } else {
+        None
+    };
+    let viewer = build_viewer(&sess, inc_ref);
+    let batch = body.batch_size.unwrap_or(40).clamp(1, 80);
+    let unembedded = match state.db.list_unembedded_atlas_blocks(viewer, batch).await {
+        Ok(v) => v,
+        Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "미색인 블록 조회 실패"),
+    };
+    if unembedded.is_empty() {
+        return no_store_json(StatusCode::OK, json!({ "ok": true, "embedded": 0, "skipped_sensitive": 0 }));
+    }
+
+    let mut texts = Vec::new();
+    let mut safe_blocks = Vec::new();
+    let mut skipped_sensitive = 0usize;
+    for b in unembedded {
+        let has_rrn_or_card = b
+            .sensitivity_flags
+            .get("rrn")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0)
+            > 0
+            || b.sensitivity_flags
+                .get("card")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+                > 0;
+        if has_rrn_or_card {
+            skipped_sensitive += 1;
+            continue;
+        }
+        let doc_text = format!(
+            "[{}] {} ({})\n{}",
+            b.asset_title,
+            b.block_title,
+            b.location_label,
+            b.plain_text.chars().take(2500).collect::<String>()
+        );
+        texts.push(doc_text);
+        safe_blocks.push(b);
+    }
+
+    if safe_blocks.is_empty() {
+        return no_store_json(
+            StatusCode::OK,
+            json!({ "ok": true, "embedded": 0, "skipped_sensitive": skipped_sensitive }),
+        );
+    }
+
+    let (model_used, vecs) = match gemini_embed_batch(&api_key, &texts).await {
+        Ok(v) => v,
+        Err(e) => return json_err(StatusCode::BAD_GATEWAY, &e),
+    };
+
+    let mut saved = 0usize;
+    for (idx, b) in safe_blocks.iter().enumerate() {
+        if let Some(vec) = vecs.get(idx) {
+            if vec.is_empty() {
+                continue;
+            }
+            let sha = sha256_str(&texts[idx]);
+            if state
+                .db
+                .upsert_atlas_block_embedding(
+                    b.block_id,
+                    b.asset_id,
+                    &model_used,
+                    vec.len() as i32,
+                    vec,
+                    &sha,
+                )
+                .await
+                .is_ok()
+            {
+                saved += 1;
+            }
+        }
+    }
+
+    write_atlas_audit(
+        &state,
+        &ctx,
+        &sess.user,
+        "atlas.rag.embed_sync",
+        None,
+        None,
+        Some(&model_used),
+        "allow",
+        Some(&json!({ "embedded": saved, "skipped_sensitive": skipped_sensitive })),
+        &format!("데이터 지도 벡터 임베딩 색인: {saved}건"),
+    )
+    .await;
+
+    no_store_json(
+        StatusCode::OK,
+        json!({ "ok": true, "model": model_used, "embedded": saved, "skipped_sensitive": skipped_sensitive }),
+    )
+}
+
+#[derive(Deserialize)]
+pub struct RagQueryBody {
+    pub query: String,
+    pub dept_code: Option<String>,
+    pub period_start: Option<String>,
+    pub period_end: Option<String>,
+    pub include_reference: Option<bool>,
+    pub use_gemini: Option<bool>,
+}
+
+async fn execute_atlas_rag_run(
+    state: &AppState,
+    ctx: &RequestContext,
+    sess: &moa_db::auth::SessionUser,
+    run_kind: &str,
+    query: &str,
+    dept_opt: Option<&str>,
+    period_start_opt: Option<&str>,
+    period_end_opt: Option<&str>,
+    include_ref: bool,
+    allow_gemini: bool,
+) -> Response {
+    let viewer = build_viewer(sess, if include_ref { Some("1") } else { Some("0") });
+    let intent = parse_atlas_query_intent(query, period_start_opt, period_end_opt);
+    let dept_clean = dept_opt.unwrap_or("").trim();
+
+    let db_cands = match state
+        .db
+        .fetch_rag_candidate_blocks(
+            viewer,
+            &intent.keywords.join(" "),
+            intent.target_topic.as_deref(),
+            if dept_clean.is_empty() { None } else { Some(dept_clean) },
+            220,
+        )
+        .await
+    {
+        Ok(c) => c,
+        Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "RAG 후보 블록 조회 실패"),
+    };
+
+    let gemini_key = if allow_gemini {
+        resolve_atlas_gemini_key(state).await
+    } else {
+        None
+    };
+
+    let query_vec = if let Some(ref key) = gemini_key {
+        let has_embedded = db_cands.iter().any(|c| c.vec.is_some());
+        if has_embedded {
+            gemini_embed_batch(key, &[query.to_string()])
+                .await
+                .ok()
+                .and_then(|(_, mut vs)| vs.pop())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let core_cands: Vec<RagCandidateBlock> = db_cands
+        .into_iter()
+        .map(|c| RagCandidateBlock {
+            block_id: c.block_id,
+            asset_id: c.asset_id,
+            asset_public_id: c.asset_public_id.to_string(),
+            source_system: c.source_system,
+            asset_title: c.asset_title,
+            dept_code: c.dept_code,
+            folder_trail: c.folder_trail,
+            external_url: c.external_url,
+            is_reference_archive: c.is_reference_archive,
+            block_index: c.block_index,
+            block_kind: c.block_kind,
+            block_title: c.block_title,
+            location_label: c.location_label,
+            headers: json_str_array(&c.headers_json),
+            rows: json_str_matrix(&c.rows_json),
+            plain_text: c.plain_text,
+            period_months: c.period_months,
+            topic_tags: c.topic_tags,
+            embedding: c.vec,
+        })
+        .collect();
+
+    let citations = rank_hybrid_rrf(core_cands, &intent, query_vec.as_deref(), 15);
+    let aggregation = aggregate_cross_source_tables(&intent, &citations);
+    let (det_md, kakao_summary) =
+        build_deterministic_insight_and_kakao(&intent, &aggregation, &citations);
+
+    let mut ai_mode = "deterministic".to_string();
+    let mut ai_model = "deterministic-sql-rust".to_string();
+    let mut insight_markdown = det_md.clone();
+
+    if let Some(ref key) = gemini_key {
+        if !citations.is_empty() {
+            let mut prompt_ctx = String::new();
+            prompt_ctx.push_str(&format!("질문: {query}\n"));
+            if aggregation.total_aligned_rows > 0 {
+                prompt_ctx.push_str(&format!(
+                    "확정 병합 합계(절대 수정 금지): {} ({}행)\n",
+                    format_krw_human(aggregation.grand_total_krw),
+                    aggregation.total_aligned_rows
+                ));
+                for yr in &aggregation.annual_rollups {
+                    prompt_ctx.push_str(&format!(
+                        "- {}년: {} ({}개월)\n",
+                        yr.year,
+                        format_krw_human(yr.total_krw),
+                        yr.covered_months_count
+                    ));
+                }
+                if !aggregation.missing_months.is_empty() {
+                    prompt_ctx.push_str(&format!(
+                        "- 미확보 공백 월: {}\n",
+                        aggregation.missing_months.join(", ")
+                    ));
+                }
+            }
+            prompt_ctx.push_str("\n근거 목록:\n");
+            for c in citations.iter().take(8) {
+                prompt_ctx.push_str(&format!(
+                    "[{}] {} ({} · {}): {}\n",
+                    c.citation_no,
+                    c.asset_title,
+                    c.source_system,
+                    c.location_label,
+                    c.snippet.chars().take(240).collect::<String>()
+                ));
+            }
+            let sys = "한국어 기업 데이터 인사이트 분석가입니다. 확정 병합 합계 숫자를 절대 바꾸거나 새 숫자를 암산하지 마세요. 제공된 근거 [1], [2] 번호를 인용하여 핵심 결론, 연도별 비교, 누락 공백 점검 사항을 5~8줄 마크다운으로 간결히 작성하세요.";
+            if let Ok((used_model, llm_text)) =
+                gemini_synthesize_grounded_insight(key, sys, &prompt_ctx).await
+            {
+                ai_mode = "gemini_hybrid".to_string();
+                ai_model = used_model;
+                insight_markdown = format!("{llm_text}\n\n---\n{det_md}");
+            }
+        }
+    }
+
+    let used_reference = viewer.include_reference
+        && citations.iter().any(|c| c.is_reference_archive);
+    let visibility = if used_reference { "owner_only" } else { "private" };
+
+    let report_title = if run_kind == "dept_briefing" {
+        format!("부서 인수인계 브리핑 ({})", if dept_clean.is_empty() { "전사" } else { dept_clean })
+    } else {
+        query.chars().take(100).collect()
+    };
+
+    let payload = AtlasRagReportPayload {
+        title: report_title,
+        ai_mode: ai_mode.clone(),
+        ai_model: ai_model.clone(),
+        intent: intent.clone(),
+        aggregation,
+        insight_markdown,
+        kakao_summary,
+        citations,
+    };
+    let result_json = serde_json::to_value(&payload).unwrap_or_else(|_| json!({}));
+
+    let saved_run = match state
+        .db
+        .create_atlas_rag_run(
+            sess.user.id,
+            run_kind,
+            query,
+            &intent.target_label,
+            &intent.period_start,
+            &intent.period_end,
+            dept_clean,
+            used_reference,
+            visibility,
+            &ai_mode,
+            &result_json,
+        )
+        .await
+    {
+        Ok(r) => r,
+        Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "RAG 실행 이력 저장 실패"),
+    };
+
+    write_atlas_audit(
+        state,
+        ctx,
+        &sess.user,
+        "atlas.rag.query",
+        Some("atlas_rag_run"),
+        Some(saved_run.id),
+        Some(&saved_run.target_metric),
+        "allow",
+        Some(&json!({ "ai_mode": ai_mode, "used_reference": used_reference, "citations": payload.citations.len() })),
+        &format!("데이터 지도 RAG 분석 실행: {}", saved_run.target_metric),
+    )
+    .await;
+
+    no_store_json(
+        StatusCode::OK,
+        json!({
+            "run_public_id": saved_run.public_id,
+            "used_reference_archive": saved_run.used_reference_archive,
+            "visibility": saved_run.visibility,
+            "report": payload,
+        }),
+    )
+}
+
+pub async fn post_atlas_rag_query(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Json(body): Json<RagQueryBody>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "POST /atlas/api/rag/query",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) {
+        return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
+    }
+    let query = body.query.trim();
+    if query.is_empty() || query.chars().count() > 500 {
+        return json_err(StatusCode::BAD_REQUEST, "질의는 1~500자여야 합니다");
+    }
+    execute_atlas_rag_run(
+        &state,
+        &ctx,
+        &sess,
+        "merge_aggregate",
+        query,
+        body.dept_code.as_deref(),
+        body.period_start.as_deref(),
+        body.period_end.as_deref(),
+        body.include_reference.unwrap_or(false),
+        body.use_gemini.unwrap_or(true),
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+pub struct DeptBriefingBody {
+    pub dept_code: String,
+    pub include_reference: Option<bool>,
+    pub use_gemini: Option<bool>,
+}
+
+pub async fn post_atlas_rag_dept_briefing(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Json(body): Json<DeptBriefingBody>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "POST /atlas/api/rag/dept-briefing",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) {
+        return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
+    }
+    let dept = body.dept_code.trim();
+    if !is_valid_dept_code(dept) {
+        return json_err(StatusCode::BAD_REQUEST, "올바르지 않은 부서 코드입니다");
+    }
+    let query = format!("{dept} 부서 인수인계 업무 및 주요 데이터 요약");
+    execute_atlas_rag_run(
+        &state,
+        &ctx,
+        &sess,
+        "dept_briefing",
+        &query,
+        Some(dept),
+        None,
+        None,
+        body.include_reference.unwrap_or(false),
+        body.use_gemini.unwrap_or(true),
+    )
+    .await
+}
+
+pub async fn get_atlas_rag_run_detail(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Path(id_str): Path<String>,
+    Query(q): Query<RefQuery>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "GET /atlas/api/rag/runs/{id}",
+        false,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) {
+        return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
+    }
+    let Ok(pub_id) = Uuid::parse_str(id_str.trim()) else {
+        return json_err(StatusCode::BAD_REQUEST, "올바르지 않은 실행 ID입니다");
+    };
+    let viewer = build_viewer(&sess, q.include_reference.as_deref());
+    match state.db.get_atlas_rag_run(viewer, pub_id).await {
+        Ok(Some(run)) => no_store_json(StatusCode::OK, json!({ "run": run })),
+        Ok(None) => json_err(StatusCode::NOT_FOUND, "분석 이력을 찾을 수 없거나 권한이 없습니다"),
+        Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "조회 실패"),
+    }
+}
+
+pub async fn get_atlas_rag_run_xlsx(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Path(id_str): Path<String>,
+    Query(q): Query<RefQuery>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "GET /atlas/api/rag/runs/{id}/export.xlsx",
+        false,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) {
+        return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
+    }
+    let Ok(pub_id) = Uuid::parse_str(id_str.trim()) else {
+        return json_err(StatusCode::BAD_REQUEST, "올바르지 않은 실행 ID입니다");
+    };
+    let viewer = build_viewer(&sess, q.include_reference.as_deref());
+    let Ok(Some(run)) = state.db.get_atlas_rag_run(viewer, pub_id).await else {
+        return json_err(StatusCode::NOT_FOUND, "분석 이력을 찾을 수 없습니다");
+    };
+    let Ok(payload) = serde_json::from_value::<AtlasRagReportPayload>(run.result_json) else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "보고서 데이터 파싱 실패");
+    };
+    let bytes = match build_rag_xlsx_bytes(&payload) {
+        Ok(b) => b,
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    };
+    let fname = format!("moa_atlas_report_{}.xlsx", run.public_id.as_simple());
+    (
+        StatusCode::OK,
+        [
+            (
+                CONTENT_TYPE,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ),
+            (CACHE_CONTROL, "no-store"),
+            (CONTENT_DISPOSITION, &format!("attachment; filename=\"{fname}\"")),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+pub async fn get_atlas_rag_run_html(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Path(id_str): Path<String>,
+    Query(q): Query<RefQuery>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "GET /atlas/api/rag/runs/{id}/report.html",
+        false,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) {
+        return no_store_html(StatusCode::FORBIDDEN, "권한이 없습니다".to_string());
+    }
+    let Ok(pub_id) = Uuid::parse_str(id_str.trim()) else {
+        return no_store_html(StatusCode::BAD_REQUEST, "올바르지 않은 실행 ID입니다".to_string());
+    };
+    let viewer = build_viewer(&sess, q.include_reference.as_deref());
+    let Ok(Some(run)) = state.db.get_atlas_rag_run(viewer, pub_id).await else {
+        return no_store_html(StatusCode::NOT_FOUND, "분석 이력을 찾을 수 없습니다".to_string());
+    };
+    let Ok(payload) = serde_json::from_value::<AtlasRagReportPayload>(run.result_json) else {
+        return no_store_html(StatusCode::INTERNAL_SERVER_ERROR, "보고서 파싱 실패".to_string());
+    };
+    let html = build_rag_four_slide_html(&payload);
+    let mut res = no_store_html(StatusCode::OK, html);
+    res.headers_mut().insert(
+        CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; img-src data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"),
+    );
+    res
+}
+
+#[derive(Deserialize)]
+pub struct RagReviewLinkBody {
+    pub review_doc_public_id: String,
+    pub include_reference: Option<bool>,
+}
+
+pub async fn patch_atlas_rag_run_review_link(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Path(id_str): Path<String>,
+    Json(body): Json<RagReviewLinkBody>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "PATCH /atlas/api/rag/runs/{id}/review-link",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) {
+        return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
+    }
+    let (Ok(run_uid), Ok(rev_uid)) = (
+        Uuid::parse_str(id_str.trim()),
+        Uuid::parse_str(body.review_doc_public_id.trim()),
+    ) else {
+        return json_err(StatusCode::BAD_REQUEST, "올바르지 않은 UUID입니다");
+    };
+    let viewer = build_viewer(&sess, if body.include_reference.unwrap_or(false) { Some("1") } else { None });
+    match state.db.set_atlas_rag_run_review_doc(viewer, run_uid, rev_uid).await {
+        Ok(true) => no_store_json(StatusCode::OK, json!({ "ok": true })),
+        Ok(false) => json_err(StatusCode::NOT_FOUND, "분석 이력을 찾을 수 없습니다"),
+        Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "연결 저장 실패"),
+    }
 }
 
 #[cfg(test)]

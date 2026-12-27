@@ -669,6 +669,32 @@ pub fn build_router(state: AppState) -> Router {
                     "/atlas/api/oauth/google/start",
                     post(atlas_handlers::post_atlas_oauth_google_start),
                 )
+                .route("/atlas/api/rag/status", get(atlas_handlers::get_atlas_rag_status))
+                .route(
+                    "/atlas/api/rag/embed-sync",
+                    post(atlas_handlers::post_atlas_rag_embed_sync),
+                )
+                .route("/atlas/api/rag/query", post(atlas_handlers::post_atlas_rag_query))
+                .route(
+                    "/atlas/api/rag/dept-briefing",
+                    post(atlas_handlers::post_atlas_rag_dept_briefing),
+                )
+                .route(
+                    "/atlas/api/rag/runs/{id}",
+                    get(atlas_handlers::get_atlas_rag_run_detail),
+                )
+                .route(
+                    "/atlas/api/rag/runs/{id}/export.xlsx",
+                    get(atlas_handlers::get_atlas_rag_run_xlsx),
+                )
+                .route(
+                    "/atlas/api/rag/runs/{id}/report.html",
+                    get(atlas_handlers::get_atlas_rag_run_html),
+                )
+                .route(
+                    "/atlas/api/rag/runs/{id}/review-link",
+                    patch(atlas_handlers::patch_atlas_rag_run_review_link),
+                )
                 .with_state(state.clone())
                 .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
                 .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024)),
