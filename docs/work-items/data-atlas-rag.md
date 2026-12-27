@@ -28,7 +28,7 @@
 - Rust `moa-db`: `rust/crates/moa-db/src/atlas.rs` (`atlas_block_embeddings`, `atlas_rag_runs`, `ILIKE ANY($9)` 다중 키워드 검색 및 `owner_only` + `include_reference` 이력 격리)
 - Rust `moa-web`: `rust/crates/moa-web/src/shell.rs` (`#nav-atlas-rag` 사이드바 링크 추가)
 - Rust `moa-server`: `rust/crates/moa-server/src/{atlas_handlers.rs,router.rs}` (`gemini` 커넥터 및 `/atlas/api/rag/{status,embed-sync,query,dept-briefing,runs/*}` 8개 라우트)
-- 프론트엔드 & 테스트: `public/assets/atlas.js` (`5. AI 인사이트 · 병합 보고` 탭, 카톡 복사, `.xlsx` 다운로드, `/review/` 4슬라이드 1클릭 전송), `tests/atlas/test_atlas_ui.mjs`
+- 프론트엔드 & 테스트: `public/assets/{atlas.css,atlas.js}` (`[🔑 Gemini API 키 등록]` 1클릭 바로가기, 모바일 44px 터치 타깃·16px 입력 폰트·가로 스크롤 탭 보강), `rust/crates/moa-core/src/atlas_deliverables.rs` (4슬라이드 HTML 모바일 viewport·반응형 CSS 추가), `tests/atlas/{test_atlas_ui.mjs,test_atlas_mobile_browser.py}`
 
 ## 검사
 
@@ -50,10 +50,14 @@
    - `POST /atlas/api/rag/dept-briefing` (`strategy`): `200` 확인
    - `owner_only` RAG 이력 격리: `include_reference: true`로 금고 자산(`ZXQ991`) 인용 실행 시 `used_reference_archive=true`, `visibility='owner_only'` 저장 → `include_reference=0` 조회 `404`, `pkdkak1` `acting=Employee` `404`, 타 `Admin` `404`, `Guest` `403`, `pkdkak1` `include_reference=1`만 `200`
    - 테스트 자산·세션·리뷰 문서 정리 후 기준 건수 보존 확인: `users=11`, `files=156`, `sql_assets=1`, `review_documents=3`, `atlas_notion=163`, `atlas_vault=798`
+5. **브라우저 모바일 에뮬레이션 검증 (`tests/atlas/test_atlas_mobile_browser.py`, Headless Chrome + Playwright)**:
+   - Galaxy S23 (`360x800` Light/Dark), iPhone SE (`375x667`), iPhone 14 (`390x844`), iPad Mini (`768x1024`), Desktop (`1440x900`) 전 5개 탭 및 HTTPS (`https://moa.qaredi.com/atlas/` `390x844`)에서 `scrollWidth <= innerWidth` (가로 넘침 0px) 확인
+   - `#atlas-open-gemini-dialog` 탭 → `gemini` 프리셋 모달 뷰포트 내 정상 렌더링, `'25~'26년 기공료` RAG 실행(`65,000,000원`) 및 4슬라이드 HTML 보고서 모바일 반응형 확인
+   - `360x800`·`390x844` 전 인터랙티브 요소 `44x44px` 이상, 입력 컨트롤 `16px` 이상 검증 (초기 검증에서 발견된 `.atlas-asset-item` 세로 수축 `26px` 현상은 `flex-shrink: 0; min-height: 44px;`로 즉시 수정 후 재검증 통과)
 
 ### 미검증 항목
 - 실제 회사 운영 Notion Integration Token · Google Workspace OAuth/Service Account · GCP BigQuery 실프로젝트 · Google Gemini API 키 등록 후 외부 API 실통신 왕복 테스트 (현재 서버 디스크/DB에 외부 키 미등록 상태; Dual Mode `deterministic` 및 단위 테스트로 커넥터/클라이언트 가드레일 검증 완료)
-- 실물 휴대폰(iOS Safari / Android) 브라우저 화면 검증
+- 실물 휴대폰(물리 iOS Safari / Android 기기) 직접 터치·키보드 검증 (위 5번은 Headless Chrome 모바일 에뮬레이션으로 대체 검증함)
 
 ## 서버 적용 (Phase 2)
 

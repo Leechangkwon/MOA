@@ -361,6 +361,9 @@
         dlg.close();
         dlg.remove();
         await loadBootstrap();
+        if (state.tab === "rag") {
+          await loadRagStatus();
+        }
       } catch (err) {
         saveBtn.disabled = false;
         saveBtn.removeAttribute("aria-busy");
@@ -374,7 +377,8 @@
     dlg.showModal();
   }
 
-  function openNewConnectionDialog() {
+  function openNewConnectionDialog(defaultProvider) {
+    const presetProv = typeof defaultProvider === "string" ? defaultProvider : "";
     const dlg = el("dialog", "atlas-dialog");
     const h = el("h3", "", "외부 데이터 소스 연결 (읽기 전용)");
     const form = el("form", "atlas-form");
@@ -392,12 +396,14 @@
       opt.value = pair[0];
       sProv.appendChild(opt);
     });
+    if (presetProv) {
+      sProv.value = presetProv;
+    }
     fProv.appendChild(sProv);
 
     const fLabel = el("label", "atlas-field", "연결 이름");
     const iLabel = el("input", "atlas-input");
     iLabel.required = true;
-    iLabel.placeholder = "예: 전략기획 노션 / 재무 Google Sheets / 치과 BQ 마트";
     fLabel.appendChild(iLabel);
 
     const fDept = el("label", "atlas-field", "기본 부서");
@@ -412,14 +418,30 @@
 
     const fExtra = el("label", "atlas-field", "추가 설정 (폴더 ID / BQ project_id / Looker URL)");
     const iExtra = el("input", "atlas-input");
-    iExtra.placeholder = "Looker: https://lookerstudio.google.com/reporting/... | BQ: project_id";
     fExtra.appendChild(iExtra);
 
     const fSecret = el("label", "atlas-field", "인증 토큰 또는 Service Account JSON (Looker URL은 비워둠)");
     const iSecret = el("textarea", "atlas-textarea");
     iSecret.rows = 4;
-    iSecret.placeholder = "Notion secret_... 또는 Google Service Account JSON 전문";
     fSecret.appendChild(iSecret);
+
+    function syncProviderHints() {
+      if (sProv.value === "gemini") {
+        iLabel.placeholder = "예: MOA Gemini 하이브리드 RAG 키";
+        iExtra.placeholder = "Gemini는 비워두세요 (입력 불필요)";
+        iSecret.placeholder = "Google AI Studio에서 발급한 AIza... 형식의 Gemini API 키";
+      } else if (sProv.value === "looker_studio") {
+        iLabel.placeholder = "예: 월간 경영 Looker Studio 대시보드";
+        iExtra.placeholder = "https://lookerstudio.google.com/reporting/...";
+        iSecret.placeholder = "무료 Looker URL 등록 시 비워두세요";
+      } else {
+        iLabel.placeholder = "예: 전략기획 노션 / 재무 Google Sheets / 치과 BQ 마트";
+        iExtra.placeholder = "BQ: project_id | Google SA: Drive 폴더 ID (선택)";
+        iSecret.placeholder = "Notion secret_... 또는 Google Service Account JSON 전문";
+      }
+    }
+    sProv.addEventListener("change", syncProviderHints);
+    syncProviderHints();
 
     const foot = el("div", "atlas-dialog__foot");
     const cancelBtn = el("button", "btn btn--quiet", "닫기");
@@ -467,6 +489,9 @@
         dlg.close();
         dlg.remove();
         await loadBootstrap();
+        if (state.tab === "rag") {
+          await loadRagStatus();
+        }
       } catch (err) {
         saveBtn.disabled = false;
         setStatus(err.message, true);
@@ -992,9 +1017,11 @@
   function renderConnectorsTab() {
     const wrap = el("section", "atlas-app");
     const bar = el("div", "atlas-toolbar");
-    const addBtn = el("button", "btn", "＋ 새 커넥터 등록 (Notion · Google SA · BigQuery · Looker)");
+    const addBtn = el("button", "btn", "＋ 새 커넥터 · Gemini 키 등록");
     addBtn.type = "button";
-    addBtn.addEventListener("click", openNewConnectionDialog);
+    addBtn.addEventListener("click", function () {
+      openNewConnectionDialog();
+    });
     bar.appendChild(addBtn);
 
     if (state.googleOauthReady) {
@@ -1123,6 +1150,15 @@
       )
     );
     const isAdmin = Boolean(state.bootstrap && state.bootstrap.user && state.bootstrap.user.is_admin);
+    if (isAdmin && !st.gemini_configured) {
+      const keyBtn = el("button", "btn btn--small", "🔑 Gemini API 키 등록");
+      keyBtn.type = "button";
+      keyBtn.id = "atlas-open-gemini-dialog";
+      keyBtn.addEventListener("click", function () {
+        openNewConnectionDialog("gemini");
+      });
+      statusBar.appendChild(keyBtn);
+    }
     if (isAdmin && st.gemini_configured) {
       const idxBtn = el("button", "btn btn--quiet btn--small", "벡터 임베딩 증분 색인 (40블록)");
       idxBtn.type = "button";

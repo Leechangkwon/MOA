@@ -508,12 +508,13 @@ pub fn build_rag_four_slide_html(report: &AtlasRagReportPayload) -> String {
 <html lang="ko">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title_esc} · MOA 보고서</title>
 <style>
 @page {{ size: A4 landscape; margin: 0; }}
 * {{ box-sizing: border-box; }}
 body {{ margin: 0; font-family: 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif; background: #eef2f6; color: #0f172a; }}
-.slide {{ width: 1360px; min-height: 765px; margin: 18px auto; padding: 42px 52px; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 14px; page-break-after: always; display: flex; flex-direction: column; gap: 18px; }}
+.slide {{ width: min(1360px, calc(100% - 24px)); min-height: 765px; margin: 18px auto; padding: 42px 52px; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 14px; page-break-after: always; display: flex; flex-direction: column; gap: 18px; }}
 .kicker {{ font-size: 13px; font-weight: 700; color: #0f6a5c; letter-spacing: 0.04em; text-transform: uppercase; }}
 h1, h2 {{ margin: 0; font-size: 28px; line-height: 1.3; }}
 .kpis {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }}
@@ -521,6 +522,7 @@ h1, h2 {{ margin: 0; font-size: 28px; line-height: 1.3; }}
 .kpi__lbl {{ display: block; font-size: 13px; color: #475569; }}
 .kpi__val {{ display: block; margin-top: 6px; font-size: 24px; color: #0f172a; }}
 .box {{ padding: 18px; border: 1px solid #cbd5e1; border-radius: 12px; background: #f8fafc; white-space: pre-wrap; line-height: 1.65; font-size: 15px; }}
+.tbl-wrap {{ width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }}
 table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
 th, td {{ padding: 8px 10px; border-bottom: 1px solid #cbd5e1; text-align: left; }}
 th {{ background: #f1f5f9; font-weight: 700; }}
@@ -528,6 +530,17 @@ th {{ background: #f1f5f9; font-weight: 700; }}
 .pill {{ display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; margin: 3px; }}
 .pill--ok {{ background: #dcfce7; color: #166534; }}
 .pill--miss {{ background: #fee2e2; color: #991b1b; }}
+@media (max-width: 900px) {{
+  .slide {{ width: calc(100% - 16px); min-height: auto; margin: 10px auto; padding: 20px 16px; gap: 14px; }}
+  h1, h2 {{ font-size: 20px; }}
+  .kpis {{ grid-template-columns: minmax(0, 1fr); gap: 10px; }}
+  .kpi {{ padding: 14px; }}
+  .kpi__val {{ font-size: 20px; overflow-wrap: anywhere; }}
+  .box {{ padding: 14px; font-size: 14px; overflow-wrap: anywhere; }}
+}}
+@media print {{
+  .slide {{ width: 1360px; min-height: 765px; margin: 0; border: none; border-radius: 0; }}
+}}
 </style>
 </head>
 <body>
@@ -544,7 +557,7 @@ th {{ background: #f1f5f9; font-weight: 700; }}
   <div class="kicker">Slide 2 · 월별 확정 집계</div>
   <h2>월별 {metric} 추이 및 근거</h2>
   <svg viewBox="0 0 920 210" width="100%" height="210" role="img" aria-label="월별 추이 막대 차트">{svg_bars}</svg>
-  <table><thead><tr><th>연월</th><th class="num">금액(원)</th><th class="num">행수</th><th>출처</th><th>근거</th></tr></thead><tbody>{monthly_rows_html}</tbody></table>
+  <div class="tbl-wrap"><table><thead><tr><th>연월</th><th class="num">금액(원)</th><th class="num">행수</th><th>출처</th><th>근거</th></tr></thead><tbody>{monthly_rows_html}</tbody></table></div>
 </section>
 <section class="slide" data-label="Slide 3 · 커버리지 및 공백 진단">
   <div class="kicker">Slide 3 · 인수인계 공백 레이더</div>
@@ -555,7 +568,7 @@ th {{ background: #f1f5f9; font-weight: 700; }}
 <section class="slide" data-label="Slide 4 · 원천 출처 계보">
   <div class="kicker">Slide 4 · 출처 계보 및 감사 추적</div>
   <h2>참조 원천 목록 ({cit_cnt}건)</h2>
-  <table><thead><tr><th>번호</th><th>원천 자산명</th><th>시스템</th><th>부서</th><th>시트/위치</th></tr></thead><tbody>{cit_rows}</tbody></table>
+  <div class="tbl-wrap"><table><thead><tr><th>번호</th><th>원천 자산명</th><th>시스템</th><th>부서</th><th>시트/위치</th></tr></thead><tbody>{cit_rows}</tbody></table></div>
 </section>
 </body>
 </html>"#,
@@ -628,5 +641,7 @@ mod tests {
         let html = build_rag_four_slide_html(&report);
         assert_eq!(html.matches("<section class=\"slide\"").count(), 4);
         assert!(!html.to_ascii_lowercase().contains("<script"));
+        assert!(html.contains("name=\"viewport\""));
+        assert!(html.contains("@media (max-width: 900px)"));
     }
 }
