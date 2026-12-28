@@ -60,6 +60,14 @@ pub struct WorkstreamChain {
     pub post_summary: String,
     pub dependency_note: String,
     pub pre_milestones: Vec<PredecessorLink>,
+    #[serde(default)]
+    pub functional_dept: String,
+    #[serde(default)]
+    pub span_start: String,
+    #[serde(default)]
+    pub span_end: String,
+    #[serde(default)]
+    pub avg_importance: u8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -110,6 +118,18 @@ pub struct ScheduleTaskItem {
     pub is_urgent: bool,
     #[serde(default)]
     pub predecessor_links: Vec<PredecessorLink>,
+    #[serde(default)]
+    pub functional_dept: String,
+    #[serde(default)]
+    pub speed_score: u8,
+    #[serde(default)]
+    pub accuracy_score: u8,
+    #[serde(default)]
+    pub importance_score: u8,
+    #[serde(default)]
+    pub quadrant: String,
+    #[serde(default)]
+    pub matrix_rationale: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1614,6 +1634,140 @@ fn period_bucket_for(due_end: &str, anchor: &str) -> String {
     }
 }
 
+fn iso_to_days_approx(iso: &str) -> Option<i32> {
+    let parts: Vec<&str> = iso.split('-').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let y: i32 = parts[0].parse().ok()?;
+    let m: i32 = parts[1].parse().ok()?;
+    let d: i32 = parts[2].parse().ok()?;
+    Some(y * 365 + (m - 1) * 30 + d)
+}
+
+fn classify_functional_dept(
+    dept_code: &str,
+    category: &str,
+    assignee: &str,
+    title: &str,
+    body: &str,
+) -> String {
+    match dept_code {
+        "finance" => return "재무 · 회계".to_string(),
+        "marketing" => return "마케팅 · 해외영업".to_string(),
+        "hr" => return "인사 · 조직/R&D".to_string(),
+        "ops_support" => return "기공소 · 운영지원".to_string(),
+        _ => {}
+    }
+    if category == "식약처 제조업허가" || assignee.contains("메디행정사") {
+        "인허가 · 메디행정사".to_string()
+    } else if category == "상표·특허 IP" || title.contains("상표") || title.contains("특허") {
+        "법무 · 상표/특허 IP".to_string()
+    } else if title.contains("재무") || title.contains("세금계산서") || title.contains("지급") || title.contains("상계") || body.contains("재무팀") {
+        "재무 · 정산 협업".to_string()
+    } else if title.contains("해외") || body.contains("해외영업팀") || title.contains("마케팅") || title.contains("회사소개서") {
+        "해외영업 · 마케팅".to_string()
+    } else if category == "벤처확인·전담부서" || title.contains("인력") || title.contains("안전·보건") || title.contains("포상") {
+        "인사 · 조직/R&D".to_string()
+    } else if category == "대표님 결정요청" || title.contains("[결정 요청]") {
+        "경영진 · 대표님 결정".to_string()
+    } else {
+        "전략기획실".to_string()
+    }
+}
+
+fn compute_speed_accuracy_metrics(
+    task: &ScheduleTaskItem,
+    anchor: &str,
+    body: &str,
+) -> (u8, u8, u8, String, String) {
+    let days_diff = match (iso_to_days_approx(&task.due_end), iso_to_days_approx(anchor)) {
+        (Some(e), Some(a)) => e - a,
+        _ => 14,
+    };
+    let mut speed: i32 = if days_diff < 0 {
+        92
+    } else if days_diff <= 2 {
+        90
+    } else if days_diff <= 6 {
+        80
+    } else if days_diff <= 13 {
+        66
+    } else if days_diff <= 27 {
+        48
+    } else if days_diff <= 55 {
+        32
+    } else {
+        20
+    };
+    if task.priority.contains("높음") || task.priority.contains("긴급") {
+        speed += 6;
+    }
+    if task.status == "대표님 컨펌 대기" {
+        speed += 5;
+    }
+
+    let mut acc: i32 = match task.category.as_str() {
+        "식약처 제조업허가" => 84,
+        "대표님 결정요청" => 82,
+        "상표·특허 IP" => 80,
+        "산업·수출바우처" => 76,
+        "벤처확인·전담부서" => 74,
+        "정부지원·창업패키지" => 66,
+        "인수인계·운영" => 58,
+        _ => 46,
+    };
+    let combined = format!("{} {}", task.title, body);
+    if ["제출", "계약", "신고", "허가", "지급", "세금", "증빙", "최종 검토", "명부", "승인"]
+        .iter()
+        .any(|k| combined.contains(k))
+    {
+        acc += 9;
+    }
+    if task.priority.contains("높음") {
+        acc += 5;
+    }
+    if !task.predecessor_links.is_empty() {
+        acc += 4;
+    }
+    if ["게스트", "안내", "초안", "탐색", "공고 확인"].iter().any(|k| task.title.contains(k)) {
+        acc -= 12;
+    }
+
+    // Deterministic micro-spread (-3..+3) from title hash to reduce point overlap on scatter
+    let mut h: u32 = 2166136261;
+    for b in task.title.as_bytes() {
+        h ^= *b as u32;
+        h = h.wrapping_mul(16777619);
+    }
+    let jx = ((h % 7) as i32) - 3;
+    let jy = (((h >> 4) % 7) as i32) - 3;
+
+    let speed_u8 = (speed + jx).clamp(12, 98) as u8;
+    let acc_u8 = (acc + jy).clamp(16, 98) as u8;
+    let imp_u8 = (((speed_u8 as u16) * 52 + (acc_u8 as u16) * 48) / 100).clamp(10, 99) as u8;
+
+    let (quadrant, rationale) = match (speed_u8 >= 55, acc_u8 >= 55) {
+        (true, true) => (
+            "Q1_URGENT_PRECISE".to_string(),
+            format!("마감 임박(속도 {speed_u8}) + 공식 제출·인허가·의사결정 정확성({acc_u8}) 동시 필수"),
+        ),
+        (false, true) => (
+            "Q2_DEEP_PRECISE".to_string(),
+            format!("기한 여유(속도 {speed_u8})가 있으나 서류·법무·허가 정확도({acc_u8})가 핵심"),
+        ),
+        (true, false) => (
+            "Q3_FAST_EXEC".to_string(),
+            format!("신속 처리(속도 {speed_u8})가 중요한 단기 실행·협업 과업(정확성 {acc_u8})"),
+        ),
+        (false, false) => (
+            "Q4_PLANNED".to_string(),
+            format!("중장기 계획 관리 과업(속도 {speed_u8} · 정확성 {acc_u8})"),
+        ),
+    };
+    (speed_u8, acc_u8, imp_u8, quadrant, rationale)
+}
+
 fn strip_iso_time_suffix(raw: &str) -> String {
     let t = raw.trim();
     if let Some((date_part, _)) = t.split_once('T') {
@@ -1762,8 +1916,10 @@ pub fn extract_schedule_briefing(
         let category = classify_task_category(&c.asset_title, &clean).to_string();
         let period_bucket = period_bucket_for(&due_end, &anchor);
         let is_urgent = !due_end.is_empty() && due_end >= anchor && due_end <= anchor_plus_7;
+        let functional_dept =
+            classify_functional_dept(&c.dept_code, &category, &assignee, &c.asset_title, &clean);
 
-        let item = ScheduleTaskItem {
+        let mut item = ScheduleTaskItem {
             citation_no: 0,
             asset_public_id: c.asset_public_id.clone(),
             title: c.asset_title.clone(),
@@ -1781,7 +1937,19 @@ pub fn extract_schedule_briefing(
             period_bucket,
             is_urgent,
             predecessor_links: Vec::new(),
+            functional_dept,
+            speed_score: 0,
+            accuracy_score: 0,
+            importance_score: 0,
+            quadrant: String::new(),
+            matrix_rationale: String::new(),
         };
+        let (sp, ac, imp, quad, rat) = compute_speed_accuracy_metrics(&item, &anchor, &clean);
+        item.speed_score = sp;
+        item.accuracy_score = ac;
+        item.importance_score = imp;
+        item.quadrant = quad;
+        item.matrix_rationale = rat;
 
         let is_closed = matches!(status.as_str(), "완료" | "보관" | "컨펌 완료/결과 정리");
         let is_handover = c.asset_title.contains("인수인계")
@@ -1877,6 +2045,11 @@ pub fn extract_schedule_briefing(
             }
         }
         task.predecessor_links = links;
+        if !task.predecessor_links.is_empty() && task.accuracy_score < 94 {
+            task.accuracy_score = (task.accuracy_score + 4).min(98);
+            task.importance_score =
+                (((task.speed_score as u16) * 52 + (task.accuracy_score as u16) * 48) / 100) as u8;
+        }
     }
 
     // Build WorkstreamChain summaries
@@ -1960,6 +2133,32 @@ pub fn extract_schedule_briefing(
             "선행 확인 완료".to_string()
         };
 
+        let mut span_start = String::new();
+        let mut span_end = String::new();
+        for item in pres.iter().chain(posts.iter()) {
+            for d in [&item.due_start, &item.due_end] {
+                if d.len() == 10 {
+                    if span_start.is_empty() || d < &span_start {
+                        span_start = d.clone();
+                    }
+                    if span_end.is_empty() || d > &span_end {
+                        span_end = d.clone();
+                    }
+                }
+            }
+        }
+        let functional_dept = posts
+            .first()
+            .or_else(|| pres.first())
+            .map(|t| t.functional_dept.clone())
+            .unwrap_or_else(|| "전략기획실".to_string());
+        let avg_importance = if posts.is_empty() {
+            50
+        } else {
+            let sum: u32 = posts.iter().map(|t| t.importance_score as u32).sum();
+            (sum / (posts.len() as u32)).min(99) as u8
+        };
+
         workstreams.push(WorkstreamChain {
             stream_id: format!("ws_{idx}"),
             stream_name: sname,
@@ -1973,6 +2172,10 @@ pub fn extract_schedule_briefing(
             post_summary,
             dependency_note,
             pre_milestones,
+            functional_dept,
+            span_start,
+            span_end,
+            avg_importance,
         });
     }
     workstreams.sort_by(|a, b| {
@@ -2317,5 +2520,11 @@ mod tests {
         let voucher_task = sched.upcoming_tasks.iter().find(|t| t.asset_public_id == "u160").unwrap();
         assert!(!voucher_task.summary_line.contains("기본 입력 항목"));
         assert!(voucher_task.action_items[0].contains("세부 작성 항목"));
+        assert!(voucher_task.speed_score >= 70 && voucher_task.accuracy_score >= 60);
+        assert_eq!(voucher_task.quadrant, "Q1_URGENT_PRECISE");
+        assert!(!voucher_task.functional_dept.is_empty());
+        let mfds_ws = sched.workstreams.iter().find(|w| w.stream_name == "식약처 제조업허가").unwrap();
+        assert_eq!(mfds_ws.span_start, "2026-12-28");
+        assert_eq!(mfds_ws.span_end, "2027-01-05");
     }
 }

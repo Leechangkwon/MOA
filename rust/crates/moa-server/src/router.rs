@@ -695,6 +695,10 @@ pub fn build_router(state: AppState) -> Router {
                     "/atlas/api/rag/runs/{id}/review-link",
                     patch(atlas_handlers::patch_atlas_rag_run_review_link),
                 )
+                .route(
+                    "/atlas/api/rag/runs/{id}/followup",
+                    post(atlas_handlers::post_atlas_rag_run_followup),
+                )
                 .with_state(state.clone())
                 .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
                 .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024)),

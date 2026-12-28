@@ -1,4 +1,7 @@
-/* MOA Data Atlas · AI-Curated 3-Tier / 4-Cut Interactive Dashboard */
+/* MOA Data Atlas · AI-Curated 3-Tier / 4-Cut Interactive Dashboard
+ * Includes Priority Ranking, Speed x Accuracy 4-Quadrant Matrix,
+ * Date-Based Project/Sub-Task Timeline, and In-Report AI Follow-up Q&A.
+ */
 
 .adash,
 :root[data-theme="light"] .adash {
@@ -56,7 +59,7 @@ body.adash-standalone {
 
 .adash {
   box-sizing: border-box;
-  width: min(1280px, 100%);
+  width: min(1320px, 100%);
   margin: 0 auto;
   padding: 16px;
   display: flex;
@@ -143,13 +146,13 @@ body.adash-standalone {
   cursor: pointer;
 }
 
-.adash-btn--primary {
+.adash .adash-btn--primary {
   background: var(--adash-brand);
   border-color: var(--adash-brand);
   color: var(--adash-brand-fg);
 }
 
-.adash-btn[aria-pressed="true"] {
+.adash .adash-btn[aria-pressed="true"] {
   background: var(--adash-brand-tint);
   border-color: var(--adash-brand);
   color: var(--adash-brand);
@@ -165,6 +168,16 @@ body.adash-standalone {
   font-weight: 600;
 }
 
+.adash-error {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--adash-miss);
+  background: var(--adash-miss-bg);
+  color: var(--adash-miss);
+  font-size: 13px;
+  font-weight: 600;
+}
+
 .adash-status {
   margin: 0;
   font-size: 13px;
@@ -172,6 +185,7 @@ body.adash-standalone {
   min-height: 20px;
 }
 
+/* Non-sticky collapsible filter deck */
 .adash-controls {
   position: static;
   display: flex;
@@ -185,6 +199,12 @@ body.adash-standalone {
   justify-content: space-between;
   align-items: center;
   gap: 8px;
+}
+
+.adash-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 
 .adash-controls__body {
@@ -221,7 +241,7 @@ body.adash-standalone {
   cursor: pointer;
 }
 
-.adash-pill-btn[aria-pressed="true"] {
+.adash .adash-pill-btn[aria-pressed="true"] {
   background: var(--adash-brand);
   border-color: var(--adash-brand);
   color: var(--adash-brand-fg);
@@ -332,6 +352,7 @@ body.adash-standalone {
   font-size: 13px;
 }
 
+/* Charts & 4-Quadrant Split */
 .adash-charts-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -340,6 +361,41 @@ body.adash-standalone {
 
 .adash-chart-card--wide {
   grid-column: 1 / -1;
+}
+
+.adash-quad-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(300px, 0.95fr);
+  gap: 14px;
+  align-items: start;
+  margin-top: 10px;
+}
+
+.adash-inspector-card {
+  border: 1px solid var(--adash-brand);
+  border-radius: 14px;
+  padding: 14px 16px;
+  background: var(--adash-surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.adash-score-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.adash-score-box {
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--adash-line);
+  background: var(--adash-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .adash-svg-wrap {
@@ -353,6 +409,10 @@ body.adash-standalone {
   min-width: 560px;
   height: auto;
   display: block;
+}
+
+.adash-svg--quad {
+  min-width: 520px;
 }
 
 .adash-svg-clickable {
@@ -370,11 +430,107 @@ body.adash-standalone {
   font-size: 11px;
 }
 
+/* Date-Based Project-Left Timeline Board */
+.adash-tl-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.adash-tl-shell {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+  border: 1px solid var(--adash-line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--adash-surface);
+}
+
+.adash-tl-left {
+  border-right: 1px solid var(--adash-line);
+  background: var(--adash-surface-2);
+  min-width: 0;
+}
+
+.adash-tl-left-head {
+  height: 44px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--adash-muted);
+  border-bottom: 1px solid var(--adash-line);
+}
+
+.adash-tl-row-btn {
+  width: 100%;
+  height: 48px;
+  min-height: 48px;
+  padding: 4px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--adash-line);
+  background: transparent;
+  color: var(--adash-fg);
+  font: inherit;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.adash-tl-row-btn--project {
+  background: var(--adash-brand-tint);
+  font-weight: 700;
+}
+
+.adash-tl-row-btn--sub {
+  padding-left: 20px;
+}
+
+.adash-tl-row-btn[aria-pressed="true"] {
+  outline: 2px solid var(--adash-brand);
+  outline-offset: -2px;
+}
+
+.adash-tl-row-title {
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.adash-tl-row-sub {
+  font-size: 11px;
+  color: var(--adash-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.adash-tl-right {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  min-width: 0;
+  background: var(--adash-surface);
+}
+
+.adash-tl-svg {
+  display: block;
+}
+
 .adash-flow-cards {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
   margin-top: 12px;
+  margin-bottom: 12px;
 }
 
 .adash-flow-card {
@@ -395,6 +551,7 @@ body.adash-standalone {
   font-size: 13px;
 }
 
+/* Task Cards, Checklist & Dept Domains */
 .adash-tier3-head {
   display: flex;
   flex-wrap: wrap;
@@ -538,6 +695,24 @@ body.adash-standalone {
   width: 100%;
 }
 
+/* Follow-up Q&A Section */
+.adash-followup-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.adash-followup-card {
+  border: 1px solid var(--adash-brand);
+  border-radius: 12px;
+  padding: 14px 16px;
+  background: var(--adash-surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .adash-badge {
   display: inline-flex;
   align-items: center;
@@ -585,6 +760,9 @@ body.adash-standalone {
     -webkit-overflow-scrolling: touch;
     padding-bottom: 4px;
   }
+  .adash-quad-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 960px) {
@@ -620,6 +798,9 @@ body.adash-standalone {
   }
   .adash-kpi__val {
     font-size: 18px;
+  }
+  .adash-tl-shell {
+    grid-template-columns: 158px minmax(0, 1fr);
   }
   .adash-actions .adash-btn {
     flex: 1 1 auto;

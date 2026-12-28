@@ -1288,6 +1288,39 @@ impl Database {
         .await?;
         Ok(res.rows_affected() > 0)
     }
+
+    pub async fn update_atlas_rag_run_result_json(
+        &self,
+        v: AtlasViewer,
+        public_id: Uuid,
+        result_json: &Value,
+    ) -> Result<bool, sqlx::Error> {
+        let res = sqlx::query(
+            "UPDATE public.atlas_rag_runs r \
+             SET result_json = $7 \
+             WHERE r.public_id = $6 \
+               AND ( \
+                CASE \
+                  WHEN r.used_reference_archive OR r.visibility = 'owner_only' THEN \
+                    (NOT $4 AND r.actor_user_id = $1 AND (NOT r.used_reference_archive OR $5)) \
+                  WHEN r.visibility = 'private' THEN \
+                    ((NOT $4 AND r.actor_user_id = $1) OR ($2 AND NOT $4)) \
+                  WHEN r.visibility = 'company' THEN true \
+                  ELSE false \
+                END \
+               )",
+        )
+        .bind(v.user_id)
+        .bind(v.is_admin)
+        .bind(v.team_id)
+        .bind(v.is_acting)
+        .bind(v.include_reference)
+        .bind(public_id)
+        .bind(result_json)
+        .execute(self.pool())
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]

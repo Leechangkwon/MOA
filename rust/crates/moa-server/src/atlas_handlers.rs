@@ -23,7 +23,7 @@ use moa_core::atlas_crypto::{
 use moa_core::atlas_deliverables::{
     apply_gemini_dashboard_overlay, build_adaptive_insight_and_kakao, build_curated_dashboard_spec,
     build_rag_four_slide_html, build_rag_interactive_dashboard_html, build_rag_xlsx_bytes,
-    format_krw_human, AtlasRagReportPayload,
+    format_krw_human, AtlasRagReportPayload, ReportFollowupEntry,
 };
 use moa_core::atlas_profiler::{extract_looker_studio_urls, CANONICAL_TOPICS};
 use moa_core::atlas_rag::{
@@ -2671,6 +2671,7 @@ async fn execute_atlas_rag_run(
         schedule: schedule_opt,
         dashboard: Some(dashboard),
         gemini_hint,
+        followups: Vec::new(),
         insight_markdown,
         kakao_summary,
         citations,
@@ -2960,16 +2961,294 @@ pub async fn get_atlas_rag_run_html(
 
     let css_href = moa_web::assets::asset_url(&state.config.public_assets_dir, "atlas-dashboard.css");
     let js_href = moa_web::assets::asset_url(&state.config.public_assets_dir, "atlas-dashboard.js");
+    let csrf = csrf_token(&sess.session_id, &state.config.app_secret);
     let html = build_rag_interactive_dashboard_html(
         &payload,
         &css_href,
         &js_href,
         viewer.include_reference,
+        &run.public_id.to_string(),
+        &csrf,
     );
     let mut res = no_store_html(StatusCode::OK, html);
     res.headers_mut()
         .insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(ATLAS_CSP));
     res
+}
+
+#[derive(Deserialize)]
+pub struct RagFollowupBody {
+    pub question: String,
+    pub focus_task_title: Option<String>,
+    pub focus_dept: Option<String>,
+    pub include_reference: Option<bool>,
+}
+
+pub async fn post_atlas_rag_run_followup(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Path(id_str): Path<String>,
+    Json(body): Json<RagFollowupBody>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "POST /atlas/api/rag/runs/{id}/followup",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) {
+        return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
+    }
+    let Ok(run_uid) = Uuid::parse_str(id_str.trim()) else {
+        return json_err(StatusCode::BAD_REQUEST, "올바르지 않은 실행 ID입니다");
+    };
+    let question = body.question.trim();
+    if question.is_empty() || question.chars().count() > 500 {
+        return json_err(StatusCode::BAD_REQUEST, "추가 질의는 1~500자여야 합니다");
+    }
+    let focus_title = body
+        .focus_task_title
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(160)
+        .collect::<String>();
+    let focus_dept = body
+        .focus_dept
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(64)
+        .collect::<String>();
+
+    let viewer = build_viewer(
+        &sess,
+        if body.include_reference.unwrap_or(false) {
+            Some("1")
+        } else {
+            Some("0")
+        },
+    );
+    let Ok(Some(run)) = state.db.get_atlas_rag_run(viewer, run_uid).await else {
+        return json_err(StatusCode::NOT_FOUND, "분석 보고서를 찾을 수 없거나 열람 권한이 없습니다");
+    };
+    let Ok(mut payload) = serde_json::from_value::<AtlasRagReportPayload>(run.result_json) else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "보고서 데이터 파싱 실패");
+    };
+
+    let combined_q = if focus_title.is_empty() {
+        question.to_string()
+    } else {
+        format!("{focus_title} {question}")
+    };
+    let intent = parse_atlas_query_intent(&combined_q, None, None);
+    let search_q = intent.keywords.join(" ");
+    let db_cands = state
+        .db
+        .fetch_rag_candidate_blocks(viewer, &search_q, intent.target_topic.as_deref(), None, 120)
+        .await
+        .unwrap_or_default();
+
+    let (gemini_key, _) = diagnose_atlas_gemini_status(&state).await;
+    let query_vec = if let Some(ref key) = gemini_key {
+        if db_cands.iter().any(|c| c.vec.is_some()) {
+            gemini_embed_batch(key, &[combined_q.clone()])
+                .await
+                .ok()
+                .and_then(|(_, mut vs)| vs.pop())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let core_cands: Vec<RagCandidateBlock> = db_cands
+        .into_iter()
+        .map(|c| RagCandidateBlock {
+            block_id: c.block_id,
+            asset_id: c.asset_id,
+            asset_public_id: c.asset_public_id.to_string(),
+            source_system: c.source_system,
+            asset_title: c.asset_title,
+            dept_code: c.dept_code,
+            folder_trail: c.folder_trail,
+            external_url: c.external_url,
+            is_reference_archive: c.is_reference_archive,
+            block_index: c.block_index,
+            block_kind: c.block_kind,
+            block_title: c.block_title,
+            location_label: c.location_label,
+            headers: json_str_array(&c.headers_json),
+            rows: json_str_matrix(&c.rows_json),
+            plain_text: c.plain_text,
+            period_months: c.period_months,
+            topic_tags: c.topic_tags,
+            embedding: c.vec,
+        })
+        .collect();
+    let citations = rank_hybrid_rrf(core_cands, &intent, query_vec.as_deref(), 8);
+
+    let mut prompt_ctx = String::new();
+    prompt_ctx.push_str(&format!("기존 보고서 제목: {}\n", payload.title));
+    if let Some(ref d) = payload.dashboard {
+        prompt_ctx.push_str(&format!("기존 핵심 요약: {}\n", d.executive_summary));
+    }
+    if !focus_title.is_empty() {
+        prompt_ctx.push_str(&format!("집중 대상 과업: {focus_title}\n"));
+    }
+    if !focus_dept.is_empty() {
+        prompt_ctx.push_str(&format!("선택 부서: {focus_dept}\n"));
+    }
+    if let Some(ref sched) = payload.schedule {
+        prompt_ctx.push_str("\n[기존 보고서 주요 과업 요약]\n");
+        for t in sched.upcoming_tasks.iter().take(15) {
+            if !focus_title.is_empty() && !t.title.contains(&focus_title) && !focus_title.contains(&t.title) && t.importance_score < 70 {
+                continue;
+            }
+            prompt_ctx.push_str(&format!(
+                "- {} [{} / {} / 중요도 {}] {} | 요약: {}\n",
+                t.due_raw, t.functional_dept, t.status, t.importance_score, t.title, t.summary_line
+            ));
+        }
+    }
+    prompt_ctx.push_str(&format!("\n사용자 추가 질의: {question}\n\n[새로 조회된 관련 원천 문서]\n"));
+    for c in citations.iter().take(6) {
+        prompt_ctx.push_str(&format!(
+            "[{}] {} ({} · {}):\n{}\n\n",
+            c.citation_no,
+            c.asset_title,
+            c.source_system,
+            c.location_label,
+            c.snippet.chars().take(1200).collect::<String>()
+        ));
+    }
+
+    let mut ai_mode = "deterministic".to_string();
+    let mut ai_model = "deterministic-sql-rust".to_string();
+    let mut answer_summary = if citations.is_empty() {
+        "추가 질의와 일치하는 원천 문서를 찾지 못했습니다. 과업명이나 부서 키워드를 구체화해 다시 질문해 주세요.".to_string()
+    } else {
+        format!(
+            "관련 원천 문서 {}건을 바탕으로 '{}'에 대한 핵심 근거를 정리했습니다.",
+            citations.len(),
+            question
+        )
+    };
+    let mut bullet_points: Vec<String> = citations
+        .iter()
+        .take(5)
+        .map(|c| {
+            let line = c
+                .snippet
+                .lines()
+                .map(str::trim)
+                .find(|l| l.chars().count() >= 10 && !l.starts_with('#') && !l.starts_with("---"))
+                .unwrap_or(&c.asset_title);
+            format!(
+                "[{}] {} — {}",
+                c.citation_no,
+                c.asset_title,
+                line.chars().take(140).collect::<String>()
+            )
+        })
+        .collect();
+    let mut action_recommendations: Vec<String> = Vec::new();
+
+    if let Some(ref key) = gemini_key {
+        let sys = "한국어 기업 전략·데이터 보고서 심층 분석가입니다. 기존 보고서 맥락과 새로 검색된 근거 문서 [1]~[6]만을 근거로 사용자의 추가 질의에 명확하고 실무적으로 답하세요. 절대 없는 날짜나 금액을 지어내지 말고 아래 JSON으로만 응답하세요:\n{\n  \"answer_summary\": \"질문에 대한 2~3문장 핵심 답변\",\n  \"bullet_points\": [\"근거 기반 세부 내용 1 [1]\", \"세부 내용 2 [2]\", \"세부 내용 3\"],\n  \"action_recommendations\": [\"즉시 실행/보고 권고안 1\", \"권고안 2\"]\n}";
+        if let Ok((used_model, val)) = gemini_synthesize_dashboard_json(key, sys, &prompt_ctx).await {
+            ai_mode = "gemini_hybrid".to_string();
+            ai_model = used_model;
+            if let Some(s) = val.get("answer_summary").and_then(|v| v.as_str()).map(str::trim) {
+                if !s.is_empty() {
+                    answer_summary = s.chars().take(800).collect();
+                }
+            }
+            if let Some(arr) = val.get("bullet_points").and_then(|v| v.as_array()) {
+                let pts: Vec<String> = arr
+                    .iter()
+                    .filter_map(|v| v.as_str().map(|s| s.trim().chars().take(240).collect::<String>()))
+                    .filter(|s| !s.is_empty())
+                    .take(8)
+                    .collect();
+                if !pts.is_empty() {
+                    bullet_points = pts;
+                }
+            }
+            if let Some(arr) = val.get("action_recommendations").and_then(|v| v.as_array()) {
+                action_recommendations = arr
+                    .iter()
+                    .filter_map(|v| v.as_str().map(|s| s.trim().chars().take(220).collect::<String>()))
+                    .filter(|s| !s.is_empty())
+                    .take(5)
+                    .collect();
+            }
+        }
+    }
+
+    let entry = ReportFollowupEntry {
+        id: Uuid::new_v4().to_string(),
+        created_at: chrono::Utc::now().to_rfc3339(),
+        question: question.to_string(),
+        focus_context: if !focus_title.is_empty() {
+            focus_title
+        } else {
+            focus_dept
+        },
+        answer_summary,
+        bullet_points,
+        action_recommendations,
+        citations,
+        ai_mode: ai_mode.clone(),
+        ai_model,
+    };
+
+    payload.followups.push(entry.clone());
+    if payload.followups.len() > 30 {
+        let excess = payload.followups.len() - 30;
+        payload.followups.drain(0..excess);
+    }
+    let updated_json = serde_json::to_value(&payload).unwrap_or_else(|_| json!({}));
+    if state
+        .db
+        .update_atlas_rag_run_result_json(viewer, run_uid, &updated_json)
+        .await
+        .is_err()
+    {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "추가 질의 결과 저장 실패");
+    }
+
+    write_atlas_audit(
+        &state,
+        &ctx,
+        &sess.user,
+        "atlas.rag.followup",
+        Some("atlas_rag_run"),
+        Some(run.id),
+        Some(&payload.title),
+        "allow",
+        Some(&json!({ "ai_mode": ai_mode, "citations": entry.citations.len() })),
+        &format!("데이터 지도 보고서 내 추가 질의 실행: {}", question.chars().take(60).collect::<String>()),
+    )
+    .await;
+
+    no_store_json(
+        StatusCode::OK,
+        json!({
+            "followup": entry,
+            "followups": payload.followups,
+        }),
+    )
 }
 
 #[derive(Deserialize)]

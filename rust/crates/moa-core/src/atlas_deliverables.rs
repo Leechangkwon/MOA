@@ -12,6 +12,20 @@ use crate::atlas_rag::{
     ScheduleBriefing,
 };
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ReportFollowupEntry {
+    pub id: String,
+    pub created_at: String,
+    pub question: String,
+    pub focus_context: String,
+    pub answer_summary: String,
+    pub bullet_points: Vec<String>,
+    pub action_recommendations: Vec<String>,
+    pub citations: Vec<RankedEvidence>,
+    pub ai_mode: String,
+    pub ai_model: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AtlasRagReportPayload {
     pub title: String,
@@ -27,6 +41,8 @@ pub struct AtlasRagReportPayload {
     pub dashboard: Option<AiCuratedDashboardSpec>,
     #[serde(default)]
     pub gemini_hint: String,
+    #[serde(default)]
+    pub followups: Vec<ReportFollowupEntry>,
     pub insight_markdown: String,
     pub kakao_summary: String,
     pub citations: Vec<RankedEvidence>,
@@ -949,10 +965,14 @@ pub fn build_rag_interactive_dashboard_html(
     css_href: &str,
     js_href: &str,
     include_ref: bool,
+    run_public_id: &str,
+    csrf_tok: &str,
 ) -> String {
     let title_esc = html_escape(&report.title);
     let css_esc = html_escape(css_href);
     let js_esc = html_escape(js_href);
+    let run_esc = html_escape(run_public_id);
+    let csrf_esc = html_escape(csrf_tok);
     let payload_json = serde_json::to_string(report).unwrap_or_else(|_| "{}".to_string());
     let payload_esc = html_escape(&payload_json);
     let headline_esc = report
@@ -978,7 +998,7 @@ pub fn build_rag_interactive_dashboard_html(
 <script src="{js_esc}" defer></script>
 </head>
 <body>
-<main id="atlas-dash-root" class="adash" data-include-ref="{ref_flag}">
+<main id="atlas-dash-root" class="adash" data-include-ref="{ref_flag}" data-run-id="{run_esc}" data-csrf="{csrf_esc}">
   <section class="adash-ssr-fallback">
     <p class="adash-kicker">MOA Data Atlas · AI Interactive Dashboard</p>
     <h1>{headline_esc}</h1>
@@ -1324,6 +1344,7 @@ mod tests {
             schedule: None,
             dashboard: None,
             gemini_hint: String::new(),
+            followups: Vec::new(),
             insight_markdown: md,
             kakao_summary: kakao,
             citations: vec![ev],
@@ -1389,6 +1410,7 @@ mod tests {
             schedule: Some(sched.clone()),
             dashboard: None,
             gemini_hint: String::new(),
+            followups: Vec::new(),
             insight_markdown: md,
             kakao_summary: kakao,
             citations: vec![],
@@ -1411,8 +1433,11 @@ mod tests {
             "/tbox/assets/atlas-dashboard.css",
             "/tbox/assets/atlas-dashboard.js",
             false,
+            "run-uuid-test",
+            "csrf-test",
         );
         assert!(dash_html.contains("id=\"atlas-dash-root\""));
+        assert!(dash_html.contains("data-run-id=\"run-uuid-test\""));
         assert!(dash_html.contains("id=\"atlas-dashboard-data\""));
         assert!(!dash_html.contains("<script>"));
     }

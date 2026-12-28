@@ -55,5 +55,6 @@ assert.ok(js.includes("format=review_static") && js.includes("MoaAtlasDashboard"
 assert.ok(js.includes("submitRagToReview") && js.includes('"private"'), "Review handoff must preserve private visibility");
 assert.ok(dashJs.includes("adash-theme-toggle") && dashJs.includes("adash-view-toggle") && dashJs.includes("adash-cut-btn"), "Dashboard theme, view, and 4-cut toggles must exist");
 assert.ok(dashJs.includes("renderSankeyChart") && dashJs.includes("renderScheduleSlopeChart") && dashJs.includes("renderHeatmapChart"), "Sankey, Slope, and Heatmap charts must exist");
+assert.ok(dashJs.includes("renderQuadrantMatrix") && dashJs.includes("renderImportanceRankingChart") && dashJs.includes("renderProjectTimeline") && dashJs.includes("submitFollowup"), "4-Quadrant Matrix, Priority Ranking, Project Timeline, and Follow-up must exist");
 
 console.log("ATLAS_UI_TESTS: ALL PASSED (0 XSS, 0 inline styles, IME & a11y verified)");

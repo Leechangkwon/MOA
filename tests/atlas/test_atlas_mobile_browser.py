@@ -311,14 +311,45 @@ def main():
                     dpage.locator(".adash-cut-btn").nth(0).click()
                     dpage.wait_for_timeout(150)
 
+                    # Verify 4-Quadrant dot click updates Task Inspector
+                    dots = dpage.locator(".adash-quad-dot")
+                    assert dots.count() > 0, f"[{label}] Expected quadrant scatter dots"
+                    if dots.count() > 1:
+                        dots.nth(1).click()
+                        dpage.wait_for_timeout(150)
+                    assert dpage.locator("#adash-task-inspector .adash-task-title").count() == 1
+
+                    # Verify Project Timeline 3-way separation modes + dept filter
+                    assert dpage.locator("#adash-timeline-section").count() == 1
+                    dpage.locator(".adash-tl-mode-btn").nth(1).click()
+                    dpage.wait_for_timeout(150)
+                    proj_only_rows = dpage.locator(".adash-tl-row-btn--project").count()
+                    assert proj_only_rows > 0, f"[{label}] Expected project master rows"
+                    dpage.locator(".adash-tl-mode-btn").nth(2).click()
+                    dpage.wait_for_timeout(150)
+                    assert dpage.locator(".adash-tl-row-btn").count() > 0
+                    dpage.locator(".adash-tl-mode-btn").nth(0).click()
+                    dpage.wait_for_timeout(150)
+
                     # Verify interactive filter pill click updates task count
                     before_cnt = dpage.locator(".adash-task-card").count()
-                    dpage.locator(".adash-pill-row").nth(1).locator(".adash-pill-btn").nth(1).click()
+                    dpage.locator('[data-filter-group="category"] .adash-pill-btn').nth(1).click()
                     dpage.wait_for_timeout(200)
                     after_cnt = dpage.locator(".adash-task-card").count()
                     assert after_cnt <= before_cnt and after_cnt > 0, f"Filter pill did not narrow tasks cleanly: {before_cnt} -> {after_cnt}"
-                    dpage.locator(".adash-pill-row").nth(1).locator(".adash-pill-btn").nth(0).click()
+                    dpage.locator('[data-filter-group="category"] .adash-pill-btn').nth(0).click()
                     dpage.wait_for_timeout(200)
+
+                    # Verify live In-Report AI Follow-up Query on galaxy_s23_light
+                    if label == "galaxy_s23_light":
+                        dpage.locator("#adash-followup-input").fill("1월 5일까지 최우선으로 처리할 산업바우처 항목만 간단히 요약해 줘")
+                        dpage.locator("#adash-followup-submit").click()
+                        dpage.wait_for_selector(".adash-followup-card", timeout=45000)
+                        assert dpage.locator(".adash-followup-card").count() >= 1
+                        # Reload page and confirm follow-up persisted in DB
+                        dpage.reload(wait_until="networkidle")
+                        dpage.wait_for_selector(".adash-followup-card", timeout=10000)
+                        assert dpage.locator(".adash-followup-card").count() >= 1
 
                     # Verify interactive to-do checkbox updates progress KPI
                     first_cb = dpage.locator(".adash-check-input").first
@@ -334,6 +365,15 @@ def main():
                         dpage.wait_for_timeout(200)
                         dpage.screenshot(path=str(SHOT_DIR / "atlas_dashboard_mobile_360_dark.png"), full_page=False)
                     dpage.close()
+
+                if label == "ipad_mini":
+                    dfold = ctx.new_page()
+                    rfold = dfold.goto(f"{BASE_LOCAL}/atlas/api/rag/runs/bfceca02-cd75-4da3-a9f4-2ca8d4a5ebb5/report.html", wait_until="networkidle")
+                    assert rfold and rfold.status == 200
+                    dfold.wait_for_selector("#adash-timeline-section", timeout=8000)
+                    assert_no_horizontal_overflow(dfold, "ipad_mini/run43_dashboard")
+                    dfold.screenshot(path=str(SHOT_DIR / "atlas_dashboard_fold_768.png"), full_page=False)
+                    dfold.close()
 
                 if label == "desktop_1440" and report_url_path:
                     # Also verify Run 43 (or latest schedule run) at 1440x900 including ?format=slides

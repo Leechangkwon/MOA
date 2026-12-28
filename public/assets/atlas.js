@@ -1273,6 +1273,8 @@
         window.MoaAtlasDashboard.mount(mountEl, rep, {
           inline: true,
           includeRef: state.includeReference,
+          runId: runId,
+          csrfToken: csrfToken,
           fullReportUrl: fullUrl,
           xlsxUrl: xlsxUrl,
           onOpenAsset: async function (uuid) {
