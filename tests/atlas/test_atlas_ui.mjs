@@ -51,8 +51,9 @@ assert.ok(dashCss.includes("@media print"), "atlas-dashboard.css print styles mu
 // 6. Phase 2 RAG tab, Gemini shortcut & deliverables checks
 assert.ok(js.includes('"#rag"') && js.includes("renderRagTab"), "Phase 2 RAG tab must exist");
 assert.ok(js.includes("atlas-open-gemini-dialog") && js.includes('openNewConnectionDialog("gemini")'), "Gemini API key 1-click shortcut must exist");
-assert.ok(js.includes("/export.xlsx") && js.includes("/report.html") && js.includes("format=slides"), "XLSX, interactive dashboard, and 4-slide HTML links must exist");
+assert.ok(js.includes("format=review_static") && js.includes("MoaAtlasDashboard"), "Review static format and inline MoaAtlasDashboard mount must exist");
 assert.ok(js.includes("submitRagToReview") && js.includes('"private"'), "Review handoff must preserve private visibility");
-assert.ok(dashJs.includes("adash-theme-toggle") && dashJs.includes("adash-view-toggle"), "Dashboard theme and summary/detail toggles must exist");
+assert.ok(dashJs.includes("adash-theme-toggle") && dashJs.includes("adash-view-toggle") && dashJs.includes("adash-cut-btn"), "Dashboard theme, view, and 4-cut toggles must exist");
+assert.ok(dashJs.includes("renderSankeyChart") && dashJs.includes("renderScheduleSlopeChart") && dashJs.includes("renderHeatmapChart"), "Sankey, Slope, and Heatmap charts must exist");
 
 console.log("ATLAS_UI_TESTS: ALL PASSED (0 XSS, 0 inline styles, IME & a11y verified)");

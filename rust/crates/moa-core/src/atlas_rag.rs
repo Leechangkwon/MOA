@@ -404,10 +404,11 @@ pub fn extract_embedded_gemini_key(raw: &str) -> Option<String> {
 }
 
 const GEMINI_SYNTH_MODELS: &[&str] = &[
-    "gemini-3.6-flash",
     "gemini-helium",
-    "gemini-4-neon",
-    "gemini-3.5-flash-lite",
+    "gemini-4-carbon",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
 ];
 
 fn extract_candidate_text(resp: &Value) -> String {
@@ -441,7 +442,7 @@ pub async fn gemini_synthesize_grounded_insight(
         let payload = json!({
             "systemInstruction": { "parts": [{ "text": system_prompt }] },
             "contents": [{ "role": "user", "parts": [{ "text": clean_prompt }] }],
-            "generationConfig": { "maxOutputTokens": 4096, "temperature": 0.2 }
+            "generationConfig": { "maxOutputTokens": 16384, "temperature": 0.2 }
         });
         let (status, resp) = gemini_post_json(api_key, &url, &payload).await?;
         if status == 404 {
@@ -472,7 +473,7 @@ pub async fn gemini_synthesize_dashboard_json(
             "systemInstruction": { "parts": [{ "text": system_prompt }] },
             "contents": [{ "role": "user", "parts": [{ "text": clean_prompt }] }],
             "generationConfig": {
-                "maxOutputTokens": 4096,
+                "maxOutputTokens": 16384,
                 "temperature": 0.15,
                 "responseMimeType": "application/json"
             }

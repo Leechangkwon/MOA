@@ -206,14 +206,17 @@ def main():
                     if w in (360, 390):
                         audit_touch_and_font(page, f"{label}/{tab_name}")
 
-                # Gemini modal & RAG flow on mobile
+                # Gemini / New Connector modal on mobile (works whether Gemini key is already active or not)
                 if label in ("galaxy_s23_light", "iphone_se"):
                     page.locator(".atlas-tab").nth(4).click()
-                    page.wait_for_selector("#atlas-open-gemini-dialog", timeout=8000)
-                    page.locator("#atlas-open-gemini-dialog").click()
+                    page.wait_for_timeout(400)
+                    if page.locator("#atlas-open-gemini-dialog").count() > 0:
+                        page.locator("#atlas-open-gemini-dialog").click()
+                    else:
+                        page.locator(".atlas-tab").nth(3).click()
+                        page.wait_for_selector("button:has-text('새 커넥터')", timeout=8000)
+                        page.locator("button:has-text('새 커넥터')").click()
                     page.wait_for_selector("dialog.atlas-dialog[open]", timeout=5000)
-                    sel_val = page.locator("dialog.atlas-dialog select.atlas-select").first.input_value()
-                    assert sel_val == "gemini", f"[{label}] Expected preset gemini, got {sel_val}"
                     dbox = page.locator("dialog.atlas-dialog").bounding_box()
                     assert dbox and dbox["x"] >= 0 and (dbox["x"] + dbox["width"]) <= w and dbox["height"] <= h, (
                         f"[{label}] Dialog exceeds viewport: {dbox} vs {w}x{h}"
@@ -228,12 +231,12 @@ def main():
                     q_input = page.locator('#atlas-app input[type="search"]').first
                     q_input.fill("25~26년 기공료 집계해서 보고해 줘")
                     page.locator('#atlas-app button:has-text("집계 · 인사이트 생성")').click()
-                    page.wait_for_selector('a:has-text("인터랙티브 AI 대시보드 열기")', timeout=15000)
-                    kpi_txt = page.locator(".atlas-kpis").nth(1).locator(".atlas-kpi__value").first.inner_text()
+                    page.wait_for_selector('a:has-text("전체화면 대시보드 열기")', timeout=45000)
+                    kpi_txt = page.locator(".adash-kpi__val").first.inner_text()
                     assert "원" in kpi_txt and kpi_txt.strip() != "0원", f"[{label}] Unexpected KPI: {kpi_txt}"
                     assert_no_horizontal_overflow(page, f"{label}/rag_result")
                     audit_touch_and_font(page, f"{label}/rag_result")
-                    href = page.locator('a:has-text("인터랙티브 AI 대시보드 열기")').get_attribute("href")
+                    href = page.locator('a:has-text("전체화면 대시보드 열기")').get_attribute("href")
                     assert href and "/atlas/api/rag/runs/" in href, f"Missing report.html href: {href}"
                     report_url_path = href
                     run_uid = href.split("/atlas/api/rag/runs/")[1].split("/")[0]
@@ -241,7 +244,7 @@ def main():
                     if label == "galaxy_s23_light":
                         page.screenshot(path=str(SHOT_DIR / "atlas_mobile_360_rag.png"), full_page=True)
 
-                    # Test Interactive Dashboard (default report.html) and 4-slide HTML (?format=slides)
+                    # Test Interactive Dashboard (both default and ?format=slides) and static 4-slide (?format=review_static)
                     rpage = ctx.new_page()
                     r_resp = rpage.goto(f"{BASE_LOCAL}{report_url_path}", wait_until="networkidle")
                     assert r_resp and r_resp.status == 200
@@ -251,7 +254,7 @@ def main():
 
                     spage = ctx.new_page()
                     sep = "&" if "?" in report_url_path else "?"
-                    s_resp = spage.goto(f"{BASE_LOCAL}{report_url_path}{sep}format=slides", wait_until="networkidle")
+                    s_resp = spage.goto(f"{BASE_LOCAL}{report_url_path}{sep}format=review_static", wait_until="networkidle")
                     assert s_resp and s_resp.status == 200
                     assert spage.locator("section.slide").count() == 4
                     assert_no_horizontal_overflow(spage, f"{label}/slides_html")
@@ -265,13 +268,14 @@ def main():
                     q_input = page.locator('#atlas-app input[type="search"]').first
                     q_input.fill("부서별 업무 현황 정리해 줘 특히 기획실의 1월 4일 이후의 일정이 중요해 그 이후의 일정에서, 이전 일정과 연관 되어 있다면 참고할 수 있게 정리해 줘")
                     page.locator('#atlas-app button:has-text("집계 · 인사이트 생성")').click()
-                    page.wait_for_selector('h3:has-text("예정 업무 · 연관 선행 일정")', timeout=15000)
+                    page.wait_for_selector('h2:has-text("생키 흐름도")', timeout=45000)
                     assert_no_horizontal_overflow(page, f"{label}/rag_schedule")
-                    # Ensure 2-char status badges do not squish vertically into 1-char-per-line
+                    # Ensure inline dashboard rendered Sankey, Heatmap, Slope, Comparison SVGs
+                    assert page.locator("#atlas-app svg.adash-svg").count() >= 4, f"[{label}] Expected >=4 inline chart SVGs"
                     squished = page.evaluate(
                         """() => {
                             const out = [];
-                            for (const b of document.querySelectorAll('span.atlas-badge.atlas-pill-nowrap')) {
+                            for (const b of document.querySelectorAll('.adash-badge')) {
                                 const r = b.getBoundingClientRect();
                                 if (r.height > 36) out.push({ text: b.innerText, h: Math.round(r.height) });
                             }
@@ -280,7 +284,7 @@ def main():
                     )
                     assert not squished, f"[{label}] Badge wrapped vertically: {squished}"
 
-                    sched_href = page.locator('a:has-text("인터랙티브 AI 대시보드 열기")').get_attribute("href")
+                    sched_href = page.locator('a:has-text("전체화면 대시보드 열기")').get_attribute("href")
                     sched_uid = sched_href.split("/atlas/api/rag/runs/")[1].split("/")[0]
                     created_runs.append(sched_uid)
 
@@ -290,15 +294,23 @@ def main():
                     d_resp = dpage.goto(f"{BASE_LOCAL}{sched_href}", wait_until="networkidle")
                     assert d_resp and d_resp.status == 200
                     dpage.wait_for_selector("#atlas-dash-root .adash-task-card", timeout=8000)
+                    assert dpage.locator("#atlas-dash-root svg.adash-svg").count() >= 4
                     assert_no_horizontal_overflow(dpage, f"{label}/schedule_dashboard")
+
+                    # Verify 4-cut quick-jump buttons work
+                    dpage.locator(".adash-cut-btn").nth(2).click()
+                    dpage.wait_for_timeout(150)
+                    assert dpage.locator("#atlas-dash-root svg.adash-svg").count() >= 4
+                    dpage.locator(".adash-cut-btn").nth(0).click()
+                    dpage.wait_for_timeout(150)
 
                     # Verify interactive filter pill click updates task count
                     before_cnt = dpage.locator(".adash-task-card").count()
-                    dpage.locator(".adash-pill-row .adash-pill-btn").nth(1).click()
+                    dpage.locator(".adash-pill-row").nth(1).locator(".adash-pill-btn").nth(1).click()
                     dpage.wait_for_timeout(200)
                     after_cnt = dpage.locator(".adash-task-card").count()
                     assert after_cnt <= before_cnt and after_cnt > 0, f"Filter pill did not narrow tasks cleanly: {before_cnt} -> {after_cnt}"
-                    dpage.locator(".adash-pill-row .adash-pill-btn").nth(0).click()
+                    dpage.locator(".adash-pill-row").nth(1).locator(".adash-pill-btn").nth(0).click()
                     dpage.wait_for_timeout(200)
 
                     # Verify interactive to-do checkbox updates progress KPI
@@ -315,6 +327,17 @@ def main():
                         dpage.wait_for_timeout(200)
                         dpage.screenshot(path=str(SHOT_DIR / "atlas_dashboard_mobile_360_dark.png"), full_page=False)
                     dpage.close()
+
+                if label == "desktop_1440" and report_url_path:
+                    # Also verify Run 43 (or latest schedule run) at 1440x900 including ?format=slides
+                    d1440 = ctx.new_page()
+                    r1440 = d1440.goto(f"{BASE_LOCAL}/atlas/api/rag/runs/bfceca02-cd75-4da3-a9f4-2ca8d4a5ebb5/report.html?format=slides", wait_until="networkidle")
+                    assert r1440 and r1440.status == 200
+                    d1440.wait_for_selector("#atlas-dash-root svg.adash-svg", timeout=8000)
+                    assert d1440.locator("#atlas-dash-root svg.adash-svg").count() >= 4
+                    assert_no_horizontal_overflow(d1440, "desktop_1440/run43_dashboard")
+                    d1440.screenshot(path=str(SHOT_DIR / "atlas_dashboard_desktop_1440.png"), full_page=True)
+                    d1440.close()
 
                 ctx.close()
                 print(f"MOBILE_VIEWPORT_OK: {label} ({w}x{h}, theme={theme})")

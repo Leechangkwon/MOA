@@ -228,8 +228,8 @@ pub async fn atlas_index_page(
         module: ShellModule::Atlas,
         cafe_area: false,
         palette_ver: None,
-        page_css: &["atlas.css"],
-        extra_defer_scripts: &["atlas.js"],
+        page_css: &["atlas.css", "atlas-dashboard.css"],
+        extra_defer_scripts: &["atlas-dashboard.js", "atlas.js"],
         page_kind: None,
         sidebar_projects: &[],
         sidebar_projects_more: false,
@@ -2252,14 +2252,14 @@ fn build_dept_domain_seed(
     sched_opt: Option<&ScheduleBriefing>,
 ) -> Vec<DeptDomainCard> {
     let mut cards: Vec<DeptDomainCard> = Vec::new();
-    let mut seen_assets_by_topic: std::collections::BTreeMap<&str, HashSet<i64>> =
+    let mut seen_assets_by_topic: std::collections::BTreeMap<&str, Vec<String>> =
         std::collections::BTreeMap::new();
     for c in cands {
         for tag in &c.topic_tags {
-            seen_assets_by_topic
-                .entry(tag.as_str())
-                .or_default()
-                .insert(c.asset_id);
+            let titles = seen_assets_by_topic.entry(tag.as_str()).or_default();
+            if !titles.iter().any(|t| t == &c.asset_title) {
+                titles.push(c.asset_title.clone());
+            }
         }
     }
 
@@ -2292,22 +2292,22 @@ fn build_dept_domain_seed(
         ("marketing", "마케팅 (광고비·DB 단가)", "일반 기획·협업"),
         ("hr_payroll", "인사·노무 (급여·포상·안전)", "대표님 결정요청"),
     ] {
-        let cnt = seen_assets_by_topic
-            .get(topic_key)
-            .map(|s| s.len())
-            .unwrap_or(0);
-        if cnt > 0 && !cards.iter().any(|c| c.domain_name.contains(label)) {
-            cards.push(DeptDomainCard {
-                domain_code: format!("topic_{topic_key}"),
-                domain_name: label.to_string(),
-                filter_category: filter_cat.to_string(),
-                status_badge: format!("연관 문서 {cnt}건"),
-                asset_count: cnt,
-                active_count: cnt,
-                urgent_count: 0,
-                current_focus: format!("{label} 관련 원천 문서 {cnt}건이 데이터 지도에 색인되어 있습니다."),
-                recent_or_past: "월별 정산·집계 및 인수인계 참고 자료 포함".to_string(),
-            });
+        if let Some(titles) = seen_assets_by_topic.get(topic_key) {
+            let cnt = titles.len();
+            if cnt > 0 && !cards.iter().any(|c| c.domain_name.contains(label)) {
+                let sample: Vec<String> = titles.iter().take(2).cloned().collect();
+                cards.push(DeptDomainCard {
+                    domain_code: format!("topic_{topic_key}"),
+                    domain_name: label.to_string(),
+                    filter_category: filter_cat.to_string(),
+                    status_badge: format!("연관 문서 {cnt}건"),
+                    asset_count: cnt,
+                    active_count: cnt,
+                    urgent_count: 0,
+                    current_focus: format!("주요 문서: {} 등 총 {cnt}건", sample.join(" · ")),
+                    recent_or_past: "월별 정산·집계 및 인수인계 참고 자료 포함".to_string(),
+                });
+            }
         }
     }
 
@@ -2615,7 +2615,7 @@ async fn execute_atlas_rag_run(
                 ));
             }
 
-            let sys_json = "한국어 기업 전략·데이터 대시보드 큐레이터입니다. 제공된 팩트(금액·날짜·과업명·근거번호)를 절대 임의로 변경하거나 창작하지 말고, 반드시 아래 JSON 스키마로만 응답하세요:\n{\n  \"headline\": \"한눈에 들어오는 1문장 핵심 제목\",\n  \"executive_summary\": \"대표/경영진 보고용 2~3문장 핵심 종합 요약\",\n  \"key_takeaways\": [\"실행 포인트 1\", \"실행 포인트 2\", \"리스크/확인 사항 3\"],\n  \"workstream_insights\": [{\"stream_name\": \"기존 갈래명과 정확히 일치\", \"pre_summary\": \"~1/3 선행 경과 요약\", \"post_summary\": \"1/4 이후 실행 방향\", \"dependency_note\": \"선행→후속 핵심 연계 포인트\"}],\n  \"dept_insights\": [{\"domain_code\": \"기존 domain_code\", \"status_badge\": \"짧은 상태\", \"current_focus\": \"현재 중점 업무 1문장\"}],\n  \"kakao_summary\": \"카톡 공유용 3~4줄 요약\"\n}";
+            let sys_json = "한국어 기업 전략·데이터 대시보드 큐레이터입니다. 제공된 팩트(금액·날짜·과업명·근거번호)를 절대 임의로 변경하거나 창작하지 말고, 반드시 아래 JSON 스키마로만 응답하세요:\n{\n  \"headline\": \"한눈에 들어오는 1문장 핵심 제목\",\n  \"executive_summary\": \"대표/경영진 보고용 2~3문장 핵심 종합 요약\",\n  \"key_takeaways\": [\"실행 포인트 1\", \"실행 포인트 2\", \"리스크/확인 사항 3\"],\n  \"workstream_insights\": [{\"stream_name\": \"기존 갈래명과 정확히 일치\", \"pre_summary\": \"~1/3 선행 경과 요약\", \"post_summary\": \"1/4 이후 실행 방향\", \"dependency_note\": \"선행→후속 핵심 연계 포인트\"}],\n  \"dept_insights\": [{\"domain_code\": \"기존 domain_code\", \"status_badge\": \"짧은 상태\", \"current_focus\": \"현재 중점 업무 1문장\"}],\n  \"task_curations\": [{\"title\": \"기존 과업명\", \"summary\": \"실무 핵심 실행 요약 1문장\"}],\n  \"kakao_summary\": \"카톡 공유용 3~4줄 요약\"\n}";
 
             if let Ok((used_model, llm_json)) =
                 gemini_synthesize_dashboard_json(key, sys_json, &prompt_ctx).await
@@ -2948,7 +2948,7 @@ pub async fn get_atlas_rag_run_html(
         ));
     }
 
-    if q.format.as_deref().map(str::trim) == Some("slides") {
+    if q.format.as_deref().map(str::trim) == Some("review_static") {
         let html = build_rag_four_slide_html(&payload);
         let mut res = no_store_html(StatusCode::OK, html);
         res.headers_mut().insert(

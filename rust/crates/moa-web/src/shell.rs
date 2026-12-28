@@ -967,6 +967,7 @@ fn is_allowed_page_css(rel: &str) -> bool {
             | "review.css"
             | "sql.css"
             | "atlas.css"
+            | "atlas-dashboard.css"
     )
 }
 

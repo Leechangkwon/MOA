@@ -903,6 +903,24 @@ pub fn apply_gemini_dashboard_overlay(
             *kakao_summary = kk.chars().take(500).collect();
         }
     }
+    if let Some(tc_arr) = llm_json.get("task_curations").and_then(|v| v.as_array()) {
+        if let Some(ref mut sched) = schedule_opt {
+            for tc in tc_arr {
+                let tname = tc.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let summ = tc.get("summary").and_then(|v| v.as_str()).unwrap_or("").trim();
+                if tname.is_empty() || summ.is_empty() {
+                    continue;
+                }
+                if let Some(task) = sched
+                    .upcoming_tasks
+                    .iter_mut()
+                    .find(|t| t.title == tname || t.title.contains(tname) || tname.contains(&t.title))
+                {
+                    task.summary_line = summ.chars().take(240).collect();
+                }
+            }
+        }
+    }
 
     let mut md = String::new();
     let _ = writeln!(md, "## {}", spec.headline);
@@ -1088,18 +1106,31 @@ pub fn build_rag_four_slide_html(report: &AtlasRagReportPayload) -> String {
 
         let mut task_rows = String::new();
         for t in sched.upcoming_tasks.iter().take(18) {
-            let act_txt = if t.action_items.is_empty() {
+            let act_txt = if !t.summary_line.is_empty() {
                 t.summary_line.as_str()
-            } else {
+            } else if !t.action_items.is_empty() {
                 t.action_items[0].as_str()
+            } else {
+                "-"
+            };
+            let pre_txt = if t.predecessor_links.is_empty() {
+                "-".to_string()
+            } else {
+                t.predecessor_links
+                    .iter()
+                    .take(2)
+                    .map(|p| format!("{} {}", p.due_end.get(5..).unwrap_or(&p.due_end), p.title))
+                    .collect::<Vec<_>>()
+                    .join(" · ")
             };
             let _ = write!(
                 task_rows,
-                "<tr><td>{}</td><td>{}</td><td>{}</td><td><strong>{}</strong></td><td>{}</td></tr>",
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td><strong>{}</strong></td><td>{}</td><td>{}</td></tr>",
                 html_escape(if t.due_raw.is_empty() { &t.due_end } else { &t.due_raw }),
                 html_escape(&t.category),
                 html_escape(if t.status.is_empty() { "예정" } else { &t.status }),
                 html_escape(&t.title),
+                html_escape(&pre_txt),
                 html_escape(act_txt),
             );
         }
@@ -1134,7 +1165,7 @@ pub fn build_rag_four_slide_html(report: &AtlasRagReportPayload) -> String {
             hd = sched.handover_docs.len(),
         );
         let s2 = format!(
-            r#"<section class="slide" data-label="Slide 2 · 주차별 마감 타임라인"><div class="kicker">Slide 2 · 업무 일정 로드맵</div><h2>마감 시기별 과업 분포 및 실행 목록</h2><svg viewBox="0 0 920 210" width="100%" height="210" role="img" aria-label="주차별 업무 일정 분포">{svg_bars}</svg><div class="tbl-wrap"><table><thead><tr><th>마감 기한</th><th>갈래</th><th>상태</th><th>과업명</th><th>핵심 할 일 / 요약</th></tr></thead><tbody>{task_rows}</tbody></table></div></section>"#
+            r#"<section class="slide" data-label="Slide 2 · 주차별 마감 타임라인"><div class="kicker">Slide 2 · 업무 일정 로드맵</div><h2>마감 시기별 과업 분포 및 선행·후속 실행 목록</h2><svg viewBox="0 0 920 210" width="100%" height="210" role="img" aria-label="주차별 업무 일정 분포">{svg_bars}</svg><div class="tbl-wrap"><table><thead><tr><th>마감 기한</th><th>갈래</th><th>상태</th><th>과업명</th><th>연관 선행 일정</th><th>핵심 내용</th></tr></thead><tbody>{task_rows}</tbody></table></div></section>"#
         );
         let s3 = format!(
             r#"<section class="slide" data-label="Slide 3 · 종합 브리핑 및 인수인계"><div class="kicker">Slide 3 · 인수인계 · 결정 대기 체크포인트</div><h2>업무 내용 종합 및 선행 확인 사항</h2><div>{badge_html}</div><div class="box">{insight_esc}</div></section>"#,

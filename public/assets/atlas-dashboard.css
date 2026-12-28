@@ -1,7 +1,7 @@
-/* MOA Data Atlas · AI-Curated 3-Tier Interactive Dashboard */
+/* MOA Data Atlas · AI-Curated 3-Tier / 4-Cut Interactive Dashboard */
 
-:root,
-:root[data-theme="light"] {
+.adash,
+:root[data-theme="light"] .adash {
   --adash-bg: #f1f5f9;
   --adash-surface: #ffffff;
   --adash-surface-2: #f8fafc;
@@ -23,7 +23,8 @@
   --adash-heat-4: #0f6a5c;
 }
 
-:root[data-theme="dark"] {
+:root[data-theme="dark"] .adash,
+.adash[data-adash-theme="dark"] {
   --adash-bg: #0b1220;
   --adash-surface: #111b2e;
   --adash-surface-2: #18253d;
@@ -45,21 +46,16 @@
   --adash-heat-4: #5eead4;
 }
 
-* {
-  box-sizing: border-box;
-}
-
-body {
+body.adash-standalone {
   margin: 0;
   background: var(--adash-bg);
   color: var(--adash-fg);
   font-family: "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
   line-height: 1.5;
-  word-break: keep-all;
-  font-variant-numeric: tabular-nums;
 }
 
 .adash {
+  box-sizing: border-box;
   width: min(1280px, 100%);
   margin: 0 auto;
   padding: 16px;
@@ -67,6 +63,19 @@ body {
   flex-direction: column;
   gap: 16px;
   min-width: 0;
+  color: var(--adash-fg);
+  word-break: keep-all;
+  font-variant-numeric: tabular-nums;
+}
+
+.adash--inline {
+  width: 100%;
+  padding: 0;
+  margin: 0;
+}
+
+.adash * {
+  box-sizing: border-box;
 }
 
 .adash-card {
@@ -95,7 +104,7 @@ body {
 
 .adash-title {
   margin: 0;
-  font-size: 22px;
+  font-size: 21px;
   line-height: 1.3;
   text-wrap: balance;
 }
@@ -113,10 +122,11 @@ body {
   align-items: center;
 }
 
-.adash-btn {
+.adash .adash-btn {
   min-height: 44px;
   min-width: 44px;
-  padding: 0 14px;
+  height: auto;
+  padding: 6px 14px;
   border-radius: 10px;
   border: 1px solid var(--adash-line);
   background: var(--adash-surface);
@@ -172,6 +182,11 @@ body {
   box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08);
 }
 
+.adash--inline .adash-controls {
+  position: static;
+  box-shadow: none;
+}
+
 .adash-pill-row {
   display: flex;
   flex-wrap: wrap;
@@ -179,10 +194,11 @@ body {
   align-items: center;
 }
 
-.adash-pill-btn {
+.adash .adash-pill-btn {
   min-height: 44px;
   min-width: 44px;
-  padding: 0 13px;
+  height: auto;
+  padding: 6px 13px;
   border-radius: 999px;
   border: 1px solid var(--adash-line);
   background: var(--adash-surface-2);
@@ -199,6 +215,10 @@ body {
   background: var(--adash-brand);
   border-color: var(--adash-brand);
   color: var(--adash-brand-fg);
+}
+
+.adash-cut-btn {
+  border-radius: 10px;
 }
 
 .adash-search-row {
@@ -221,7 +241,6 @@ body {
   font-size: 16px;
 }
 
-/* Tier 1: KPIs + Executive Brief + Dept/Domain Cards */
 .adash-kpis {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -253,13 +272,13 @@ body {
 
 .adash-kpi__bar {
   width: 100%;
-  height: 8px;
+  height: 10px;
   display: block;
 }
 
 .adash-brief-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
   gap: 14px;
 }
 
@@ -275,12 +294,20 @@ body {
   line-height: 1.6;
 }
 
-.adash-takeaways {
-  margin: 0;
-  padding-left: 18px;
+.adash-takeaway-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
+}
+
+.adash-takeaway-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--adash-surface-2);
+  border: 1px solid var(--adash-line);
   font-size: 13px;
 }
 
@@ -295,73 +322,6 @@ body {
   font-size: 13px;
 }
 
-.adash-domain-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.adash-domain-card {
-  text-align: left;
-  min-height: 44px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 14px;
-  border-radius: 12px;
-  border: 1px solid var(--adash-line);
-  background: var(--adash-surface);
-  color: var(--adash-fg);
-  font: inherit;
-  cursor: pointer;
-}
-
-.adash-domain-card[aria-pressed="true"] {
-  border-color: var(--adash-brand);
-  background: var(--adash-brand-tint);
-}
-
-.adash-domain-card__head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-}
-
-.adash-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px 9px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 700;
-  white-space: nowrap;
-  flex-shrink: 0;
-  border: 1px solid var(--adash-line);
-  background: var(--adash-surface-2);
-  color: var(--adash-fg);
-}
-
-.adash-badge--brand {
-  border-color: var(--adash-brand);
-  background: var(--adash-brand-tint);
-  color: var(--adash-brand);
-}
-
-.adash-badge--warn {
-  border-color: var(--adash-warn);
-  background: var(--adash-warn-bg);
-  color: var(--adash-warn);
-}
-
-.adash-badge--miss {
-  border-color: var(--adash-miss);
-  background: var(--adash-miss-bg);
-  color: var(--adash-miss);
-}
-
-/* Tier 2: Situational Interactive Charts */
 .adash-charts-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -425,13 +385,13 @@ body {
   font-size: 13px;
 }
 
-/* Tier 3: Filtered Interactive Detail Cards & Checklist */
 .adash-tier3-head {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 8px;
+  margin-bottom: 10px;
 }
 
 .adash-task-grid {
@@ -534,6 +494,72 @@ body {
   color: var(--adash-muted);
 }
 
+.adash-domain-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.adash-domain-card {
+  text-align: left;
+  min-height: 44px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--adash-line);
+  background: var(--adash-surface);
+  color: var(--adash-fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.adash-domain-card[aria-pressed="true"] {
+  border-color: var(--adash-brand);
+  background: var(--adash-brand-tint);
+}
+
+.adash-domain-card__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.adash-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid var(--adash-line);
+  background: var(--adash-surface-2);
+  color: var(--adash-fg);
+}
+
+.adash-badge--brand {
+  border-color: var(--adash-brand);
+  background: var(--adash-brand-tint);
+  color: var(--adash-brand);
+}
+
+.adash-badge--warn {
+  border-color: var(--adash-warn);
+  background: var(--adash-warn-bg);
+  color: var(--adash-warn);
+}
+
+.adash-badge--miss {
+  border-color: var(--adash-miss);
+  background: var(--adash-miss-bg);
+  color: var(--adash-miss);
+}
+
 .adash-empty {
   padding: 24px;
   text-align: center;
@@ -559,6 +585,9 @@ body {
   .adash {
     padding: 10px;
     gap: 12px;
+  }
+  .adash--inline {
+    padding: 0;
   }
   .adash-card {
     padding: 13px 14px;

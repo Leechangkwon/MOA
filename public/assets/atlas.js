@@ -181,7 +181,7 @@
     try {
       setStatus("4슬라이드 보고서를 문서 리뷰(/review/)로 상신하는 중…", false);
       const htmlRes = await fetch(
-        "/atlas/api/rag/runs/" + encodeURIComponent(runId) + "/report.html?format=slides&include_reference=" + refParam(),
+        "/atlas/api/rag/runs/" + encodeURIComponent(runId) + "/report.html?format=review_static&include_reference=" + refParam(),
         { credentials: "same-origin" }
       );
       if (!htmlRes.ok) throw new Error("보고서 HTML 생성 실패");
@@ -1253,235 +1253,39 @@
     if (state.ragResult && state.ragResult.report) {
       const resObj = state.ragResult;
       const rep = resObj.report;
-      const agg = rep.aggregation || {};
       const runId = resObj.run_public_id;
+      const fullUrl = "/atlas/api/rag/runs/" + encodeURIComponent(runId) + "/report.html?include_reference=" + refParam();
+      const xlsxUrl = "/atlas/api/rag/runs/" + encodeURIComponent(runId) + "/export.xlsx?include_reference=" + refParam();
 
-      const delivBar = el("div", "atlas-toolbar");
-      const copyBtn = el("button", "btn btn--quiet btn--small", "💬 카톡 3줄 보고 복사");
-      copyBtn.type = "button";
-      copyBtn.addEventListener("click", async function () {
-        try {
-          await navigator.clipboard.writeText(rep.kakao_summary || "");
-          setStatus("카톡 보고 요약이 클립보드에 복사되었습니다.", false);
-        } catch (_e) {
-          setStatus("아래 요약 상자에서 직접 복사하세요.", false);
-        }
-      });
-      const xlsxA = el("a", "btn btn--quiet btn--small", "📊 검증용 Excel(.xlsx) 다운로드");
-      xlsxA.href = "/atlas/api/rag/runs/" + encodeURIComponent(runId) + "/export.xlsx?include_reference=" + refParam();
-
-      const dashA = el("a", "btn btn--small", "📊 인터랙티브 AI 대시보드 열기");
-      dashA.href = "/atlas/api/rag/runs/" + encodeURIComponent(runId) + "/report.html?include_reference=" + refParam();
-      dashA.target = "_blank";
-      dashA.rel = "noopener noreferrer";
-
-      const slideA = el("a", "btn btn--quiet btn--small", "🖥 4슬라이드 인쇄본");
-      slideA.href = "/atlas/api/rag/runs/" + encodeURIComponent(runId) + "/report.html?format=slides&include_reference=" + refParam();
-      slideA.target = "_blank";
-      slideA.rel = "noopener noreferrer";
-
-      const revBtn = el("button", "btn btn--quiet btn--small", "📤 문서 리뷰(/review/)로 상신");
-      revBtn.type = "button";
-      revBtn.addEventListener("click", function () {
-        submitRagToReview(runId, rep, Boolean(resObj.used_reference_archive));
-      });
-
-      delivBar.appendChild(dashA);
-      delivBar.appendChild(copyBtn);
-      delivBar.appendChild(xlsxA);
-      delivBar.appendChild(slideA);
-      delivBar.appendChild(revBtn);
       if (resObj.review_doc_public_id) {
-        const revLink = el("a", "atlas-badge", "리뷰 보드 열기 ↗");
+        const revBar = el("div", "atlas-badges");
+        const revLink = el("a", "atlas-badge", "문서 리뷰 보드 열기 ↗");
         revLink.href = "/review/" + encodeURIComponent(resObj.review_doc_public_id);
         revLink.target = "_blank";
         revLink.rel = "noopener noreferrer";
-        delivBar.appendChild(revLink);
-      }
-      wrap.appendChild(delivBar);
-
-      const isScheduleMode = rep.report_mode === "schedule_briefing" && rep.schedule;
-      const isMetricMode = (agg.total_aligned_rows || 0) > 0;
-
-      const kpiGrid = el("div", "atlas-kpis");
-      if (isScheduleMode) {
-        const sched = rep.schedule;
-        const k1 = el("div", "atlas-kpi");
-        k1.appendChild(el("span", "atlas-kpi__label", "예정·진행 과업 (기준 " + (sched.anchor_date || "-") + ")"));
-        k1.appendChild(el("strong", "atlas-kpi__value", ((sched.upcoming_tasks || []).length) + "건"));
-        kpiGrid.appendChild(k1);
-
-        const k2 = el("div", "atlas-kpi");
-        k2.appendChild(el("span", "atlas-kpi__label", "첫 주 긴급 마감"));
-        k2.appendChild(el("strong", "atlas-kpi__value", (sched.first_week_count || 0) + "건"));
-        kpiGrid.appendChild(k2);
-
-        const k3 = el("div", "atlas-kpi");
-        k3.appendChild(el("span", "atlas-kpi__label", "미결·컨펌 대기 / 인수인계"));
-        k3.appendChild(el("strong", "atlas-kpi__value", ((sched.pending_decisions || []).length) + "건 / " + ((sched.handover_docs || []).length) + "건"));
-        kpiGrid.appendChild(k3);
-      } else if (isMetricMode) {
-        const k1 = el("div", "atlas-kpi");
-        k1.appendChild(el("span", "atlas-kpi__label", "확정 병합 합계 (" + (agg.metric_label || "-") + ")"));
-        k1.appendChild(el("strong", "atlas-kpi__value", formatKrw(agg.grand_total_krw || 0)));
-        kpiGrid.appendChild(k1);
-
-        const k2 = el("div", "atlas-kpi");
-        k2.appendChild(el("span", "atlas-kpi__label", "정렬 행 / 출처 수"));
-        k2.appendChild(el("strong", "atlas-kpi__value", (agg.total_aligned_rows || 0) + "행 / " + (rep.citations || []).length + "건"));
-        kpiGrid.appendChild(k2);
-
-        const k3 = el("div", "atlas-kpi");
-        k3.appendChild(el("span", "atlas-kpi__label", "요청 기간 미확보 공백"));
-        k3.appendChild(el("strong", "atlas-kpi__value", ((agg.missing_months || []).length) + "개월"));
-        kpiGrid.appendChild(k3);
-      } else {
-        const k1 = el("div", "atlas-kpi");
-        k1.appendChild(el("span", "atlas-kpi__label", "분석 유형"));
-        k1.appendChild(el("strong", "atlas-kpi__value", (rep.intent && rep.intent.target_label) || "문서 종합 요약"));
-        kpiGrid.appendChild(k1);
-
-        const k2 = el("div", "atlas-kpi");
-        k2.appendChild(el("span", "atlas-kpi__label", "참조 원천 문서"));
-        k2.appendChild(el("strong", "atlas-kpi__value", ((rep.citations || []).length) + "건"));
-        kpiGrid.appendChild(k2);
-
-        const k3 = el("div", "atlas-kpi");
-        k3.appendChild(el("span", "atlas-kpi__label", "사용 모델"));
-        k3.appendChild(el("strong", "atlas-kpi__value", rep.ai_model || "deterministic"));
-        kpiGrid.appendChild(k3);
+        revBar.appendChild(revLink);
+        wrap.appendChild(revBar);
       }
 
-      const k4 = el("div", "atlas-kpi");
-      k4.appendChild(el("span", "atlas-kpi__label", "실행 모드"));
-      k4.appendChild(el("strong", "atlas-kpi__value", rep.ai_mode === "gemini_hybrid" ? "Gemini 하이브리드" : "결정론적 분석"));
-      kpiGrid.appendChild(k4);
-      wrap.appendChild(kpiGrid);
-
-      const kakaoBox = el("pre", "atlas-pre", rep.kakao_summary || "");
-      wrap.appendChild(kakaoBox);
-
-      if (isMetricMode && (agg.missing_months || []).length > 0) {
-        const missBar = el("div", "atlas-badges");
-        missBar.appendChild(el("span", "atlas-badge atlas-badge--ref", "미확보 공백: " + agg.missing_months.join(", ")));
-        wrap.appendChild(missBar);
-      }
-
-      const insBox = el("pre", "atlas-pre", rep.insight_markdown || "");
-      wrap.appendChild(insBox);
-
-      const dash = rep.dashboard || {};
-      if ((dash.dept_domains || []).length > 0) {
-        wrap.appendChild(el("h3", "atlas-dept-card__title", "부서 · 업무 도메인 현황"));
-        const domGrid = el("div", "atlas-task-grid");
-        dash.dept_domains.slice(0, 6).forEach(function (d) {
-          const dc = el("article", "atlas-task-card");
-          const meta = el("div", "atlas-task-card__meta");
-          meta.appendChild(el("strong", "", d.domain_name));
-          meta.appendChild(el("span", "atlas-badge atlas-pill-nowrap", d.status_badge || (d.asset_count + "건")));
-          dc.appendChild(meta);
-          if (d.current_focus) dc.appendChild(el("p", "atlas-dept-card__summary", d.current_focus));
-          domGrid.appendChild(dc);
+      const mountEl = el("div", "adash adash--inline");
+      wrap.appendChild(mountEl);
+      if (window.MoaAtlasDashboard && typeof window.MoaAtlasDashboard.mount === "function") {
+        window.MoaAtlasDashboard.mount(mountEl, rep, {
+          inline: true,
+          includeRef: state.includeReference,
+          fullReportUrl: fullUrl,
+          xlsxUrl: xlsxUrl,
+          onOpenAsset: async function (uuid) {
+            state.tab = "explorer";
+            syncSidebarTabs();
+            await loadAssets();
+            await loadAssetDetail(uuid);
+          },
+          onSubmitReview: function () {
+            submitRagToReview(runId, rep, Boolean(resObj.used_reference_archive));
+          },
         });
-        wrap.appendChild(domGrid);
       }
-
-      if (isScheduleMode && ((rep.schedule.upcoming_tasks || []).length > 0)) {
-        wrap.appendChild(el("h3", "atlas-dept-card__title", "예정 업무 · 연관 선행 일정 (모바일 카드형)"));
-        const catSet = ["ALL"];
-        rep.schedule.upcoming_tasks.forEach(function (t) {
-          if (t.category && !catSet.includes(t.category)) catSet.push(t.category);
-        });
-        const filterRow = el("div", "atlas-badges");
-        catSet.forEach(function (cat) {
-          const fb = el("button", "btn btn--quiet btn--small atlas-pill-nowrap", cat === "ALL" ? "전체" : cat);
-          fb.type = "button";
-          fb.setAttribute("aria-pressed", state.ragScheduleCategoryFilter === cat ? "true" : "false");
-          fb.addEventListener("click", function () {
-            state.ragScheduleCategoryFilter = cat;
-            render();
-          });
-          filterRow.appendChild(fb);
-        });
-        wrap.appendChild(filterRow);
-
-        const taskGrid = el("div", "atlas-task-grid");
-        rep.schedule.upcoming_tasks
-          .filter(function (t) {
-            return state.ragScheduleCategoryFilter === "ALL" || t.category === state.ragScheduleCategoryFilter;
-          })
-          .forEach(function (t) {
-            const card = el("article", "atlas-task-card");
-            const meta = el("div", "atlas-task-card__meta");
-            meta.appendChild(el("span", "atlas-badge atlas-pill-nowrap", t.category || "기타"));
-            meta.appendChild(el("span", "atlas-badge atlas-pill-nowrap", t.status || "예정"));
-            meta.appendChild(el("span", "atlas-badge atlas-pill-nowrap", t.due_raw || t.due_end || "-"));
-            card.appendChild(meta);
-            card.appendChild(el("strong", "", t.title));
-            const actTxt = t.summary_line || ((t.action_items && t.action_items.length > 0) ? t.action_items[0] : "");
-            if (actTxt) card.appendChild(el("p", "atlas-dept-card__summary", actTxt));
-            if ((t.predecessor_links || []).length > 0) {
-              const preLine = t.predecessor_links
-                .map(function (p) { return (p.due_end ? p.due_end.slice(5) + " " : "") + p.title; })
-                .join(" · ");
-              card.appendChild(el("div", "atlas-pre-links", "🔗 이전 연관: " + preLine));
-            }
-            const openBtn = el("button", "btn btn--quiet btn--small", "원문 열기 ↗");
-            openBtn.type = "button";
-            openBtn.addEventListener("click", async function () {
-              state.tab = "explorer";
-              syncSidebarTabs();
-              await loadAssets();
-              await loadAssetDetail(t.asset_public_id);
-            });
-            card.appendChild(openBtn);
-            taskGrid.appendChild(card);
-          });
-        wrap.appendChild(taskGrid);
-      }
-
-      if ((agg.monthly_rollups || []).length > 0) {
-        const tw = el("div", "atlas-table-wrap");
-        const tbl = el("table", "atlas-data-table");
-        const thd = el("thead");
-        const htr = el("tr");
-        ["연월", "집계 금액(원)", "행수", "출처", "근거"].forEach(function (h) { htr.appendChild(el("th", "", h)); });
-        thd.appendChild(htr);
-        tbl.appendChild(thd);
-        const tb = el("tbody");
-        agg.monthly_rollups.forEach(function (m) {
-          const tr = el("tr");
-          tr.appendChild(el("td", "", m.month));
-          tr.appendChild(el("td", "", formatKrw(m.total_krw)));
-          tr.appendChild(el("td", "", m.row_count));
-          tr.appendChild(el("td", "", (m.sources || []).join(", ")));
-          tr.appendChild(el("td", "", (m.citation_nos || []).map(function (n) { return "[" + n + "]"; }).join(" ")));
-          tb.appendChild(tr);
-        });
-        tbl.appendChild(tb);
-        tw.appendChild(tbl);
-        wrap.appendChild(tw);
-      }
-
-      const citTitle = el("h3", "atlas-dept-card__title", "근거 출처 (클릭 시 인스펙터 열기)");
-      wrap.appendChild(citTitle);
-      const citList = el("div", "atlas-badges");
-      (rep.citations || []).forEach(function (c) {
-        const cb = el(
-          "button",
-          "btn btn--quiet btn--small",
-          "[" + c.citation_no + "] " + c.asset_title + " (" + c.source_system + ")"
-        );
-        cb.type = "button";
-        cb.addEventListener("click", async function () {
-          state.tab = "explorer";
-          syncSidebarTabs();
-          await loadAssets();
-          await loadAssetDetail(c.asset_public_id);
-        });
-        citList.appendChild(cb);
-      });
-      wrap.appendChild(citList);
     }
 
     if ((st.runs || []).length > 0) {
