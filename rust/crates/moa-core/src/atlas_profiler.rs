@@ -188,23 +188,28 @@ pub fn period_bounds(months: &[String]) -> (String, String) {
 
 pub fn classify_topics(text: &str) -> Vec<String> {
     let low = text.to_ascii_lowercase();
-    let mut tags = Vec::new();
+    let mut scored: Vec<(usize, usize, &'static str)> = Vec::new();
     let rules: &[(&str, &[&str])] = &[
         ("lab_fee", &["기공료", "기공비", "외주기공", "기공소", "기공물", "치과기공", "lab_fee", "dental_lab"]),
         ("revenue", &["매출", "수납", "실수납", "비급여", "급여매출", "진료수입", "일일마감", "월마감", "revenue"]),
-        ("material_cost", &["재료비", "의약품", "임플란트", "소모품", "발주", "재고", "단가", "material"]),
-        ("marketing", &["마케팅", "광고비", "매체비", "유입", "신환", "db단가", "cpa", "roas", "네이버", "메타"]),
+        ("material_cost", &["재료비", "의약품", "임플란트", "소모품", "발주", "재고", "재료단가", "매입단가", "구매단가", "material"]),
+        ("marketing", &["마케팅", "광고비", "매체비", "유입", "신환", "db단가", "db 단가", "리드", "cpa", "cpl", "cpc", "roas", "네이버", "메타"]),
         ("consult_crm", &["상담", "동의율", "치료계획", "미동의", "리콜", "노쇼", "예약", "consult"]),
         ("hr_payroll", &["인건비", "급여", "인사", "채용", "근태", "조직도", "연차", "payroll"]),
         ("finance_cash", &["손익", "영업이익", "ebitda", "자금일보", "현금흐름", "미수금", "세금계산서", "지출결의", "예산", "cash"]),
         ("handover_sop", &["인수인계", "매뉴얼", "프로세스", "가이드", "규정", "회의록", "업무분장", "handover"]),
     ];
-    for (tag, kws) in rules {
-        if kws.iter().any(|kw| text.contains(kw) || low.contains(kw)) {
-            tags.push((*tag).to_string());
+    for (idx, (tag, kws)) in rules.iter().enumerate() {
+        let hits = kws
+            .iter()
+            .filter(|kw| text.contains(**kw) || low.contains(**kw))
+            .count();
+        if hits > 0 {
+            scored.push((hits, idx, *tag));
         }
     }
-    tags
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    scored.into_iter().map(|(_, _, tag)| tag.to_string()).collect()
 }
 
 pub fn normalize_column_metric(col_name: &str) -> &'static str {
@@ -579,6 +584,10 @@ mod tests {
         assert!(p.period_months.contains(&"2025-03".to_string()));
         assert_eq!(p.columns[1].normalized_metric, "lab_fee");
         assert_eq!(p.columns[1].data_type, "number");
+        assert_eq!(
+            classify_topics("마케팅 광고비 및 DB 단가 정리").first().map(String::as_str),
+            Some("marketing")
+        );
     }
 
     #[test]

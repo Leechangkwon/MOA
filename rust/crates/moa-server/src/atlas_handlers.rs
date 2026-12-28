@@ -2271,6 +2271,14 @@ async fn execute_atlas_rag_run(
                         yr.covered_months_count
                     ));
                 }
+                for m in aggregation.monthly_rollups.iter().take(24) {
+                    prompt_ctx.push_str(&format!(
+                        "  * {}: {}원 ({}행)\n",
+                        m.month,
+                        m.total_krw,
+                        m.row_count
+                    ));
+                }
                 if !aggregation.missing_months.is_empty() {
                     prompt_ctx.push_str(&format!(
                         "- 미확보 공백 월: {}\n",
@@ -2281,12 +2289,12 @@ async fn execute_atlas_rag_run(
             prompt_ctx.push_str("\n근거 목록:\n");
             for c in citations.iter().take(8) {
                 prompt_ctx.push_str(&format!(
-                    "[{}] {} ({} · {}): {}\n",
+                    "[{}] {} ({} · {}):\n{}\n\n",
                     c.citation_no,
                     c.asset_title,
                     c.source_system,
                     c.location_label,
-                    c.snippet.chars().take(240).collect::<String>()
+                    c.snippet.chars().take(1800).collect::<String>()
                 ));
             }
             let sys = "한국어 기업 데이터 인사이트 분석가입니다. 확정 병합 합계 숫자를 절대 바꾸거나 새 숫자를 암산하지 마세요. 제공된 근거 [1], [2] 번호를 인용하여 핵심 결론, 연도별 비교, 누락 공백 점검 사항을 5~8줄 마크다운으로 간결히 작성하세요.";
@@ -2296,6 +2304,14 @@ async fn execute_atlas_rag_run(
                 ai_mode = "gemini_hybrid".to_string();
                 ai_model = used_model;
                 insight_markdown = format!("{llm_text}\n\n---\n{det_md}");
+                if let Ok(Some(conn)) = state.db.find_latest_atlas_gemini_connection().await {
+                    if conn.status == "ready" {
+                        let _ = state
+                            .db
+                            .update_atlas_connection_status(conn.id, "active", None, "", true)
+                            .await;
+                    }
+                }
             }
         }
     }

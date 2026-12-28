@@ -1160,19 +1160,29 @@
       statusBar.appendChild(keyBtn);
     }
     if (isAdmin && st.gemini_configured) {
-      const idxBtn = el("button", "btn btn--quiet btn--small", "벡터 임베딩 증분 색인 (40블록)");
+      const idxBtn = el("button", "btn btn--quiet btn--small", "✨ 미색인 블록 전체 임베딩 색인");
       idxBtn.type = "button";
       idxBtn.addEventListener("click", async function () {
         idxBtn.disabled = true;
+        idxBtn.setAttribute("aria-busy", "true");
+        let totalEmbedded = 0;
+        let totalSkipped = 0;
         try {
-          const r = await apiJson("/atlas/api/rag/embed-sync", {
-            method: "POST",
-            body: JSON.stringify({ batch_size: 40, include_reference: state.includeReference }),
-          });
-          setStatus("임베딩 색인 완료: " + r.embedded + "건 (민감제외 " + r.skipped_sensitive + "건)", false);
+          for (let i = 0; i < 30; i++) {
+            const r = await apiJson("/atlas/api/rag/embed-sync", {
+              method: "POST",
+              body: JSON.stringify({ batch_size: 40, include_reference: state.includeReference }),
+            });
+            totalEmbedded += Number(r.embedded || 0);
+            totalSkipped += Number(r.skipped_sensitive || 0);
+            setStatus("벡터 임베딩 색인 중… 누적 " + totalEmbedded + "건", false);
+            if (!r.embedded || r.embedded === 0) break;
+          }
+          setStatus("임베딩 색인 완료: 총 " + totalEmbedded + "건 (민감제외 " + totalSkipped + "건)", false);
           await loadRagStatus();
         } catch (err) {
           idxBtn.disabled = false;
+          idxBtn.removeAttribute("aria-busy");
           setStatus(err.message, true);
         }
       });

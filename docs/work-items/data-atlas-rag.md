@@ -38,7 +38,7 @@
 2. **보안 린트 (`bash /srv/moa/scripts/security_lint.sh`)**:
    - `/mnt/e/MOA` 및 `/srv/moa` 모두 **결과: 통과 (금지 패턴 0건)**
 3. **Rust 단위 테스트 (`cargo test`)**:
-   - `moa-core`: **56 passed; 0 failed** (`atlas_rag`, `atlas_deliverables` 포함)
+   - `moa-core`: **57 passed; 0 failed** (`atlas_rag` 노션 마크다운 파이프 표 파서·`atlas_deliverables` 포함)
    - `moa-db`: 컴파일 통과 (**0 failed**)
    - `moa-web`: **21 passed; 0 failed**
    - `moa-server`: **53 passed; 0 failed; 2 ignored** / `moa_cli`: **1 passed; 0 failed**
@@ -54,9 +54,13 @@
    - Galaxy S23 (`360x800` Light/Dark), iPhone SE (`375x667`), iPhone 14 (`390x844`), iPad Mini (`768x1024`), Desktop (`1440x900`) 전 5개 탭 및 HTTPS (`https://moa.qaredi.com/atlas/` `390x844`)에서 `scrollWidth <= innerWidth` (가로 넘침 0px) 확인
    - `#atlas-open-gemini-dialog` 탭 → `gemini` 프리셋 모달 뷰포트 내 정상 렌더링, `'25~'26년 기공료` RAG 실행(`65,000,000원`) 및 4슬라이드 HTML 보고서 모바일 반응형 확인
    - `360x800`·`390x844` 전 인터랙티브 요소 `44x44px` 이상, 입력 컨트롤 `16px` 이상 검증 (초기 검증에서 발견된 `.atlas-asset-item` 세로 수축 `26px` 현상은 `flex-shrink: 0; min-height: 44px;`로 즉시 수정 후 재검증 통과)
+6. **실제 운영 노션 163건 기반 RAG · Gemini 실연동 점검 (`2026-12-28`)**:
+   - 최초 등록(`id=2`, `provider=gemini`) 시 실행 `#15~#17`에서 실제 `gemini-3.6-flash` 호출(`gemini_hybrid`) 성공 확인. 다만 이후 `id=3`이 `provider=notion`으로 잘못 등록되어(`HTTP 401`) 사용자에게 `gemini` 재등록 안내 필요
+   - 점검 중 발견한 4가지 병목(노션 메타데이터 240자 절단, 노션 마크다운 파이프 표 미파싱, `"단가"` 키워드 오분류, `gemini-3.6-flash` 모델 순서) 즉시 수정 후 실서버 반영
+   - 수정 후 실데이터 163건 대상 라이브 검증: `"25~26년 기공료 집계해서 보고해 줘"` → `2025년 2,649,854,318원` + `2026년 434,216,616원` = `3,084,070,934원` (`46행`) 정확 합산, `"마케팅 광고비 및 DB 단가 정리"` → `마케팅 · DB` 정상 분류 확인
 
 ### 미검증 항목
-- 실제 회사 운영 Notion Integration Token · Google Workspace OAuth/Service Account · GCP BigQuery 실프로젝트 · Google Gemini API 키 등록 후 외부 API 실통신 왕복 테스트 (현재 서버 디스크/DB에 외부 키 미등록 상태; Dual Mode `deterministic` 및 단위 테스트로 커넥터/클라이언트 가드레일 검증 완료)
+- `Moaapi`를 `provider=gemini`로 재등록한 뒤 163블록 벡터 임베딩 전체 색인(`embed-sync`) 및 실제 회사 Notion / Google Workspace / BigQuery 자격증명 연동 왕복 테스트
 - 실물 휴대폰(물리 iOS Safari / Android 기기) 직접 터치·키보드 검증 (위 5번은 Headless Chrome 모바일 에뮬레이션으로 대체 검증함)
 
 ## 서버 적용 (Phase 2)

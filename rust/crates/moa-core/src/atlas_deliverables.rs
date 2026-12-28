@@ -609,6 +609,7 @@ mod tests {
             headers: vec!["월".to_string(), "기공료".to_string()],
             rows: vec![vec!["2025-05".to_string(), "5000000".to_string()]],
             snippet: String::new(),
+            full_text: String::new(),
             period_months: vec!["2025-05".to_string()],
             topic_tags: vec!["lab_fee".to_string()],
             rrf_score: 0.03,

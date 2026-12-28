@@ -69,6 +69,8 @@ pub struct RankedEvidence {
     pub headers: Vec<String>,
     pub rows: Vec<Vec<String>>,
     pub snippet: String,
+    #[serde(skip, default)]
+    pub full_text: String,
     pub period_months: Vec<String>,
     pub topic_tags: Vec<String>,
     pub rrf_score: f64,
@@ -224,7 +226,7 @@ pub async fn gemini_embed_batch(
     if texts.is_empty() {
         return Ok(("gemini-embedding-001".to_string(), Vec::new()));
     }
-    for model in ["gemini-embedding-001", "text-embedding-004"] {
+    for model in ["gemini-embedding-001", "gemini-embedding-2", "text-embedding-004"] {
         let url = format!(
             "https://generativelanguage.googleapis.com/v1beta/models/{model}:batchEmbedContents"
         );
@@ -235,14 +237,14 @@ pub async fn gemini_embed_batch(
                     "model": format!("models/{model}"),
                     "content": { "parts": [{ "text": redact_sensitive_for_llm(t).chars().take(4000).collect::<String>() }] }
                 });
-                if model == "gemini-embedding-001" {
+                if model.starts_with("gemini-embedding") {
                     req["outputDimensionality"] = json!(768);
                 }
                 req
             })
             .collect();
         let (status, resp) = gemini_post_json(api_key, &url, &json!({ "requests": requests })).await?;
-        if status == 404 {
+        if matches!(status, 404 | 400) {
             continue;
         }
         if status != 200 {
@@ -283,7 +285,7 @@ pub async fn gemini_synthesize_grounded_insight(
     user_prompt: &str,
 ) -> Result<(String, String), String> {
     let clean_prompt = redact_sensitive_for_llm(user_prompt);
-    for model in ["gemini-2.5-flash", "gemini-3.6-flash", "gemini-2.0-flash"] {
+    for model in ["gemini-3.6-flash", "gemini-2.5-flash", "gemini-2.0-flash"] {
         let url = format!(
             "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         );
@@ -491,7 +493,9 @@ pub fn rank_hybrid_rrf(
                 .count();
             lscore += (overlap.min(12) as f64) * 1.5;
         }
-        if intent.wants_aggregation && !c.headers.is_empty() && !c.rows.is_empty() {
+        if intent.wants_aggregation
+            && ((!c.headers.is_empty() && !c.rows.is_empty()) || has_markdown_pipe_table(&c.plain_text))
+        {
             lscore += 4.5;
         }
         lex_scores.push((idx, lscore));
@@ -535,7 +539,7 @@ pub fn rank_hybrid_rrf(
         .enumerate()
         .map(|(i, (idx, rrf, vsim))| {
             let c = &candidates[idx];
-            let snippet: String = c.plain_text.chars().take(320).collect();
+            let snippet: String = strip_notion_boilerplate(&c.plain_text).chars().take(2000).collect();
             RankedEvidence {
                 citation_no: i + 1,
                 block_id: c.block_id,
@@ -553,6 +557,7 @@ pub fn rank_hybrid_rrf(
                 headers: c.headers.clone(),
                 rows: c.rows.clone(),
                 snippet,
+                full_text: c.plain_text.clone(),
                 period_months: c.period_months.clone(),
                 topic_tags: c.topic_tags.clone(),
                 rrf_score: rrf,
@@ -562,14 +567,186 @@ pub fn rank_hybrid_rrf(
         .collect()
 }
 
+pub fn strip_notion_boilerplate(raw: &str) -> String {
+    raw.lines()
+        .filter(|line| {
+            let t = line.trim();
+            !t.starts_with("[소속 부서:")
+                && !t.starts_with("[수집 방식:")
+                && !t.starts_with("[원본 위치:")
+                && !t.starts_with("[원본 ID:")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
+fn clean_md_cell(raw: &str) -> String {
+    raw.trim()
+        .trim_matches('*')
+        .trim_matches('_')
+        .trim_matches('`')
+        .trim()
+        .to_string()
+}
+
+fn is_md_separator_line(line: &str) -> bool {
+    let t = line.trim();
+    t.starts_with('|')
+        && t.contains("---")
+        && t.chars().all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t'))
+}
+
+fn has_markdown_pipe_table(text: &str) -> bool {
+    let mut prev_pipe = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if prev_pipe && is_md_separator_line(t) {
+            return true;
+        }
+        prev_pipe = t.starts_with('|') && t.matches('|').count() >= 2;
+    }
+    false
+}
+
+fn parse_pipe_row(line: &str) -> Vec<String> {
+    let mut s = line.trim();
+    if let Some(rest) = s.strip_prefix('|') {
+        s = rest;
+    }
+    if let Some(rest) = s.strip_suffix('|') {
+        s = rest;
+    }
+    s.split('|').map(clean_md_cell).collect()
+}
+
+fn extract_markdown_pipe_tables(text: &str) -> Vec<(String, Vec<String>, Vec<Vec<String>>)> {
+    let mut out = Vec::new();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut current_section = String::new();
+    let mut i = 0usize;
+
+    while i < lines.len() {
+        let t = lines[i].trim();
+        if t.starts_with('#') {
+            current_section = t.trim_start_matches('#').trim().to_string();
+            i += 1;
+            continue;
+        }
+        if i + 1 < lines.len()
+            && t.starts_with('|')
+            && t.matches('|').count() >= 2
+            && is_md_separator_line(lines[i + 1])
+        {
+            let headers = parse_pipe_row(t);
+            let mut rows: Vec<Vec<String>> = Vec::new();
+            i += 2;
+            let mut non_table_streak = 0usize;
+            while i < lines.len() {
+                let rt = lines[i].trim();
+                if rt.starts_with('#') {
+                    break;
+                }
+                if rt.starts_with('|') && rt.matches('|').count() >= 2 {
+                    rows.push(parse_pipe_row(rt));
+                    non_table_streak = 0;
+                    i += 1;
+                } else if rt.is_empty() || rt.starts_with('▼') || rt.starts_with('▲') {
+                    i += 1;
+                } else {
+                    non_table_streak += 1;
+                    if non_table_streak >= 2 {
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            if headers.len() >= 2 && !rows.is_empty() {
+                out.push((current_section.clone(), headers, rows));
+            }
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+fn infer_default_year(ctx: &str) -> Option<u32> {
+    let mut years = BTreeSet::new();
+    let bytes = ctx.as_bytes();
+    for i in 0..bytes.len() {
+        if i + 4 <= bytes.len() && bytes[i..i + 4].iter().all(u8::is_ascii_digit) {
+            let prev_d = i > 0 && bytes[i - 1].is_ascii_digit();
+            let next_d = i + 4 < bytes.len() && bytes[i + 4].is_ascii_digit();
+            if !prev_d && !next_d {
+                if let Ok(s) = std::str::from_utf8(&bytes[i..i + 4]) {
+                    if let Ok(y) = s.parse::<u32>() {
+                        if (2023..=2029).contains(&y) {
+                            years.insert(y);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if years.len() == 1 {
+        years.into_iter().next()
+    } else {
+        None
+    }
+}
+
+fn parse_table_period_month(raw: &str, default_year: Option<u32>) -> Option<String> {
+    let clean = clean_md_cell(raw);
+    if clean.is_empty() {
+        return None;
+    }
+    let ms = extract_period_months(&clean);
+    if ms.len() == 1 {
+        return Some(ms[0].clone());
+    }
+    let no_bun = clean.trim_end_matches("분").trim();
+    if no_bun.len() == 4 && no_bun.bytes().all(|b| b.is_ascii_digit()) {
+        if let (Ok(yy), Ok(mm)) = (no_bun[..2].parse::<u32>(), no_bun[2..4].parse::<u32>()) {
+            if (24..=29).contains(&yy) && (1..=12).contains(&mm) {
+                return Some(format!("20{yy:02}-{mm:02}"));
+            }
+        }
+    }
+    if let Some(yr) = default_year {
+        if let Some(m_str) = clean.strip_suffix('월') {
+            let m_t = m_str.trim();
+            if !m_t.is_empty() && m_t.len() <= 2 && m_t.bytes().all(|b| b.is_ascii_digit()) {
+                if let Ok(mm) = m_t.parse::<u32>() {
+                    if (1..=12).contains(&mm) {
+                        return Some(format!("{yr:04}-{mm:02}"));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 fn parse_numeric_cell(raw: &str) -> Option<f64> {
-    let t = raw.trim();
-    if t.is_empty() || t.contains('%') {
+    let clean_outer = clean_md_cell(raw);
+    let t = clean_outer.split(" / ").next().unwrap_or("").trim();
+    if t.is_empty() || t.contains('%') || t.contains('▲') || t.contains('▼') || t.contains("대비") {
+        return None;
+    }
+    let has_currency = t.contains('원') || t.contains('만') || t.contains('억');
+    if !has_currency
+        && ["개", "건", "명", "치식", "일", "개월", "점", "배"]
+            .iter()
+            .any(|u| t.contains(u))
+    {
         return None;
     }
     let neg_paren = t.starts_with('(') && t.ends_with(')');
     let inner = if neg_paren { &t[1..t.len() - 1] } else { t };
-    let cleaned: String = inner
+    let normalized = inner.replace('\u{2212}', "-");
+    let cleaned: String = normalized
         .chars()
         .filter(|c| c.is_ascii_digit() || matches!(c, '.' | '-'))
         .collect();
@@ -595,23 +772,26 @@ fn unit_multiplier(label: &str) -> (i64, &'static str) {
 }
 
 fn is_summary_or_total_label(s: &str) -> bool {
-    let t = s.trim();
+    let t = clean_md_cell(s);
     let low = t.to_ascii_lowercase();
-    matches!(t, "합계" | "총계" | "소계" | "누계" | "평균" | "전체" | "계")
-        || matches!(low.as_str(), "total" | "subtotal" | "grand total" | "sum" | "avg")
+    matches!(
+        t.as_str(),
+        "합계" | "총계" | "소계" | "누계" | "평균" | "전체" | "계" | "상반기" | "하반기" | "연간" | "누적"
+    ) || matches!(low.as_str(), "total" | "subtotal" | "grand total" | "sum" | "avg")
         || t.starts_with("합계(")
         || t.starts_with("총계(")
 }
 
 fn is_period_header(h: &str) -> bool {
-    let low = h.to_ascii_lowercase();
-    h.contains("연월")
-        || h.contains("기준월")
-        || h.contains("정산월")
-        || h == "월"
-        || h.contains("일자")
-        || h.contains("날짜")
-        || h.contains("기간")
+    let clean = clean_md_cell(h);
+    let low = clean.to_ascii_lowercase();
+    clean.contains("연월")
+        || clean.contains("기준월")
+        || clean.contains("정산월")
+        || clean == "월"
+        || clean.contains("일자")
+        || clean.contains("날짜")
+        || clean.contains("기간")
         || low.contains("month")
         || low.contains("date")
         || low == "ym"
@@ -625,184 +805,229 @@ pub fn aggregate_cross_source_tables(
     let mut seen_dedup: BTreeSet<(String, String, String, i64)> = BTreeSet::new();
 
     for ev in evidences {
-        if ev.headers.is_empty() || ev.rows.is_empty() {
-            continue;
-        }
-
-        // Orientation A: Horizontal Wide Table (>= 2 headers parse as YYYY-MM)
-        let month_cols: Vec<(usize, String)> = ev
-            .headers
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, h)| {
-                if is_summary_or_total_label(h) {
-                    return None;
-                }
-                let ms = extract_period_months(h);
-                if ms.len() == 1 {
-                    Some((idx, ms[0].clone()))
+        let tables: Vec<(String, Vec<String>, Vec<Vec<String>>)> =
+            if !ev.headers.is_empty() && !ev.rows.is_empty() {
+                vec![(ev.location_label.clone(), ev.headers.clone(), ev.rows.clone())]
+            } else {
+                let src_text = if !ev.full_text.is_empty() {
+                    ev.full_text.as_str()
                 } else {
-                    None
-                }
-            })
-            .collect();
+                    ev.snippet.as_str()
+                };
+                extract_markdown_pipe_tables(src_text)
+            };
 
-        if month_cols.len() >= 2 {
-            let label_col = (0..ev.headers.len())
-                .find(|idx| !month_cols.iter().any(|(mc, _)| mc == idx))
-                .unwrap_or(0);
-            let table_ctx = format!("{} {} {}", ev.asset_title, ev.block_title, ev.location_label);
-            let title_matches_topic = intent
-                .target_topic
-                .as_deref()
-                .is_some_and(|tt| ev.topic_tags.iter().any(|t| t == tt) || classify_topics(&table_ctx).iter().any(|t| t == tt));
-            let (mult, ulabel) = unit_multiplier(&table_ctx);
+        for (sec_label, headers, rows) in tables {
+            if headers.is_empty() || rows.is_empty() {
+                continue;
+            }
+            let table_ctx = format!("{} {} {} {}", ev.asset_title, ev.block_title, ev.location_label, sec_label);
+            let default_year = infer_default_year(&table_ctx);
+            let loc_display = if sec_label.is_empty() {
+                ev.location_label.clone()
+            } else {
+                sec_label.clone()
+            };
 
-            for row in &ev.rows {
-                let row_label = row.get(label_col).map(|s| s.trim()).unwrap_or("");
-                if is_summary_or_total_label(row_label) {
-                    continue;
-                }
-                let row_matches_kw = intent.keywords.is_empty()
-                    || intent.keywords.iter().any(|k| row_label.contains(k));
-                if !title_matches_topic && !row_matches_kw {
-                    continue;
-                }
-                for (c_idx, ym) in &month_cols {
-                    if !intent.expected_months.is_empty() && !intent.expected_months.contains(ym) {
+            // Orientation A: Horizontal Wide Table (>= 2 headers parse as YYYY-MM or YYMM or 1월..12월)
+            let month_cols: Vec<(usize, String)> = headers
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, h)| {
+                    if is_summary_or_total_label(h) || h.contains("대비") || h.contains("증감") {
+                        return None;
+                    }
+                    parse_table_period_month(h, default_year).map(|ym| (idx, ym))
+                })
+                .collect();
+
+            if month_cols.len() >= 2 {
+                let label_col = (0..headers.len())
+                    .find(|idx| !month_cols.iter().any(|(mc, _)| mc == idx))
+                    .unwrap_or(0);
+                let title_matches_topic = intent
+                    .target_topic
+                    .as_deref()
+                    .is_some_and(|tt| ev.topic_tags.iter().any(|t| t == tt) || classify_topics(&table_ctx).iter().any(|t| t == tt));
+                let (mult, ulabel) = unit_multiplier(&table_ctx);
+                let any_row_matches_kw = !intent.keywords.is_empty()
+                    && rows.iter().any(|r| {
+                        let rl = r.get(label_col).map(|s| clean_md_cell(s)).unwrap_or_default();
+                        !is_summary_or_total_label(&rl) && intent.keywords.iter().any(|k| rl.contains(k))
+                    });
+
+                for row in &rows {
+                    let row_label = row.get(label_col).map(|s| clean_md_cell(s)).unwrap_or_default();
+                    if is_summary_or_total_label(&row_label) {
                         continue;
                     }
-                    let raw_val = row.get(*c_idx).map(|s| s.trim()).unwrap_or("");
-                    if let Some(num) = parse_numeric_cell(raw_val) {
-                        let krw = (num * (mult as f64)).round() as i64;
-                        let item_lbl = if row_label.is_empty() {
-                            ev.block_title.clone()
-                        } else {
-                            row_label.to_string()
-                        };
-                        let key = (ym.clone(), ev.source_system.clone(), item_lbl.clone(), krw);
-                        if seen_dedup.insert(key) {
-                            aligned.push(AlignedRow {
-                                month: ym.clone(),
-                                entity_or_item: item_lbl,
-                                raw_value: raw_val.to_string(),
-                                unit_label: ulabel.to_string(),
-                                amount_krw: krw,
-                                citation_no: ev.citation_no,
-                                asset_title: ev.asset_title.clone(),
-                                location_label: ev.location_label.clone(),
-                                source_system: ev.source_system.clone(),
-                            });
+                    let row_matches_kw = intent.keywords.is_empty()
+                        || intent.keywords.iter().any(|k| row_label.contains(k));
+                    if any_row_matches_kw {
+                        if !row_matches_kw {
+                            continue;
+                        }
+                    } else {
+                        if !title_matches_topic && !row_matches_kw {
+                            continue;
+                        }
+                        if let Some(ref tt) = intent.target_topic {
+                            let rtopics = classify_topics(&row_label);
+                            if !rtopics.is_empty() && !rtopics.iter().any(|t| t == tt) {
+                                continue;
+                            }
+                        }
+                    }
+                    for (c_idx, ym) in &month_cols {
+                        if !intent.expected_months.is_empty() && !intent.expected_months.contains(ym) {
+                            continue;
+                        }
+                        let raw_val = row.get(*c_idx).map(|s| s.trim()).unwrap_or("");
+                        if let Some(num) = parse_numeric_cell(raw_val) {
+                            let krw = (num * (mult as f64)).round() as i64;
+                            let item_lbl = if row_label.is_empty() {
+                                ev.block_title.clone()
+                            } else {
+                                row_label.clone()
+                            };
+                            let key = (ym.clone(), ev.source_system.clone(), item_lbl.clone(), krw);
+                            if seen_dedup.insert(key) {
+                                aligned.push(AlignedRow {
+                                    month: ym.clone(),
+                                    entity_or_item: item_lbl,
+                                    raw_value: raw_val.to_string(),
+                                    unit_label: ulabel.to_string(),
+                                    amount_krw: krw,
+                                    citation_no: ev.citation_no,
+                                    asset_title: ev.asset_title.clone(),
+                                    location_label: loc_display.clone(),
+                                    source_system: ev.source_system.clone(),
+                                });
+                            }
                         }
                     }
                 }
+                continue;
             }
-            continue;
-        }
 
-        // Orientation B: Vertical Table (Period column + Metric column)
-        let mut period_col: Option<usize> = ev.headers.iter().position(|h| is_period_header(h));
-        if period_col.is_none() {
-            for c_idx in 0..ev.headers.len() {
-                let sample_hits = ev
-                    .rows
-                    .iter()
-                    .take(10)
-                    .filter(|r| {
-                        r.get(c_idx)
-                            .map(|v| !extract_period_months(v).is_empty())
-                            .unwrap_or(false)
-                    })
-                    .count();
-                if sample_hits > 0 && sample_hits * 2 >= ev.rows.len().min(10) {
-                    period_col = Some(c_idx);
-                    break;
+            // Orientation B: Vertical Table (Period column + Metric column)
+            let mut period_col: Option<usize> = headers.iter().position(|h| is_period_header(h));
+            if period_col.is_none() {
+                for c_idx in 0..headers.len() {
+                    let sample_hits = rows
+                        .iter()
+                        .take(10)
+                        .filter(|r| {
+                            r.get(c_idx)
+                                .and_then(|v| parse_table_period_month(v, default_year))
+                                .is_some()
+                        })
+                        .count();
+                    if sample_hits > 0 && sample_hits * 2 >= rows.len().min(10) {
+                        period_col = Some(c_idx);
+                        break;
+                    }
                 }
             }
-        }
-        let Some(p_col) = period_col else {
-            continue;
-        };
-
-        let mut best_val_col: Option<(usize, i32)> = None;
-        for (c_idx, h) in ev.headers.iter().enumerate() {
-            if c_idx == p_col {
-                continue;
-            }
-            let h_low = h.to_ascii_lowercase();
-            if h.contains("건수") || h.contains("율") || h.contains('%') || h_low.contains("count") || h_low.contains("rate") {
-                continue;
-            }
-            let num_hits = ev
-                .rows
-                .iter()
-                .take(10)
-                .filter(|r| r.get(c_idx).and_then(|v| parse_numeric_cell(v)).is_some())
-                .count();
-            if num_hits == 0 {
-                continue;
-            }
-            let mut score = 1i32;
-            for kw in &intent.keywords {
-                if h.contains(kw) || h_low.contains(&kw.to_ascii_lowercase()) {
-                    score += 10;
-                }
-            }
-            if h.contains("금액") || h.contains("합계") || h.contains("원") || h.contains("료") || h.contains("비") || h.contains("매출") {
-                score += 4;
-            }
-            if best_val_col.map(|(_, bs)| score > bs).unwrap_or(true) {
-                best_val_col = Some((c_idx, score));
-            }
-        }
-        let Some((v_col, _)) = best_val_col else {
-            continue;
-        };
-
-        let label_col = (0..ev.headers.len()).find(|&idx| idx != p_col && idx != v_col);
-        let unit_ctx = format!("{} {} {}", ev.headers[v_col], ev.block_title, ev.asset_title);
-        let (mult, ulabel) = unit_multiplier(&unit_ctx);
-
-        for row in &ev.rows {
-            let p_raw = row.get(p_col).map(|s| s.trim()).unwrap_or("");
-            if is_summary_or_total_label(p_raw) {
-                continue;
-            }
-            let lbl_raw = label_col
-                .and_then(|lc| row.get(lc))
-                .map(|s| s.trim())
-                .unwrap_or("");
-            if is_summary_or_total_label(lbl_raw) {
-                continue;
-            }
-            let ms = extract_period_months(p_raw);
-            let Some(ym) = ms.first().cloned() else {
+            let Some(p_col) = period_col else {
                 continue;
             };
-            if !intent.expected_months.is_empty() && !intent.expected_months.contains(&ym) {
-                continue;
+
+            let mut best_val_col: Option<(usize, i32)> = None;
+            for (c_idx, h) in headers.iter().enumerate() {
+                if c_idx == p_col {
+                    continue;
+                }
+                let h_clean = clean_md_cell(h);
+                let h_low = h_clean.to_ascii_lowercase();
+                if [
+                    "건수", "개수", "치식", "(개)", "(건)", "(명)", "수량", "율", "%",
+                    "집계치", "제작현황표", "구성", "비고", "근거", "대비", "증감", "count", "rate",
+                ]
+                .iter()
+                .any(|ban| h_clean.contains(ban) || h_low.contains(ban))
+                {
+                    continue;
+                }
+                let kw_hit = intent
+                    .keywords
+                    .iter()
+                    .any(|kw| h_clean.contains(kw) || h_low.contains(&kw.to_ascii_lowercase()));
+                let fin_marker = ["원", "금액", "합계", "매출", "수납", "기공", "광고", "비용", "지급", "정산", "단가"]
+                    .iter()
+                    .any(|m| h_clean.contains(m));
+                if intent.target_topic.is_some() && !kw_hit && !fin_marker {
+                    continue;
+                }
+                let num_hits = rows
+                    .iter()
+                    .take(10)
+                    .filter(|r| r.get(c_idx).and_then(|v| parse_numeric_cell(v)).is_some())
+                    .count();
+                if num_hits == 0 {
+                    continue;
+                }
+                let mut score = 1i32;
+                if kw_hit {
+                    score += 10;
+                }
+                if fin_marker {
+                    score += 4;
+                }
+                if best_val_col.map(|(_, bs)| score > bs).unwrap_or(true) {
+                    best_val_col = Some((c_idx, score));
+                }
             }
-            let raw_val = row.get(v_col).map(|s| s.trim()).unwrap_or("");
-            if let Some(num) = parse_numeric_cell(raw_val) {
-                let krw = (num * (mult as f64)).round() as i64;
-                let item_lbl = if !lbl_raw.is_empty() {
-                    lbl_raw.to_string()
-                } else {
-                    ev.block_title.clone()
+            let Some((v_col, _)) = best_val_col else {
+                continue;
+            };
+
+            let label_col = (0..headers.len()).find(|&idx| idx != p_col && idx != v_col);
+            let unit_ctx = format!("{} {} {} {}", headers[v_col], ev.block_title, ev.asset_title, sec_label);
+            let (mult, ulabel) = unit_multiplier(&unit_ctx);
+
+            for row in &rows {
+                let p_raw = row.get(p_col).map(|s| clean_md_cell(s)).unwrap_or_default();
+                if is_summary_or_total_label(&p_raw) {
+                    continue;
+                }
+                let lbl_raw = label_col
+                    .and_then(|lc| row.get(lc))
+                    .map(|s| clean_md_cell(s))
+                    .unwrap_or_default();
+                if is_summary_or_total_label(&lbl_raw) {
+                    continue;
+                }
+                let Some(ym) = parse_table_period_month(&p_raw, default_year) else {
+                    continue;
                 };
-                let key = (ym.clone(), ev.source_system.clone(), item_lbl.clone(), krw);
-                if seen_dedup.insert(key) {
-                    aligned.push(AlignedRow {
-                        month: ym,
-                        entity_or_item: item_lbl,
-                        raw_value: raw_val.to_string(),
-                        unit_label: ulabel.to_string(),
-                        amount_krw: krw,
-                        citation_no: ev.citation_no,
-                        asset_title: ev.asset_title.clone(),
-                        location_label: ev.location_label.clone(),
-                        source_system: ev.source_system.clone(),
-                    });
+                if !intent.expected_months.is_empty() && !intent.expected_months.contains(&ym) {
+                    continue;
+                }
+                let raw_val = row.get(v_col).map(|s| s.trim()).unwrap_or("");
+                if let Some(num) = parse_numeric_cell(raw_val) {
+                    let krw = (num * (mult as f64)).round() as i64;
+                    let item_lbl = if !lbl_raw.is_empty() {
+                        lbl_raw
+                    } else if !sec_label.is_empty() {
+                        sec_label.clone()
+                    } else {
+                        ev.block_title.clone()
+                    };
+                    let key = (ym.clone(), ev.source_system.clone(), item_lbl.clone(), krw);
+                    if seen_dedup.insert(key) {
+                        aligned.push(AlignedRow {
+                            month: ym,
+                            entity_or_item: item_lbl,
+                            raw_value: raw_val.to_string(),
+                            unit_label: ulabel.to_string(),
+                            amount_krw: krw,
+                            citation_no: ev.citation_no,
+                            asset_title: ev.asset_title.clone(),
+                            location_label: loc_display.clone(),
+                            source_system: ev.source_system.clone(),
+                        });
+                    }
                 }
             }
         }
@@ -945,6 +1170,7 @@ mod tests {
                 vec!["합계".to_string(), "".to_string(), "2,750".to_string()],
             ],
             snippet: String::new(),
+            full_text: String::new(),
             period_months: vec!["2025-03".to_string(), "2025-04".to_string()],
             topic_tags: vec!["lab_fee".to_string()],
             rrf_score: 0.03,
@@ -970,6 +1196,7 @@ mod tests {
                 vec!["총계".to_string(), "18,000,000".to_string(), "19,500,000".to_string()],
             ],
             snippet: String::new(),
+            full_text: String::new(),
             period_months: vec!["2026-01".to_string(), "2026-02".to_string()],
             topic_tags: vec!["lab_fee".to_string()],
             rrf_score: 0.029,
@@ -983,5 +1210,67 @@ mod tests {
         assert_eq!(merged.annual_rollups[1].total_krw, 37_500_000);
         assert_eq!(merged.missing_months.len(), 20);
         assert!(merged.missing_months.contains(&"2025-01".to_string()));
+    }
+
+    #[test]
+    fn parses_real_notion_markdown_pipe_tables_2025_and_2611() {
+        let intent = parse_atlas_query_intent("25~26년 기공료 집계해서 보고해 줘", None, None);
+        let md_2025 = "[소속 부서: 전략기획본부]\n## 월별 기공료·치식\n| 월 | 기공료(원) | 치식(개) | 구성 |\n| --- | --- | --- | --- |\n| 1월 | 182,547,466 | 2,057 | 본기공소 |\n| 2월 | 262,077,120 | 2,688 | 본기공소 |\n| **계** | **2,649,854,318** | **29,958** | |\n";
+        let md_2611 = "## 2. 전월(2610)과 비교\n| 구분 | 2611 | 2610 | 전월 대비 증감 |\n| --- | --- | --- | --- |\n| **본기공소 의뢰 기공료** | **130,015,000원** | 145,085,000원 | ▼10.4%_0.15억 |\n| 제로네이트 | 123,400,000원 / 1,482개 | 136,100,000원 / 1,608개 | ▼9.3%_0.13억 |\n| **제로랩 기공료 (별도 지급)** | **25,900,000원 / 259개** | 52,900,000원 / 529개 | ▼51.0%_0.27억 |\n## 3. 줄어든 이유\n| 구분 | 2611 | 2610 | 전월 대비 증감 |\n| --- | --- | --- | --- |\n| 총매출 (VAT 포함) | 1,237,381,100원 | 1,480,446,590원 | ▼16.4%_2.43억 |\n";
+
+        let ev1 = RankedEvidence {
+            citation_no: 1,
+            block_id: 201,
+            asset_public_id: "n1".to_string(),
+            source_system: "notion_page".to_string(),
+            asset_title: "2025년 제로네이트 치식·기공료 (월별·연간)".to_string(),
+            dept_code: "strategy".to_string(),
+            folder_trail: "Notion".to_string(),
+            external_url: String::new(),
+            is_reference_archive: false,
+            block_index: 0,
+            block_kind: "notion_section".to_string(),
+            block_title: "Notion 본문".to_string(),
+            location_label: "Notion 본문".to_string(),
+            headers: vec![],
+            rows: vec![],
+            snippet: strip_notion_boilerplate(md_2025),
+            full_text: md_2025.to_string(),
+            period_months: vec![],
+            topic_tags: vec!["lab_fee".to_string()],
+            rrf_score: 0.03,
+            vec_sim: None,
+        };
+        let ev2 = RankedEvidence {
+            citation_no: 2,
+            block_id: 202,
+            asset_public_id: "n2".to_string(),
+            source_system: "notion_page".to_string(),
+            asset_title: "2611 기공료 내역".to_string(),
+            dept_code: "strategy".to_string(),
+            folder_trail: "Notion".to_string(),
+            external_url: String::new(),
+            is_reference_archive: false,
+            block_index: 0,
+            block_kind: "notion_section".to_string(),
+            block_title: "Notion 본문".to_string(),
+            location_label: "Notion 본문".to_string(),
+            headers: vec![],
+            rows: vec![],
+            snippet: strip_notion_boilerplate(md_2611),
+            full_text: md_2611.to_string(),
+            period_months: vec![],
+            topic_tags: vec!["lab_fee".to_string()],
+            rrf_score: 0.029,
+            vec_sim: None,
+        };
+
+        let merged = aggregate_cross_source_tables(&intent, &[ev1, ev2]);
+        // 2025: 182,547,466 + 262,077,120 = 444,624,586 (**계** skipped)
+        // 2026: 130,015,000 + 25,900,000 (2611) + 145,085,000 + 52,900,000 (2610) = 353,900,000
+        assert_eq!(merged.grand_total_krw, 444_624_586 + 353_900_000);
+        assert_eq!(merged.annual_rollups.len(), 2);
+        assert_eq!(merged.annual_rollups[0].total_krw, 444_624_586);
+        assert_eq!(merged.annual_rollups[1].total_krw, 353_900_000);
     }
 }
