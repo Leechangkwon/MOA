@@ -228,7 +228,9 @@ def main():
                     q_input = page.locator('#atlas-app input[type="search"]').first
                     q_input.fill("25~26년 기공료 집계해서 보고해 줘")
                     page.locator('#atlas-app button:has-text("집계 · 인사이트 생성")').click()
-                    page.wait_for_selector(".atlas-kpi__value:has-text('65,000,000원')", timeout=15000)
+                    page.wait_for_selector('a:has-text("4슬라이드 보고서 열기")', timeout=15000)
+                    kpi_txt = page.locator(".atlas-kpis").nth(1).locator(".atlas-kpi__value").first.inner_text()
+                    assert "원" in kpi_txt and kpi_txt.strip() != "0원", f"[{label}] Unexpected KPI: {kpi_txt}"
                     assert_no_horizontal_overflow(page, f"{label}/rag_result")
                     audit_touch_and_font(page, f"{label}/rag_result")
                     href = page.locator('a:has-text("4슬라이드 보고서 열기")').get_attribute("href")

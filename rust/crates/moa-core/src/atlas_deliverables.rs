@@ -7,15 +7,19 @@ use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::atlas_rag::{MergedAggregation, RagQueryIntent, RankedEvidence};
+use crate::atlas_rag::{MergedAggregation, RagQueryIntent, RankedEvidence, ScheduleBriefing};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AtlasRagReportPayload {
     pub title: String,
     pub ai_mode: String,
     pub ai_model: String,
+    #[serde(default)]
+    pub report_mode: String,
     pub intent: RagQueryIntent,
     pub aggregation: MergedAggregation,
+    #[serde(default)]
+    pub schedule: Option<ScheduleBriefing>,
     pub insight_markdown: String,
     pub kakao_summary: String,
     pub citations: Vec<RankedEvidence>,
@@ -48,20 +52,60 @@ pub fn format_krw_human(v: i64) -> String {
     }
 }
 
-pub fn build_deterministic_insight_and_kakao(
+fn extract_doc_highlights(snippet: &str) -> String {
+    let mut picks = Vec::new();
+    for line in snippet.lines() {
+        let t = line.trim();
+        if t.is_empty()
+            || t.starts_with('#')
+            || t.starts_with("---")
+            || t.starts_with('|')
+            || t.starts_with("- **상태**")
+            || t.starts_with("- **업무 마감일**")
+            || t.starts_with("> **연결")
+        {
+            continue;
+        }
+        let cleaned = t
+            .trim_start_matches("[콜아웃]")
+            .trim_start_matches("- [ ] ")
+            .trim_start_matches("- ")
+            .trim();
+        if cleaned.chars().count() >= 8 {
+            picks.push(cleaned.chars().take(120).collect::<String>());
+            if picks.len() >= 2 {
+                break;
+            }
+        }
+    }
+    if picks.is_empty() {
+        snippet.chars().take(140).collect()
+    } else {
+        picks.join(" / ")
+    }
+}
+
+pub fn build_adaptive_insight_and_kakao(
     intent: &RagQueryIntent,
     agg: &MergedAggregation,
+    schedule_opt: Option<&ScheduleBriefing>,
     citations: &[RankedEvidence],
 ) -> (String, String) {
-    let period_lbl = if !intent.period_start.is_empty() && !intent.period_end.is_empty() {
-        format!("{} ~ {}", intent.period_start, intent.period_end)
-    } else {
-        "전체 기간".to_string()
-    };
+    let cit_tags: String = citations
+        .iter()
+        .take(4)
+        .map(|c| format!("[{}]", c.citation_no))
+        .collect::<Vec<_>>()
+        .join("");
 
-    let mut md = String::new();
-    let _ = writeln!(md, "## {} ({})", intent.target_label, period_lbl);
     if agg.total_aligned_rows > 0 {
+        let period_lbl = if !intent.period_start.is_empty() && !intent.period_end.is_empty() {
+            format!("{} ~ {}", intent.period_start, intent.period_end)
+        } else {
+            "전체 기간".to_string()
+        };
+        let mut md = String::new();
+        let _ = writeln!(md, "## {} ({})", intent.target_label, period_lbl);
         let _ = writeln!(
             md,
             "- **확정 병합 합계**: **{}** (정렬 행 {}건, 출처 {}개)",
@@ -96,34 +140,19 @@ pub fn build_deterministic_insight_and_kakao(
                 preview.join(", ")
             );
         }
-    } else {
-        let _ = writeln!(
-            md,
-            "- 정형 수치 표가 없거나 조건에 맞는 월별 금액 행이 없어 정성 문서 근거 위주로 요약합니다."
-        );
-    }
-
-    if !citations.is_empty() {
-        let _ = writeln!(md, "\n### 주요 근거 출처");
-        for c in citations.iter().take(5) {
-            let _ = writeln!(
-                md,
-                "- `[{}]` **{}** ({} · {})",
-                c.citation_no, c.asset_title, c.source_system, c.location_label
-            );
+        if !citations.is_empty() {
+            let _ = writeln!(md, "\n### 주요 근거 출처");
+            for c in citations.iter().take(5) {
+                let _ = writeln!(
+                    md,
+                    "- `[{}]` **{}** ({} · {})",
+                    c.citation_no, c.asset_title, c.source_system, c.location_label
+                );
+            }
         }
-    }
 
-    let cit_tags: String = citations
-        .iter()
-        .take(4)
-        .map(|c| format!("[{}]", c.citation_no))
-        .collect::<Vec<_>>()
-        .join("");
-
-    let mut kakao = String::new();
-    let _ = writeln!(kakao, "[MOA 보고] {} ({})", intent.target_label, period_lbl);
-    if agg.total_aligned_rows > 0 {
+        let mut kakao = String::new();
+        let _ = writeln!(kakao, "[MOA 보고] {} ({})", intent.target_label, period_lbl);
         let _ = writeln!(kakao, "• 확정 합계: {} {cit_tags}", format_krw_human(agg.grand_total_krw));
         for yr in &agg.annual_rollups {
             let _ = writeln!(
@@ -135,23 +164,135 @@ pub fn build_deterministic_insight_and_kakao(
             );
         }
         if !agg.missing_months.is_empty() {
-            let _ = write!(
-                kakao,
-                "• 미확보 공백: {}개월 (인계 확인 필요)",
-                agg.missing_months.len()
-            );
+            let _ = write!(kakao, "• 미확보 공백: {}개월 (인계 확인 필요)", agg.missing_months.len());
         } else {
             let _ = write!(kakao, "• 요청 기간 전월 확보 완료");
         }
-    } else {
-        let _ = write!(
-            kakao,
-            "• 관련 근거 {}건 조회됨 {cit_tags} (상세는 데이터 지도 리포트 확인)",
-            citations.len()
-        );
+        return (md, kakao.trim().to_string());
     }
 
-    (md, kakao.trim().to_string())
+    if let Some(sched) = schedule_opt {
+        if !sched.upcoming_tasks.is_empty() || !sched.handover_docs.is_empty() || !sched.pending_decisions.is_empty() {
+            let mut md = String::new();
+            let _ = writeln!(md, "## 업무 일정 · 인수인계 브리핑 (기준일: {})", sched.anchor_date);
+            let _ = writeln!(
+                md,
+                "- **예정·진행 과업**: **{}건** (단기 긴급 **{}건**, 미결·컨펌 대기 **{}건**, 인수인계 문서 **{}건**)",
+                sched.upcoming_tasks.len(),
+                sched.first_week_count,
+                sched.pending_decisions.len(),
+                sched.handover_docs.len()
+            );
+
+            if !sched.upcoming_tasks.is_empty() {
+                let _ = writeln!(md, "\n### 1. 기준일 이후 예정 업무 · 마감 일정");
+                for t in sched.upcoming_tasks.iter().take(15) {
+                    let st = if t.status.is_empty() { "예정" } else { t.status.as_str() };
+                    let cit = if t.citation_no > 0 {
+                        format!(" `[{}]`", t.citation_no)
+                    } else {
+                        String::new()
+                    };
+                    let _ = writeln!(
+                        md,
+                        "- **{}** [{}] **{}** ({}){cit}",
+                        t.due_raw, st, t.title, t.category
+                    );
+                    if let Some(act) = t.action_items.first() {
+                        let _ = writeln!(md, "  - 실행: {act}");
+                    } else if !t.summary_line.is_empty() {
+                        let _ = writeln!(md, "  - 요약: {}", t.summary_line);
+                    }
+                }
+            }
+
+            if !sched.pending_decisions.is_empty() {
+                let _ = writeln!(md, "\n### 2. 대표님 결정 대기 · 선행 확인 필요");
+                for d in sched.pending_decisions.iter().take(6) {
+                    let _ = writeln!(
+                        md,
+                        "- [{}] **{}** (기한: {})",
+                        if d.status.is_empty() { "확인 필요" } else { d.status.as_str() },
+                        d.title,
+                        if d.due_raw.is_empty() { "-" } else { d.due_raw.as_str() }
+                    );
+                }
+            }
+
+            if !sched.handover_docs.is_empty() {
+                let _ = writeln!(md, "\n### 3. 인수인계 · 운영 안정화 기준 문서");
+                for h in sched.handover_docs.iter().take(5) {
+                    let _ = writeln!(md, "- **{}** — {}", h.title, h.summary_line);
+                }
+            }
+
+            let top_items: Vec<String> = sched
+                .upcoming_tasks
+                .iter()
+                .take(3)
+                .map(|t| {
+                    let mmdd = t.due_end.get(5..).unwrap_or(&t.due_end).replace('-', "/");
+                    format!("{} ({mmdd})", t.title.chars().take(24).collect::<String>())
+                })
+                .collect();
+            let cats: Vec<String> = sched
+                .bucket_counts
+                .iter()
+                .take(3)
+                .map(|(k, v)| format!("{k} {v}건"))
+                .collect();
+
+            let mut kakao = String::new();
+            let _ = writeln!(kakao, "[MOA 업무·일정 브리핑] 기준일 {}", sched.anchor_date);
+            let _ = writeln!(
+                kakao,
+                "• 예정·진행 {}건 (단기 긴급 {}건 · 미결/컨펌 {}건)",
+                sched.upcoming_tasks.len(),
+                sched.first_week_count,
+                sched.pending_decisions.len()
+            );
+            if !top_items.is_empty() {
+                let _ = writeln!(kakao, "• 최우선 마감: {}", top_items.join(", "));
+            }
+            if !cats.is_empty() {
+                let _ = write!(kakao, "• 일정 분포: {} {cit_tags}", cats.join(" · "));
+            } else {
+                let _ = write!(kakao, "• 주요 근거 {}건 조회됨 {cit_tags}", citations.len());
+            }
+            return (md, kakao.trim().to_string());
+        }
+    }
+
+    // Qualitative Document Synthesis (non-numeric, non-schedule Q&A)
+    let mut md = String::new();
+    let _ = writeln!(md, "## {}", intent.target_label);
+    if citations.is_empty() {
+        let _ = writeln!(md, "- 조건에 일치하는 문서를 찾지 못했습니다. 키워드를 좁혀 다시 조회해 주세요.");
+    } else {
+        let _ = writeln!(md, "### 핵심 문서 요약 ({}건 참조)", citations.len());
+        for c in citations.iter().take(6) {
+            let hl = extract_doc_highlights(&c.snippet);
+            let _ = writeln!(md, "- `[{}]` **{}** — {hl}", c.citation_no, c.asset_title);
+        }
+    }
+    let top_hl = citations
+        .first()
+        .map(|c| format!("{} — {}", c.asset_title, extract_doc_highlights(&c.snippet).chars().take(70).collect::<String>()))
+        .unwrap_or_else(|| "조회된 문서가 없습니다.".to_string());
+    let kakao = format!(
+        "[MOA 문서 요약] {}\n• 참조 {}건 {cit_tags}\n• 핵심: {top_hl}",
+        intent.target_label,
+        citations.len()
+    );
+    (md, kakao)
+}
+
+pub fn build_deterministic_insight_and_kakao(
+    intent: &RagQueryIntent,
+    agg: &MergedAggregation,
+    citations: &[RankedEvidence],
+) -> (String, String) {
+    build_adaptive_insight_and_kakao(intent, agg, None, citations)
 }
 
 fn xml_escape(raw: &str) -> String {
@@ -321,63 +462,143 @@ pub fn build_rag_xlsx_bytes(report: &AtlasRagReportPayload) -> Result<Vec<u8>, S
     )?;
 
     // Sheet 1: Monthly & Annual Summary
-    let mut s1_rows = vec![vec![
-        XlsxCell::Text("총합계".to_string()),
-        XlsxCell::Number(report.aggregation.grand_total_krw),
-        XlsxCell::Number(report.aggregation.total_aligned_rows as i64),
-        XlsxCell::Text(report.aggregation.metric_label.clone()),
-        XlsxCell::Text(if report.aggregation.missing_months.is_empty() {
-            "공백 없음".to_string()
-        } else {
-            format!("미확보 {}개월: {}", report.aggregation.missing_months.len(), report.aggregation.missing_months.join(", "))
-        }),
-    ]];
-    for m in &report.aggregation.monthly_rollups {
-        s1_rows.push(vec![
-            XlsxCell::Text(m.month.clone()),
-            XlsxCell::Number(m.total_krw),
-            XlsxCell::Number(m.row_count as i64),
-            XlsxCell::Text(m.sources.join(", ")),
-            XlsxCell::Text(
-                m.citation_nos
-                    .iter()
-                    .map(|n| format!("[{n}]"))
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            ),
-        ]);
-    }
-    write_entry(
-        "xl/worksheets/sheet1.xml",
-        &build_worksheet_xml(&["구분/연월", "집계금액(원)", "행수", "출처시스템", "비고/근거번호"], &s1_rows),
-    )?;
+    if report.aggregation.total_aligned_rows > 0 {
+        let mut s1_rows = vec![vec![
+            XlsxCell::Text("총합계".to_string()),
+            XlsxCell::Number(report.aggregation.grand_total_krw),
+            XlsxCell::Number(report.aggregation.total_aligned_rows as i64),
+            XlsxCell::Text(report.aggregation.metric_label.clone()),
+            XlsxCell::Text(if report.aggregation.missing_months.is_empty() {
+                "공백 없음".to_string()
+            } else {
+                format!(
+                    "미확보 {}개월: {}",
+                    report.aggregation.missing_months.len(),
+                    report.aggregation.missing_months.join(", ")
+                )
+            }),
+        ]];
+        for m in &report.aggregation.monthly_rollups {
+            s1_rows.push(vec![
+                XlsxCell::Text(m.month.clone()),
+                XlsxCell::Number(m.total_krw),
+                XlsxCell::Number(m.row_count as i64),
+                XlsxCell::Text(m.sources.join(", ")),
+                XlsxCell::Text(
+                    m.citation_nos
+                        .iter()
+                        .map(|n| format!("[{n}]"))
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                ),
+            ]);
+        }
+        write_entry(
+            "xl/worksheets/sheet1.xml",
+            &build_worksheet_xml(&["구분/연월", "집계금액(원)", "행수", "출처시스템", "비고/근거번호"], &s1_rows),
+        )?;
 
-    // Sheet 2: Aligned Detail Rows
-    let s2_rows: Vec<Vec<XlsxCell>> = report
-        .aggregation
-        .aligned_rows
-        .iter()
-        .map(|r| {
-            vec![
-                XlsxCell::Text(r.month.clone()),
-                XlsxCell::Text(r.entity_or_item.clone()),
-                XlsxCell::Text(r.raw_value.clone()),
-                XlsxCell::Text(r.unit_label.clone()),
-                XlsxCell::Number(r.amount_krw),
-                XlsxCell::Number(r.citation_no as i64),
-                XlsxCell::Text(r.asset_title.clone()),
-                XlsxCell::Text(r.location_label.clone()),
-                XlsxCell::Text(r.source_system.clone()),
-            ]
-        })
-        .collect();
-    write_entry(
-        "xl/worksheets/sheet2.xml",
-        &build_worksheet_xml(
-            &["연월", "항목/거래처", "원본값", "단위", "환산금액(원)", "출처번호", "원천문서", "시트/위치", "시스템"],
-            &s2_rows,
-        ),
-    )?;
+        let s2_rows: Vec<Vec<XlsxCell>> = report
+            .aggregation
+            .aligned_rows
+            .iter()
+            .map(|r| {
+                vec![
+                    XlsxCell::Text(r.month.clone()),
+                    XlsxCell::Text(r.entity_or_item.clone()),
+                    XlsxCell::Text(r.raw_value.clone()),
+                    XlsxCell::Text(r.unit_label.clone()),
+                    XlsxCell::Number(r.amount_krw),
+                    XlsxCell::Number(r.citation_no as i64),
+                    XlsxCell::Text(r.asset_title.clone()),
+                    XlsxCell::Text(r.location_label.clone()),
+                    XlsxCell::Text(r.source_system.clone()),
+                ]
+            })
+            .collect();
+        write_entry(
+            "xl/worksheets/sheet2.xml",
+            &build_worksheet_xml(
+                &["연월", "항목/거래처", "원본값", "단위", "환산금액(원)", "출처번호", "원천문서", "시트/위치", "시스템"],
+                &s2_rows,
+            ),
+        )?;
+    } else if let Some(ref sched) = report.schedule {
+        let s1_rows: Vec<Vec<XlsxCell>> = sched
+            .upcoming_tasks
+            .iter()
+            .map(|t| {
+                vec![
+                    XlsxCell::Text(if t.due_raw.is_empty() { t.due_end.clone() } else { t.due_raw.clone() }),
+                    XlsxCell::Text(t.category.clone()),
+                    XlsxCell::Text(t.status.clone()),
+                    XlsxCell::Text(t.priority.clone()),
+                    XlsxCell::Text(t.title.clone()),
+                    XlsxCell::Text(t.action_items.join(" / ")),
+                    XlsxCell::Text(t.summary_line.clone()),
+                ]
+            })
+            .collect();
+        write_entry(
+            "xl/worksheets/sheet1.xml",
+            &build_worksheet_xml(
+                &["마감일", "갈래", "상태", "우선순위", "과업명", "핵심 할 일", "요약"],
+                &s1_rows,
+            ),
+        )?;
+
+        let mut s2_rows: Vec<Vec<XlsxCell>> = Vec::new();
+        for d in &sched.pending_decisions {
+            s2_rows.push(vec![
+                XlsxCell::Text("결정/확인 대기".to_string()),
+                XlsxCell::Text(d.status.clone()),
+                XlsxCell::Text(d.due_raw.clone()),
+                XlsxCell::Text(d.title.clone()),
+                XlsxCell::Text(d.summary_line.clone()),
+            ]);
+        }
+        for h in &sched.handover_docs {
+            s2_rows.push(vec![
+                XlsxCell::Text("인수인계 문서".to_string()),
+                XlsxCell::Text(h.status.clone()),
+                XlsxCell::Text(h.due_raw.clone()),
+                XlsxCell::Text(h.title.clone()),
+                XlsxCell::Text(h.summary_line.clone()),
+            ]);
+        }
+        write_entry(
+            "xl/worksheets/sheet2.xml",
+            &build_worksheet_xml(&["구분", "상태", "기한", "문서명", "핵심 내용"], &s2_rows),
+        )?;
+    } else {
+        let s1_rows: Vec<Vec<XlsxCell>> = report
+            .citations
+            .iter()
+            .map(|c| {
+                vec![
+                    XlsxCell::Number(c.citation_no as i64),
+                    XlsxCell::Text(c.asset_title.clone()),
+                    XlsxCell::Text(c.dept_code.clone()),
+                    XlsxCell::Text(c.source_system.clone()),
+                    XlsxCell::Text(extract_doc_highlights(&c.snippet)),
+                ]
+            })
+            .collect();
+        write_entry(
+            "xl/worksheets/sheet1.xml",
+            &build_worksheet_xml(&["근거번호", "문서명", "부서", "시스템", "핵심 발췌"], &s1_rows),
+        )?;
+        let s2_rows: Vec<Vec<XlsxCell>> = report
+            .insight_markdown
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| vec![XlsxCell::Text(l.to_string())])
+            .collect();
+        write_entry(
+            "xl/worksheets/sheet2.xml",
+            &build_worksheet_xml(&["종합 인사이트 요약"], &s2_rows),
+        )?;
+    }
 
     // Sheet 3: Citations
     let s3_rows: Vec<Vec<XlsxCell>> = report
@@ -420,74 +641,200 @@ pub fn build_rag_four_slide_html(report: &AtlasRagReportPayload) -> String {
     let title_esc = html_escape(&report.title);
     let kakao_esc = html_escape(&report.kakao_summary);
 
-    let mut annual_cards = String::new();
-    for yr in &agg.annual_rollups {
-        let yoy = yr
-            .yoy_growth_pct
-            .map(|p| format!("{p:+.1}%"))
-            .unwrap_or_else(|| "-".to_string());
-        let _ = write!(
-            annual_cards,
-            r#"<div class="kpi"><span class="kpi__lbl">{}년 소계 ({}개월)</span><strong class="kpi__val">{}</strong><small>전기 대비 {}</small></div>"#,
-            html_escape(&yr.year),
-            yr.covered_months_count,
-            html_escape(&format_krw_human(yr.total_krw)),
-            html_escape(&yoy),
-        );
-    }
+    let (slide1_body, slide2_section, slide3_section) = if agg.total_aligned_rows > 0 {
+        let mut annual_cards = String::new();
+        for yr in &agg.annual_rollups {
+            let yoy = yr
+                .yoy_growth_pct
+                .map(|p| format!("{p:+.1}%"))
+                .unwrap_or_else(|| "-".to_string());
+            let _ = write!(
+                annual_cards,
+                r#"<div class="kpi"><span class="kpi__lbl">{}년 소계 ({}개월)</span><strong class="kpi__val">{}</strong><small>전기 대비 {}</small></div>"#,
+                html_escape(&yr.year),
+                yr.covered_months_count,
+                html_escape(&format_krw_human(yr.total_krw)),
+                html_escape(&yoy),
+            );
+        }
 
-    // Build static inline SVG bar chart for monthly rollups
-    let max_val = agg
-        .monthly_rollups
-        .iter()
-        .map(|m| m.total_krw.max(0))
-        .max()
-        .unwrap_or(1)
-        .max(1);
-    let mut svg_bars = String::new();
-    let bar_count = agg.monthly_rollups.len().max(1);
-    let chart_w = 880.0f64;
-    let step = chart_w / (bar_count as f64);
-    let bar_w = (step * 0.65).clamp(8.0, 44.0);
-    for (idx, m) in agg.monthly_rollups.iter().enumerate() {
-        let h = ((m.total_krw.max(0) as f64) / (max_val as f64)) * 150.0;
-        let x = 20.0 + (idx as f64) * step + (step - bar_w) / 2.0;
-        let y = 175.0 - h;
-        let lbl = html_escape(m.month.get(2..).unwrap_or(&m.month));
-        let _ = write!(
-            svg_bars,
-            r##"<rect x="{x:.1}" y="{y:.1}" width="{bar_w:.1}" height="{h:.1}" rx="4" fill="#0f6a5c"/><text x="{cx:.1}" y="196" text-anchor="middle" font-size="11" fill="#334155">{lbl}</text>"##,
-            cx = x + bar_w / 2.0
-        );
-    }
-
-    let mut monthly_rows_html = String::new();
-    for m in &agg.monthly_rollups {
-        let cits: String = m
-            .citation_nos
+        let max_val = agg
+            .monthly_rollups
             .iter()
-            .map(|n| format!("[{n}]"))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let _ = write!(
-            monthly_rows_html,
-            "<tr><td>{}</td><td class=\"num\">{}원</td><td class=\"num\">{}</td><td>{}</td><td>{}</td></tr>",
-            html_escape(&m.month),
-            html_escape(&format_krw_with_commas(m.total_krw)),
-            m.row_count,
-            html_escape(&m.sources.join(", ")),
-            html_escape(&cits),
-        );
-    }
+            .map(|m| m.total_krw.max(0))
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let mut svg_bars = String::new();
+        let bar_count = agg.monthly_rollups.len().max(1);
+        let chart_w = 880.0f64;
+        let step = chart_w / (bar_count as f64);
+        let bar_w = (step * 0.65).clamp(8.0, 44.0);
+        for (idx, m) in agg.monthly_rollups.iter().enumerate() {
+            let h = ((m.total_krw.max(0) as f64) / (max_val as f64)) * 150.0;
+            let x = 20.0 + (idx as f64) * step + (step - bar_w) / 2.0;
+            let y = 175.0 - h;
+            let lbl = html_escape(m.month.get(2..).unwrap_or(&m.month));
+            let _ = write!(
+                svg_bars,
+                r##"<rect x="{x:.1}" y="{y:.1}" width="{bar_w:.1}" height="{h:.1}" rx="4" fill="#0f6a5c"/><text x="{cx:.1}" y="196" text-anchor="middle" font-size="11" fill="#334155">{lbl}</text>"##,
+                cx = x + bar_w / 2.0
+            );
+        }
 
-    let missing_badges = if agg.missing_months.is_empty() {
-        r#"<span class="pill pill--ok">요청 기간 전월 데이터 확보 완료</span>"#.to_string()
+        let mut monthly_rows_html = String::new();
+        for m in &agg.monthly_rollups {
+            let cits: String = m
+                .citation_nos
+                .iter()
+                .map(|n| format!("[{n}]"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let _ = write!(
+                monthly_rows_html,
+                "<tr><td>{}</td><td class=\"num\">{}원</td><td class=\"num\">{}</td><td>{}</td><td>{}</td></tr>",
+                html_escape(&m.month),
+                html_escape(&format_krw_with_commas(m.total_krw)),
+                m.row_count,
+                html_escape(&m.sources.join(", ")),
+                html_escape(&cits),
+            );
+        }
+
+        let missing_badges = if agg.missing_months.is_empty() {
+            r#"<span class="pill pill--ok">요청 기간 전월 데이터 확보 완료</span>"#.to_string()
+        } else {
+            agg.missing_months
+                .iter()
+                .map(|m| format!("<span class=\"pill pill--miss\">{} 미확보</span>", html_escape(m)))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+
+        let s1 = format!(
+            r#"<div class="kpis"><div class="kpi"><span class="kpi__lbl">확정 병합 합계 ({metric})</span><strong class="kpi__val">{grand}</strong><small>정렬 {rcnt}행 · 결정론적 합산</small></div>{annual_cards}</div><div class="box">{kakao_esc}</div>"#,
+            metric = html_escape(&agg.metric_label),
+            grand = html_escape(&format_krw_human(agg.grand_total_krw)),
+            rcnt = agg.total_aligned_rows,
+        );
+        let s2 = format!(
+            r#"<section class="slide" data-label="Slide 2 · 월별 추이 및 상세"><div class="kicker">Slide 2 · 월별 확정 집계</div><h2>월별 {metric} 추이 및 근거</h2><svg viewBox="0 0 920 210" width="100%" height="210" role="img" aria-label="월별 추이 막대 차트">{svg_bars}</svg><div class="tbl-wrap"><table><thead><tr><th>연월</th><th class="num">금액(원)</th><th class="num">행수</th><th>출처</th><th>근거</th></tr></thead><tbody>{monthly_rows_html}</tbody></table></div></section>"#,
+            metric = html_escape(&agg.metric_label),
+        );
+        let s3 = format!(
+            r#"<section class="slide" data-label="Slide 3 · 커버리지 및 공백 진단"><div class="kicker">Slide 3 · 인수인계 공백 레이더</div><h2>요청 기간({pstart} ~ {pend}) 확보 현황</h2><div>{missing_badges}</div><div class="box">{insight_esc}</div></section>"#,
+            pstart = html_escape(&report.intent.period_start),
+            pend = html_escape(&report.intent.period_end),
+            insight_esc = html_escape(&report.insight_markdown),
+        );
+        (s1, s2, s3)
+    } else if let Some(ref sched) = report.schedule {
+        let max_cnt = sched.bucket_counts.iter().map(|(_, v)| *v).max().unwrap_or(1).max(1);
+        let mut svg_bars = String::new();
+        let bar_count = sched.bucket_counts.len().max(1);
+        let chart_w = 880.0f64;
+        let step = chart_w / (bar_count as f64);
+        let bar_w = (step * 0.55).clamp(18.0, 56.0);
+        for (idx, (lbl_raw, cnt)) in sched.bucket_counts.iter().enumerate() {
+            let h = ((*cnt as f64) / (max_cnt as f64)) * 135.0;
+            let x = 20.0 + (idx as f64) * step + (step - bar_w) / 2.0;
+            let y = 165.0 - h;
+            let lbl = html_escape(lbl_raw);
+            let cx = x + bar_w / 2.0;
+            let _ = write!(
+                svg_bars,
+                r##"<rect x="{x:.1}" y="{y:.1}" width="{bar_w:.1}" height="{h:.1}" rx="6" fill="#0f6a5c"/><text x="{cx:.1}" y="{ty:.1}" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a">{cnt}건</text><text x="{cx:.1}" y="192" text-anchor="middle" font-size="11" fill="#334155">{lbl}</text>"##,
+                ty = (y - 6.0).max(14.0),
+            );
+        }
+
+        let mut task_rows = String::new();
+        for t in sched.upcoming_tasks.iter().take(18) {
+            let act_txt = if t.action_items.is_empty() {
+                t.summary_line.as_str()
+            } else {
+                t.action_items[0].as_str()
+            };
+            let _ = write!(
+                task_rows,
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td><strong>{}</strong></td><td>{}</td></tr>",
+                html_escape(if t.due_raw.is_empty() { &t.due_end } else { &t.due_raw }),
+                html_escape(&t.category),
+                html_escape(if t.status.is_empty() { "예정" } else { &t.status }),
+                html_escape(&t.title),
+                html_escape(act_txt),
+            );
+        }
+
+        let mut badge_html = String::new();
+        for d in sched.pending_decisions.iter().take(6) {
+            let _ = write!(
+                badge_html,
+                "<span class=\"pill pill--miss\">확인·컨펌: {}</span> ",
+                html_escape(&d.title)
+            );
+        }
+        for h in sched.handover_docs.iter().take(5) {
+            let _ = write!(
+                badge_html,
+                "<span class=\"pill pill--ok\">인수인계: {}</span> ",
+                html_escape(&h.title)
+            );
+        }
+
+        let s1 = format!(
+            r#"<div class="kpis">
+  <div class="kpi"><span class="kpi__lbl">기준일 이후 예정·진행 과업</span><strong class="kpi__val">{up}건</strong><small>기준일 {anc}</small></div>
+  <div class="kpi"><span class="kpi__lbl">단기(첫 주) 집중 마감</span><strong class="kpi__val">{fw}건</strong><small>우선 착수 필요</small></div>
+  <div class="kpi"><span class="kpi__lbl">미결·컨펌 대기 / 인수인계</span><strong class="kpi__val">{pd}건 / {hd}건</strong><small>선행 확인 항목</small></div>
+</div>
+<div class="box">{kakao_esc}</div>"#,
+            up = sched.upcoming_tasks.len(),
+            anc = html_escape(&sched.anchor_date),
+            fw = sched.first_week_count,
+            pd = sched.pending_decisions.len(),
+            hd = sched.handover_docs.len(),
+        );
+        let s2 = format!(
+            r#"<section class="slide" data-label="Slide 2 · 주차별 마감 타임라인"><div class="kicker">Slide 2 · 업무 일정 로드맵</div><h2>마감 시기별 과업 분포 및 실행 목록</h2><svg viewBox="0 0 920 210" width="100%" height="210" role="img" aria-label="주차별 업무 일정 분포">{svg_bars}</svg><div class="tbl-wrap"><table><thead><tr><th>마감 기한</th><th>갈래</th><th>상태</th><th>과업명</th><th>핵심 할 일 / 요약</th></tr></thead><tbody>{task_rows}</tbody></table></div></section>"#
+        );
+        let s3 = format!(
+            r#"<section class="slide" data-label="Slide 3 · 종합 브리핑 및 인수인계"><div class="kicker">Slide 3 · 인수인계 · 결정 대기 체크포인트</div><h2>업무 내용 종합 및 선행 확인 사항</h2><div>{badge_html}</div><div class="box">{insight_esc}</div></section>"#,
+            insight_esc = html_escape(&report.insight_markdown),
+        );
+        (s1, s2, s3)
     } else {
-        agg.missing_months
-            .iter()
-            .map(|m| format!("<span class=\"pill pill--miss\">{} 미확보</span>", html_escape(m)))
-            .collect::<Vec<_>>()
-            .join(" ")
+        let mut doc_rows = String::new();
+        for c in report.citations.iter().take(10) {
+            let _ = write!(
+                doc_rows,
+                "<tr><td>[{}]</td><td><strong>{}</strong></td><td>{}</td><td>{}</td></tr>",
+                c.citation_no,
+                html_escape(&c.asset_title),
+                html_escape(&c.dept_code),
+                html_escape(&extract_doc_highlights(&c.snippet)),
+            );
+        }
+        let s1 = format!(
+            r#"<div class="kpis">
+  <div class="kpi"><span class="kpi__lbl">분석 주제</span><strong class="kpi__val">{lbl}</strong><small>정성 문서 종합</small></div>
+  <div class="kpi"><span class="kpi__lbl">참조 원천 문서</span><strong class="kpi__val">{cnt}건</strong><small>근거 기반 추출</small></div>
+  <div class="kpi"><span class="kpi__lbl">실행 모드</span><strong class="kpi__val">{mode}</strong><small>{model}</small></div>
+</div>
+<div class="box">{kakao_esc}</div>"#,
+            lbl = html_escape(&report.intent.target_label),
+            cnt = report.citations.len(),
+            mode = html_escape(&report.ai_mode),
+            model = html_escape(&report.ai_model),
+        );
+        let s2 = format!(
+            r#"<section class="slide" data-label="Slide 2 · 종합 분석 인사이트"><div class="kicker">Slide 2 · 핵심 내용 종합</div><h2>문서 기반 종합 인사이트</h2><div class="box">{insight_esc}</div></section>"#,
+            insight_esc = html_escape(&report.insight_markdown),
+        );
+        let s3 = format!(
+            r#"<section class="slide" data-label="Slide 3 · 주요 근거 발췌"><div class="kicker">Slide 3 · 근거 문서 핵심 발췌</div><h2>참조 문서별 핵심 내용</h2><div class="tbl-wrap"><table><thead><tr><th>번호</th><th>문서명</th><th>부서</th><th>핵심 발췌</th></tr></thead><tbody>{doc_rows}</tbody></table></div></section>"#
+        );
+        (s1, s2, s3)
     };
 
     let mut cit_rows = String::new();
@@ -547,24 +894,10 @@ th {{ background: #f1f5f9; font-weight: 700; }}
 <section class="slide" data-label="Slide 1 · 핵심 결론">
   <div class="kicker">MOA Data Atlas · {mode}</div>
   <h1>{title_esc}</h1>
-  <div class="kpis">
-    <div class="kpi"><span class="kpi__lbl">확정 병합 합계 ({metric})</span><strong class="kpi__val">{grand}</strong><small>정렬 {rcnt}행 · 결정론적 합산</small></div>
-    {annual_cards}
-  </div>
-  <div class="box">{kakao_esc}</div>
+  {slide1_body}
 </section>
-<section class="slide" data-label="Slide 2 · 월별 추이 및 상세">
-  <div class="kicker">Slide 2 · 월별 확정 집계</div>
-  <h2>월별 {metric} 추이 및 근거</h2>
-  <svg viewBox="0 0 920 210" width="100%" height="210" role="img" aria-label="월별 추이 막대 차트">{svg_bars}</svg>
-  <div class="tbl-wrap"><table><thead><tr><th>연월</th><th class="num">금액(원)</th><th class="num">행수</th><th>출처</th><th>근거</th></tr></thead><tbody>{monthly_rows_html}</tbody></table></div>
-</section>
-<section class="slide" data-label="Slide 3 · 커버리지 및 공백 진단">
-  <div class="kicker">Slide 3 · 인수인계 공백 레이더</div>
-  <h2>요청 기간({pstart} ~ {pend}) 확보 현황</h2>
-  <div>{missing_badges}</div>
-  <div class="box">{insight_esc}</div>
-</section>
+{slide2_section}
+{slide3_section}
 <section class="slide" data-label="Slide 4 · 원천 출처 계보">
   <div class="kicker">Slide 4 · 출처 계보 및 감사 추적</div>
   <h2>참조 원천 목록 ({cit_cnt}건)</h2>
@@ -573,12 +906,6 @@ th {{ background: #f1f5f9; font-weight: 700; }}
 </body>
 </html>"#,
         mode = html_escape(&report.ai_mode),
-        metric = html_escape(&agg.metric_label),
-        grand = html_escape(&format_krw_human(agg.grand_total_krw)),
-        rcnt = agg.total_aligned_rows,
-        pstart = html_escape(&report.intent.period_start),
-        pend = html_escape(&report.intent.period_end),
-        insight_esc = html_escape(&report.insight_markdown),
         cit_cnt = report.citations.len(),
     )
 }
@@ -621,8 +948,10 @@ mod tests {
             title: "25~26년 기공료 보고".to_string(),
             ai_mode: "deterministic".to_string(),
             ai_model: "none".to_string(),
+            report_mode: "metric_aggregation".to_string(),
             intent,
             aggregation: agg,
+            schedule: None,
             insight_markdown: md,
             kakao_summary: kakao,
             citations: vec![ev],
@@ -644,5 +973,52 @@ mod tests {
         assert!(!html.to_ascii_lowercase().contains("<script"));
         assert!(html.contains("name=\"viewport\""));
         assert!(html.contains("@media (max-width: 900px)"));
+    }
+
+    #[test]
+    fn builds_schedule_briefing_html_without_zero_krw_template() {
+        use crate::atlas_rag::{ScheduleBriefing, ScheduleTaskItem};
+        let intent = parse_atlas_query_intent("전략기획실 1월 4일 출근 이후 업무 일정 요약해 줘", None, None);
+        let agg = aggregate_cross_source_tables(&intent, &[]);
+        let sched = ScheduleBriefing {
+            anchor_date: "2027-01-04".to_string(),
+            upcoming_tasks: vec![ScheduleTaskItem {
+                citation_no: 1,
+                asset_public_id: "u1".to_string(),
+                title: "[산업바우처] 원클릭 제출".to_string(),
+                category: "산업·수출바우처".to_string(),
+                status: "할 일".to_string(),
+                due_raw: "2027-01-04 ~ 2027-01-05".to_string(),
+                due_start: "2027-01-04".to_string(),
+                due_end: "2027-01-05".to_string(),
+                priority: "높음".to_string(),
+                action_items: vec!["국민연금 EDI 명부 발급".to_string()],
+                summary_line: String::new(),
+                dept_code: "strategy".to_string(),
+                source_system: "notion_page".to_string(),
+            }],
+            first_week_count: 1,
+            pending_decisions: vec![],
+            handover_docs: vec![],
+            bucket_counts: vec![("1월 1주차 (~1/10)".to_string(), 1)],
+        };
+        let (md, kakao) = build_adaptive_insight_and_kakao(&intent, &agg, Some(&sched), &[]);
+        assert!(kakao.contains("예정·진행 1건"));
+        let report = AtlasRagReportPayload {
+            title: "전략기획실 업무 일정".to_string(),
+            ai_mode: "deterministic".to_string(),
+            ai_model: "none".to_string(),
+            report_mode: "schedule_briefing".to_string(),
+            intent,
+            aggregation: agg,
+            schedule: Some(sched),
+            insight_markdown: md,
+            kakao_summary: kakao,
+            citations: vec![],
+        };
+        let html = build_rag_four_slide_html(&report);
+        assert_eq!(html.matches("<section class=\"slide\"").count(), 4);
+        assert!(!html.contains("0원"));
+        assert!(html.contains("[산업바우처] 원클릭 제출"));
     }
 }

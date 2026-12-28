@@ -21,13 +21,14 @@ use moa_core::atlas_crypto::{
     decrypt_connector_secret, encrypt_connector_secret, generate_pkce_pair,
 };
 use moa_core::atlas_deliverables::{
-    build_deterministic_insight_and_kakao, build_rag_four_slide_html, build_rag_xlsx_bytes,
+    build_adaptive_insight_and_kakao, build_rag_four_slide_html, build_rag_xlsx_bytes,
     format_krw_human, AtlasRagReportPayload,
 };
 use moa_core::atlas_profiler::{extract_looker_studio_urls, CANONICAL_TOPICS};
 use moa_core::atlas_rag::{
-    aggregate_cross_source_tables, gemini_embed_batch, gemini_synthesize_grounded_insight,
-    gemini_test_api_key, parse_atlas_query_intent, rank_hybrid_rrf, RagCandidateBlock,
+    aggregate_cross_source_tables, extract_schedule_briefing, gemini_embed_batch,
+    gemini_synthesize_grounded_insight, gemini_test_api_key, parse_atlas_query_intent,
+    rank_hybrid_rrf, RagCandidateBlock,
 };
 use moa_core::authz::{can_admin, can_community_write, ROLE_ADMIN, ROLE_GUEST, ROLE_MANAGER};
 use moa_core::gemini::valid_gemini_key;
@@ -877,9 +878,21 @@ pub async fn post_atlas_connection(
     if !can_access_atlas(&sess.user) || sess.acting {
         return json_err(StatusCode::FORBIDDEN, "커넥터 등록 권한이 없습니다");
     }
-    let provider = body.provider.trim();
-    if !is_valid_provider(provider) {
+    let raw_provider = body.provider.trim();
+    if !is_valid_provider(raw_provider) {
         return json_err(StatusCode::BAD_REQUEST, "지원하지 않는 커넥터 유형입니다");
+    }
+    let sec_trimmed = body.secret.as_deref().map(str::trim).unwrap_or("");
+    let provider = if sec_trimmed.starts_with("AIza") && valid_gemini_key(sec_trimmed) {
+        "gemini"
+    } else {
+        raw_provider
+    };
+    if matches!(provider, "google_sa" | "bigquery") && !sec_trimmed.is_empty() && !sec_trimmed.starts_with('{') {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "Google Service Account는 JSON 형식({...})이어야 합니다. Gemini API 키(AIza...)는 커넥터 유형에서 'Google Gemini API 키'를 선택하세요.",
+        );
     }
     if provider != "looker_studio" && !can_admin(&sess.user.role) {
         return json_err(
@@ -1943,6 +1956,29 @@ async fn resolve_atlas_gemini_key(state: &AppState) -> Option<String> {
             }
         }
     }
+    if let Ok(conns) = state.db.list_atlas_connections(1, true).await {
+        for c in conns {
+            if c.provider == "gemini" || !c.has_secret {
+                continue;
+            }
+            if let Ok(Some(full)) = state.db.find_atlas_connection_secret_by_public_id(c.public_id).await {
+                if let (Some(ct), Some(nn)) = (full.encrypted_secret.as_deref(), full.secret_nonce.as_deref()) {
+                    let aad = format!("provider:{}", full.provider);
+                    if let Ok(pt) = decrypt_connector_secret(&state.config.app_secret, &aad, ct, nn) {
+                        if let Ok(s) = String::from_utf8(pt) {
+                            let t = s.trim().to_string();
+                            if t.starts_with("AIza") && valid_gemini_key(&t) {
+                                if let Ok((new_ct, new_nn)) = encrypt_connector_secret(&state.config.app_secret, "provider:gemini", t.as_bytes()) {
+                                    let _ = state.db.heal_atlas_connection_to_gemini(full.id, &new_ct, &new_nn).await;
+                                }
+                                return Some(t);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     let p1 = state.config.storage_dir.join("private-ai/gemini.key");
     if let Some(k) = read_secure_key_file(&p1) {
         return Some(k);
@@ -2183,15 +2219,31 @@ async fn execute_atlas_rag_run(
     let viewer = build_viewer(sess, if include_ref { Some("1") } else { Some("0") });
     let intent = parse_atlas_query_intent(query, period_start_opt, period_end_opt);
     let dept_clean = dept_opt.unwrap_or("").trim();
+    let effective_dept = if !dept_clean.is_empty() {
+        Some(dept_clean)
+    } else if !intent.inferred_dept.is_empty() {
+        Some(intent.inferred_dept.as_str())
+    } else {
+        None
+    };
+
+    let search_q = if intent.query_mode == "schedule_briefing" || run_kind == "dept_briefing" {
+        format!(
+            "업무 마감일 인수인계 결정 요청 할 일 진행 중 {}",
+            intent.keywords.join(" ")
+        )
+    } else {
+        intent.keywords.join(" ")
+    };
 
     let db_cands = match state
         .db
         .fetch_rag_candidate_blocks(
             viewer,
-            &intent.keywords.join(" "),
+            &search_q,
             intent.target_topic.as_deref(),
-            if dept_clean.is_empty() { None } else { Some(dept_clean) },
-            220,
+            effective_dept,
+            260,
         )
         .await
     {
@@ -2244,20 +2296,92 @@ async fn execute_atlas_rag_run(
         })
         .collect();
 
-    let citations = rank_hybrid_rrf(core_cands, &intent, query_vec.as_deref(), 15);
-    let aggregation = aggregate_cross_source_tables(&intent, &citations);
+    let mut citations = rank_hybrid_rrf(core_cands.clone(), &intent, query_vec.as_deref(), 15);
+    let aggregation = if intent.wants_aggregation {
+        aggregate_cross_source_tables(&intent, &citations)
+    } else {
+        moa_core::atlas_rag::MergedAggregation {
+            metric_label: intent.target_label.clone(),
+            grand_total_krw: 0,
+            total_aligned_rows: 0,
+            annual_rollups: Vec::new(),
+            monthly_rollups: Vec::new(),
+            source_rollups: Vec::new(),
+            missing_months: Vec::new(),
+            overlap_warnings: Vec::new(),
+            aligned_rows: Vec::new(),
+        }
+    };
+
+    let report_mode = if intent.wants_aggregation && aggregation.total_aligned_rows > 0 {
+        "metric_aggregation".to_string()
+    } else if intent.query_mode == "schedule_briefing" || run_kind == "dept_briefing" {
+        "schedule_briefing".to_string()
+    } else {
+        "document_synthesis".to_string()
+    };
+
+    let mut schedule_opt = if report_mode == "schedule_briefing" {
+        let mut sched = extract_schedule_briefing(&core_cands, &intent);
+        for t in &mut sched.upcoming_tasks {
+            if let Some(c) = citations.iter().find(|c| c.asset_public_id == t.asset_public_id) {
+                t.citation_no = c.citation_no;
+            }
+        }
+        Some(sched)
+    } else {
+        None
+    };
+
+    if let Some(ref mut sched) = schedule_opt {
+        for t in sched.upcoming_tasks.iter_mut().take(12) {
+            if t.citation_no == 0 {
+                if let Some(cand) = core_cands.iter().find(|c| c.asset_public_id == t.asset_public_id) {
+                    let next_no = citations.len() + 1;
+                    t.citation_no = next_no;
+                    citations.push(moa_core::atlas_rag::RankedEvidence {
+                        citation_no: next_no,
+                        block_id: cand.block_id,
+                        asset_public_id: cand.asset_public_id.clone(),
+                        source_system: cand.source_system.clone(),
+                        asset_title: cand.asset_title.clone(),
+                        dept_code: cand.dept_code.clone(),
+                        folder_trail: cand.folder_trail.clone(),
+                        external_url: cand.external_url.clone(),
+                        is_reference_archive: cand.is_reference_archive,
+                        block_index: cand.block_index,
+                        block_kind: cand.block_kind.clone(),
+                        block_title: cand.block_title.clone(),
+                        location_label: cand.location_label.clone(),
+                        headers: cand.headers.clone(),
+                        rows: cand.rows.clone(),
+                        snippet: moa_core::atlas_rag::strip_notion_boilerplate(&cand.plain_text)
+                            .chars()
+                            .take(1200)
+                            .collect(),
+                        full_text: String::new(),
+                        period_months: cand.period_months.clone(),
+                        topic_tags: cand.topic_tags.clone(),
+                        rrf_score: 0.02,
+                        vec_sim: None,
+                    });
+                }
+            }
+        }
+    }
+
     let (det_md, kakao_summary) =
-        build_deterministic_insight_and_kakao(&intent, &aggregation, &citations);
+        build_adaptive_insight_and_kakao(&intent, &aggregation, schedule_opt.as_ref(), &citations);
 
     let mut ai_mode = "deterministic".to_string();
     let mut ai_model = "deterministic-sql-rust".to_string();
     let mut insight_markdown = det_md.clone();
 
     if let Some(ref key) = gemini_key {
-        if !citations.is_empty() {
+        if !citations.is_empty() || schedule_opt.is_some() {
             let mut prompt_ctx = String::new();
             prompt_ctx.push_str(&format!("질문: {query}\n"));
-            if aggregation.total_aligned_rows > 0 {
+            let sys = if report_mode == "metric_aggregation" {
                 prompt_ctx.push_str(&format!(
                     "확정 병합 합계(절대 수정 금지): {} ({}행)\n",
                     format_krw_human(aggregation.grand_total_krw),
@@ -2274,9 +2398,7 @@ async fn execute_atlas_rag_run(
                 for m in aggregation.monthly_rollups.iter().take(24) {
                     prompt_ctx.push_str(&format!(
                         "  * {}: {}원 ({}행)\n",
-                        m.month,
-                        m.total_krw,
-                        m.row_count
+                        m.month, m.total_krw, m.row_count
                     ));
                 }
                 if !aggregation.missing_months.is_empty() {
@@ -2285,7 +2407,35 @@ async fn execute_atlas_rag_run(
                         aggregation.missing_months.join(", ")
                     ));
                 }
-            }
+                "한국어 기업 데이터 인사이트 분석가입니다. 확정 병합 합계 숫자를 절대 바꾸거나 새 숫자를 암산하지 마세요. 제공된 근거 [1], [2] 번호를 인용하여 핵심 결론, 연도별 비교, 누락 공백 점검 사항을 5~8줄 마크다운으로 간결히 작성하세요."
+            } else if let Some(ref sched) = schedule_opt {
+                prompt_ctx.push_str(&format!(
+                    "기준일: {} | 예정·진행 과업: {}건 (단기 1주차: {}건, 미결/컨펌대기: {}건)\n\n[예정·진행 과업 목록]\n",
+                    sched.anchor_date,
+                    sched.upcoming_tasks.len(),
+                    sched.first_week_count,
+                    sched.pending_decisions.len()
+                ));
+                for t in sched.upcoming_tasks.iter().take(20) {
+                    prompt_ctx.push_str(&format!(
+                        "- {} [{}] {} ({}) | 할일: {}\n",
+                        t.due_raw,
+                        t.status,
+                        t.title,
+                        t.category,
+                        t.action_items.join("; ")
+                    ));
+                }
+                if !sched.pending_decisions.is_empty() {
+                    prompt_ctx.push_str("\n[미결/대표님 컨펌 대기]\n");
+                    for d in sched.pending_decisions.iter().take(8) {
+                        prompt_ctx.push_str(&format!("- [{}] {} ({})\n", d.status, d.title, d.due_raw));
+                    }
+                }
+                "한국어 전략기획실 온보딩·일정 브리핑 전문가입니다. 제공된 예정 과업, 마감일, 인수인계 문서만을 근거로 (1) 출근 첫 주 최우선 마감 과업, (2) 1월 중순~3월 프로젝트 갈래별 주요 업무 내용, (3) 대표님 컨펌 대기 및 선행 확인 사항을 마크다운으로 명확하고 실무적으로 정리하세요."
+            } else {
+                "한국어 기업 문서 분석가입니다. 제공된 근거 문서 [1], [2]의 실제 내용만을 인용해 질문에 대한 핵심 답변, 주요 세부 내용, 확인 필요 사항을 마크다운으로 간결하고 정확하게 요약하세요."
+            };
             prompt_ctx.push_str("\n근거 목록:\n");
             for c in citations.iter().take(8) {
                 prompt_ctx.push_str(&format!(
@@ -2294,10 +2444,9 @@ async fn execute_atlas_rag_run(
                     c.asset_title,
                     c.source_system,
                     c.location_label,
-                    c.snippet.chars().take(1800).collect::<String>()
+                    c.snippet.chars().take(1500).collect::<String>()
                 ));
             }
-            let sys = "한국어 기업 데이터 인사이트 분석가입니다. 확정 병합 합계 숫자를 절대 바꾸거나 새 숫자를 암산하지 마세요. 제공된 근거 [1], [2] 번호를 인용하여 핵심 결론, 연도별 비교, 누락 공백 점검 사항을 5~8줄 마크다운으로 간결히 작성하세요.";
             if let Ok((used_model, llm_text)) =
                 gemini_synthesize_grounded_insight(key, sys, &prompt_ctx).await
             {
@@ -2330,8 +2479,10 @@ async fn execute_atlas_rag_run(
         title: report_title,
         ai_mode: ai_mode.clone(),
         ai_model: ai_model.clone(),
+        report_mode,
         intent: intent.clone(),
         aggregation,
+        schedule: schedule_opt,
         insight_markdown,
         kakao_summary,
         citations,

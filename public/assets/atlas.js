@@ -1233,6 +1233,7 @@
     const presets = el("div", "atlas-badges");
     [
       "25~26년 기공료 집계해서 보고해 줘",
+      "전략기획실 1월 4일 출근 이후 예정된 업무 일정 및 내용 요약해 줘",
       "24~26년 매출 수납 월별 추이",
       "마케팅 광고비 및 DB 단가 정리",
       "개원 준비 및 인수인계 매뉴얼 요약",
@@ -1289,32 +1290,68 @@
       }
       wrap.appendChild(delivBar);
 
+      const isScheduleMode = rep.report_mode === "schedule_briefing" && rep.schedule;
+      const isMetricMode = (agg.total_aligned_rows || 0) > 0;
+
       const kpiGrid = el("div", "atlas-kpis");
-      const k1 = el("div", "atlas-kpi");
-      k1.appendChild(el("span", "atlas-kpi__label", "확정 병합 합계 (" + (agg.metric_label || "-") + ")"));
-      k1.appendChild(el("strong", "atlas-kpi__value", formatKrw(agg.grand_total_krw || 0)));
-      kpiGrid.appendChild(k1);
+      if (isScheduleMode) {
+        const sched = rep.schedule;
+        const k1 = el("div", "atlas-kpi");
+        k1.appendChild(el("span", "atlas-kpi__label", "예정·진행 과업 (기준 " + (sched.anchor_date || "-") + ")"));
+        k1.appendChild(el("strong", "atlas-kpi__value", ((sched.upcoming_tasks || []).length) + "건"));
+        kpiGrid.appendChild(k1);
 
-      const k2 = el("div", "atlas-kpi");
-      k2.appendChild(el("span", "atlas-kpi__label", "정렬 행 / 출처 수"));
-      k2.appendChild(el("strong", "atlas-kpi__value", (agg.total_aligned_rows || 0) + "행 / " + (rep.citations || []).length + "건"));
-      kpiGrid.appendChild(k2);
+        const k2 = el("div", "atlas-kpi");
+        k2.appendChild(el("span", "atlas-kpi__label", "첫 주 긴급 마감"));
+        k2.appendChild(el("strong", "atlas-kpi__value", (sched.first_week_count || 0) + "건"));
+        kpiGrid.appendChild(k2);
 
-      const k3 = el("div", "atlas-kpi");
-      k3.appendChild(el("span", "atlas-kpi__label", "요청 기간 미확보 공백"));
-      k3.appendChild(el("strong", "atlas-kpi__value", ((agg.missing_months || []).length) + "개월"));
-      kpiGrid.appendChild(k3);
+        const k3 = el("div", "atlas-kpi");
+        k3.appendChild(el("span", "atlas-kpi__label", "미결·컨펌 대기 / 인수인계"));
+        k3.appendChild(el("strong", "atlas-kpi__value", ((sched.pending_decisions || []).length) + "건 / " + ((sched.handover_docs || []).length) + "건"));
+        kpiGrid.appendChild(k3);
+      } else if (isMetricMode) {
+        const k1 = el("div", "atlas-kpi");
+        k1.appendChild(el("span", "atlas-kpi__label", "확정 병합 합계 (" + (agg.metric_label || "-") + ")"));
+        k1.appendChild(el("strong", "atlas-kpi__value", formatKrw(agg.grand_total_krw || 0)));
+        kpiGrid.appendChild(k1);
+
+        const k2 = el("div", "atlas-kpi");
+        k2.appendChild(el("span", "atlas-kpi__label", "정렬 행 / 출처 수"));
+        k2.appendChild(el("strong", "atlas-kpi__value", (agg.total_aligned_rows || 0) + "행 / " + (rep.citations || []).length + "건"));
+        kpiGrid.appendChild(k2);
+
+        const k3 = el("div", "atlas-kpi");
+        k3.appendChild(el("span", "atlas-kpi__label", "요청 기간 미확보 공백"));
+        k3.appendChild(el("strong", "atlas-kpi__value", ((agg.missing_months || []).length) + "개월"));
+        kpiGrid.appendChild(k3);
+      } else {
+        const k1 = el("div", "atlas-kpi");
+        k1.appendChild(el("span", "atlas-kpi__label", "분석 유형"));
+        k1.appendChild(el("strong", "atlas-kpi__value", (rep.intent && rep.intent.target_label) || "문서 종합 요약"));
+        kpiGrid.appendChild(k1);
+
+        const k2 = el("div", "atlas-kpi");
+        k2.appendChild(el("span", "atlas-kpi__label", "참조 원천 문서"));
+        k2.appendChild(el("strong", "atlas-kpi__value", ((rep.citations || []).length) + "건"));
+        kpiGrid.appendChild(k2);
+
+        const k3 = el("div", "atlas-kpi");
+        k3.appendChild(el("span", "atlas-kpi__label", "사용 모델"));
+        k3.appendChild(el("strong", "atlas-kpi__value", rep.ai_model || "deterministic"));
+        kpiGrid.appendChild(k3);
+      }
 
       const k4 = el("div", "atlas-kpi");
       k4.appendChild(el("span", "atlas-kpi__label", "실행 모드"));
-      k4.appendChild(el("strong", "atlas-kpi__value", rep.ai_mode === "gemini_hybrid" ? "Gemini 하이브리드" : "결정론적 집계"));
+      k4.appendChild(el("strong", "atlas-kpi__value", rep.ai_mode === "gemini_hybrid" ? "Gemini 하이브리드" : "결정론적 분석"));
       kpiGrid.appendChild(k4);
       wrap.appendChild(kpiGrid);
 
       const kakaoBox = el("pre", "atlas-pre", rep.kakao_summary || "");
       wrap.appendChild(kakaoBox);
 
-      if ((agg.missing_months || []).length > 0) {
+      if (isMetricMode && (agg.missing_months || []).length > 0) {
         const missBar = el("div", "atlas-badges");
         missBar.appendChild(el("span", "atlas-badge atlas-badge--ref", "미확보 공백: " + agg.missing_months.join(", ")));
         wrap.appendChild(missBar);
@@ -1322,6 +1359,41 @@
 
       const insBox = el("pre", "atlas-pre", rep.insight_markdown || "");
       wrap.appendChild(insBox);
+
+      if (isScheduleMode && ((rep.schedule.upcoming_tasks || []).length > 0)) {
+        wrap.appendChild(el("h3", "atlas-dept-card__title", "예정 업무 · 마감 타임라인 (클릭 시 원문 열기)"));
+        const tw = el("div", "atlas-table-wrap");
+        const tbl = el("table", "atlas-data-table");
+        const thd = el("thead");
+        const htr = el("tr");
+        ["마감 기한", "갈래", "상태", "과업명", "핵심 할 일 / 요약"].forEach(function (h) { htr.appendChild(el("th", "", h)); });
+        thd.appendChild(htr);
+        tbl.appendChild(thd);
+        const tb = el("tbody");
+        rep.schedule.upcoming_tasks.forEach(function (t) {
+          const tr = el("tr");
+          tr.appendChild(el("td", "", t.due_raw || t.due_end || "-"));
+          tr.appendChild(el("td", "", t.category || "-"));
+          tr.appendChild(el("td", "", t.status || "예정"));
+          const tdTitle = el("td");
+          const openBtn = el("button", "btn btn--quiet btn--small", t.title);
+          openBtn.type = "button";
+          openBtn.addEventListener("click", async function () {
+            state.tab = "explorer";
+            syncSidebarTabs();
+            await loadAssets();
+            await loadAssetDetail(t.asset_public_id);
+          });
+          tdTitle.appendChild(openBtn);
+          tr.appendChild(tdTitle);
+          const actTxt = (t.action_items && t.action_items.length > 0) ? t.action_items[0] : (t.summary_line || "");
+          tr.appendChild(el("td", "", actTxt));
+          tb.appendChild(tr);
+        });
+        tbl.appendChild(tb);
+        tw.appendChild(tbl);
+        wrap.appendChild(tw);
+      }
 
       if ((agg.monthly_rollups || []).length > 0) {
         const tw = el("div", "atlas-table-wrap");

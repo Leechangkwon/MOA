@@ -897,6 +897,26 @@ impl Database {
         Ok(res.rows_affected() > 0)
     }
 
+    pub async fn heal_atlas_connection_to_gemini(
+        &self,
+        id: i64,
+        encrypted_secret: &[u8],
+        secret_nonce: &[u8],
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE public.atlas_connections \
+             SET provider = 'gemini', encrypted_secret = $2, secret_nonce = $3, \
+                 status = 'active', last_error = '', updated_at = now() \
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(encrypted_secret)
+        .bind(secret_nonce)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
     pub async fn create_atlas_oauth_state(
         &self,
         state_hash: &str,

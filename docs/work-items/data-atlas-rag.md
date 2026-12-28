@@ -38,7 +38,7 @@
 2. **보안 린트 (`bash /srv/moa/scripts/security_lint.sh`)**:
    - `/mnt/e/MOA` 및 `/srv/moa` 모두 **결과: 통과 (금지 패턴 0건)**
 3. **Rust 단위 테스트 (`cargo test`)**:
-   - `moa-core`: **57 passed; 0 failed** (`atlas_rag` 노션 마크다운 파이프 표 파서·`atlas_deliverables` 포함)
+   - `moa-core`: **59 passed; 0 failed** (`atlas_rag` 노션 마크다운 파이프 표 파서·3모드 적응형 `schedule_briefing`·`atlas_deliverables` 포함)
    - `moa-db`: 컴파일 통과 (**0 failed**)
    - `moa-web`: **21 passed; 0 failed**
    - `moa-server`: **53 passed; 0 failed; 2 ignored** / `moa_cli`: **1 passed; 0 failed**
@@ -58,6 +58,9 @@
    - 최초 등록(`id=2`, `provider=gemini`) 시 실행 `#15~#17`에서 실제 `gemini-3.6-flash` 호출(`gemini_hybrid`) 성공 확인. 다만 이후 `id=3`이 `provider=notion`으로 잘못 등록되어(`HTTP 401`) 사용자에게 `gemini` 재등록 안내 필요
    - 점검 중 발견한 4가지 병목(노션 메타데이터 240자 절단, 노션 마크다운 파이프 표 미파싱, `"단가"` 키워드 오분류, `gemini-3.6-flash` 모델 순서) 즉시 수정 후 실서버 반영
    - 수정 후 실데이터 163건 대상 라이브 검증: `"25~26년 기공료 집계해서 보고해 줘"` → `2025년 2,649,854,318원` + `2026년 434,216,616원` = `3,084,070,934원` (`46행`) 정확 합산, `"마케팅 광고비 및 DB 단가 정리"` → `마케팅 · DB` 정상 분류 확인
+7. **3모드 적응형 RAG(`metric_aggregation` / `schedule_briefing` / `document_synthesis`) & `AIza...` 키 자동 복구 검증 (`2026-12-28`)**:
+   - `"전략기획실 1월 4일 출근 이후 예정된 전략 기획실 업무 일정 및 내용 요약해 줘"` 라이브 실행: `report_mode = "schedule_briefing"`, `upcoming_tasks = 35건`, `first_week_count = 19건`, `pending_decisions = 12건`, `handover_docs = 7건`, 4슬라이드 HTML(`0원` 0건) 및 일정/인수인계 `.xlsx` 생성 통과
+   - `test_atlas_mobile_browser.py`: `360x800`·`375x667`·`390x844`·`768x1024`·`1440x900` 및 HTTPS(`390x844`) 재검증 통과 (`BASELINE_COUNTS: 11,156,1,3,163,798`)
 
 ### 미검증 항목
 - `Moaapi`를 `provider=gemini`로 재등록한 뒤 163블록 벡터 임베딩 전체 색인(`embed-sync`) 및 실제 회사 Notion / Google Workspace / BigQuery 자격증명 연동 왕복 테스트
