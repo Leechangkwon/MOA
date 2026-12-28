@@ -58,6 +58,7 @@
       period: "ALL",
       search: "",
       viewMode: "summary",
+      filtersCollapsed: false,
       theme: readInitialTheme(),
       checks: loadChecks(),
       statusMsg: "",
@@ -245,6 +246,25 @@
     function renderControls(isSchedule, isMetric, sched, agg) {
       const box = el("section", "adash-card adash-controls");
 
+      const topBar = el("div", "adash-controls__top");
+      topBar.appendChild(
+        el("span", "adash-badge", "필터 · 갈래: " + state.category + " · 시기: " + state.period)
+      );
+      const toggleBtn = el(
+        "button",
+        "adash-btn",
+        state.filtersCollapsed ? "🔽 상세 필터 펼치기" : "🔼 상세 필터 접기"
+      );
+      toggleBtn.type = "button";
+      toggleBtn.id = "adash-filter-collapse-toggle";
+      toggleBtn.setAttribute("aria-expanded", state.filtersCollapsed ? "false" : "true");
+      toggleBtn.addEventListener("click", function () {
+        state.filtersCollapsed = !state.filtersCollapsed;
+        render();
+      });
+      topBar.appendChild(toggleBtn);
+      box.appendChild(topBar);
+
       // 4-Cut Quick-Jump Switcher
       const cutRow = el("div", "adash-pill-row");
       [
@@ -264,6 +284,9 @@
         cutRow.appendChild(cb);
       });
       box.appendChild(cutRow);
+
+      const body = el("div", "adash-controls__body");
+      body.hidden = state.filtersCollapsed;
 
       if (isSchedule && sched) {
         const catCounts = {};
@@ -290,7 +313,7 @@
           });
           catRow.appendChild(b);
         });
-        box.appendChild(catRow);
+        body.appendChild(catRow);
 
         const perRow = el("div", "adash-pill-row");
         [
@@ -311,7 +334,7 @@
           });
           perRow.appendChild(pb);
         });
-        box.appendChild(perRow);
+        body.appendChild(perRow);
       } else if (isMetric && agg) {
         const yrRow = el("div", "adash-pill-row");
         const allY = el("button", "adash-pill-btn", "전체 연도");
@@ -332,7 +355,7 @@
           });
           yrRow.appendChild(b);
         });
-        box.appendChild(yrRow);
+        body.appendChild(yrRow);
       }
 
       const sRow = el("div", "adash-search-row");
@@ -373,7 +396,8 @@
         });
         sRow.appendChild(resetBtn);
       }
-      box.appendChild(sRow);
+      body.appendChild(sRow);
+      box.appendChild(body);
       return box;
     }
 

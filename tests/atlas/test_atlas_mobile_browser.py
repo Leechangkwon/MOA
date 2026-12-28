@@ -296,6 +296,13 @@ def main():
                     dpage.wait_for_selector("#atlas-dash-root .adash-task-card", timeout=8000)
                     assert dpage.locator("#atlas-dash-root svg.adash-svg").count() >= 4
                     assert_no_horizontal_overflow(dpage, f"{label}/schedule_dashboard")
+                    ctrl_pos = dpage.evaluate("() => getComputedStyle(document.querySelector('.adash-controls')).position")
+                    assert ctrl_pos == "static", f"[{label}] Expected .adash-controls position=static, got {ctrl_pos}"
+                    dpage.locator("#adash-filter-collapse-toggle").click()
+                    dpage.wait_for_timeout(150)
+                    assert dpage.locator(".adash-controls__body").is_hidden(), f"[{label}] Filter collapse toggle did not hide body"
+                    dpage.locator("#adash-filter-collapse-toggle").click()
+                    dpage.wait_for_timeout(150)
 
                     # Verify 4-cut quick-jump buttons work
                     dpage.locator(".adash-cut-btn").nth(2).click()
@@ -335,6 +342,8 @@ def main():
                     assert r1440 and r1440.status == 200
                     d1440.wait_for_selector("#atlas-dash-root svg.adash-svg", timeout=8000)
                     assert d1440.locator("#atlas-dash-root svg.adash-svg").count() >= 4
+                    ctrl_pos_1440 = d1440.evaluate("() => getComputedStyle(document.querySelector('.adash-controls')).position")
+                    assert ctrl_pos_1440 == "static", f"[desktop_1440] Expected .adash-controls position=static, got {ctrl_pos_1440}"
                     assert_no_horizontal_overflow(d1440, "desktop_1440/run43_dashboard")
                     d1440.screenshot(path=str(SHOT_DIR / "atlas_dashboard_desktop_1440.png"), full_page=True)
                     d1440.close()

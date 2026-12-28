@@ -173,18 +173,28 @@ body.adash-standalone {
 }
 
 .adash-controls {
-  position: sticky;
-  top: 8px;
-  z-index: 20;
+  position: static;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08);
 }
 
-.adash--inline .adash-controls {
-  position: static;
-  box-shadow: none;
+.adash-controls__top {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.adash-controls__body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.adash-controls__body[hidden] {
+  display: none;
 }
 
 .adash-pill-row {
@@ -568,6 +578,15 @@ body.adash-standalone {
   color: var(--adash-muted);
 }
 
+@media (max-width: 1024px) {
+  .adash-pill-row {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 4px;
+  }
+}
+
 @media (max-width: 960px) {
   .adash-kpis {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -601,15 +620,6 @@ body.adash-standalone {
   }
   .adash-kpi__val {
     font-size: 18px;
-  }
-  .adash-controls {
-    position: static;
-  }
-  .adash-pill-row {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    padding-bottom: 4px;
   }
   .adash-actions .adash-btn {
     flex: 1 1 auto;
