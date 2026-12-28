@@ -56,5 +56,7 @@ assert.ok(js.includes("submitRagToReview") && js.includes('"private"'), "Review 
 assert.ok(dashJs.includes("adash-theme-toggle") && dashJs.includes("adash-view-toggle") && dashJs.includes("adash-cut-btn"), "Dashboard theme, view, and 4-cut toggles must exist");
 assert.ok(dashJs.includes("renderSankeyChart") && dashJs.includes("renderScheduleSlopeChart") && dashJs.includes("renderHeatmapChart"), "Sankey, Slope, and Heatmap charts must exist");
 assert.ok(dashJs.includes("renderQuadrantMatrix") && dashJs.includes("renderImportanceRankingChart") && dashJs.includes("renderProjectTimeline") && dashJs.includes("submitFollowup"), "4-Quadrant Matrix, Priority Ranking, Project Timeline, and Follow-up must exist");
+assert.ok(js.includes("/atlas/api/workboard") && js.includes("renderWorkboardTab") && dashJs.includes("mountWorkboard"), "Track A zero-KRW Workboard tab and mountWorkboard must exist");
+assert.ok(dashJs.includes("renderAdaptiveView") && dashJs.includes("awb-dock"), "Track B situation-aware modular block canvas and 0-KRW block dock must exist");
 
 console.log("ATLAS_UI_TESTS: ALL PASSED (0 XSS, 0 inline styles, IME & a11y verified)");

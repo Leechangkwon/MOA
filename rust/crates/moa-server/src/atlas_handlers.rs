@@ -27,10 +27,12 @@ use moa_core::atlas_deliverables::{
 };
 use moa_core::atlas_profiler::{extract_looker_studio_urls, CANONICAL_TOPICS};
 use moa_core::atlas_rag::{
-    aggregate_cross_source_tables, extract_embedded_gemini_key, extract_schedule_briefing,
-    gemini_embed_batch, gemini_synthesize_dashboard_json, gemini_synthesize_grounded_insight,
-    gemini_test_api_key, parse_atlas_query_intent, rank_hybrid_rrf, DeptDomainCard,
-    RagCandidateBlock, ScheduleBriefing,
+    aggregate_cross_source_tables, apply_adaptive_rag_gemini_overlay,
+    apply_workboard_gemini_overlay, build_adaptive_rag_blocks, build_workboard_deterministic,
+    extract_embedded_gemini_key, extract_schedule_briefing, gemini_embed_batch,
+    gemini_synthesize_dashboard_json, gemini_synthesize_grounded_insight, gemini_test_api_key,
+    parse_atlas_query_intent, rank_hybrid_rrf, DeptDomainCard, RagCandidateBlock,
+    ScheduleBriefing,
 };
 use moa_core::authz::{can_admin, can_community_write, ROLE_ADMIN, ROLE_GUEST, ROLE_MANAGER};
 use moa_core::gemini::valid_gemini_key;
@@ -1599,7 +1601,20 @@ pub async fn post_atlas_connection_sync(
                         &format!("데이터 지도 커넥터 동기화: {} ({n}건)", conn.label),
                     )
                     .await;
-                    no_store_json(StatusCode::OK, json!({ "ok": true, "synced": n }))
+                    let (wb_refreshed, wb_ai_mode) =
+                        refresh_company_workboard_internal(&state, &sess, false, None)
+                            .await
+                            .map(|(snap, skipped)| (!skipped, snap.ai_mode))
+                            .unwrap_or((false, "deterministic".to_string()));
+                    no_store_json(
+                        StatusCode::OK,
+                        json!({
+                            "ok": true,
+                            "synced": n,
+                            "workboard_refreshed": wb_refreshed,
+                            "workboard_ai_mode": wb_ai_mode,
+                        }),
+                    )
                 }
                 Err(e) => {
                     let _ = state
@@ -2526,6 +2541,13 @@ async fn execute_atlas_rag_run(
         &citations,
         &dept_seed,
     );
+    let mut adaptive_blocks = build_adaptive_rag_blocks(
+        &report_mode,
+        &intent,
+        &aggregation,
+        schedule_opt.as_ref(),
+        &citations,
+    );
 
     let mut ai_mode = "deterministic".to_string();
     let mut ai_model = "deterministic-sql-rust".to_string();
@@ -2615,7 +2637,7 @@ async fn execute_atlas_rag_run(
                 ));
             }
 
-            let sys_json = "한국어 기업 전략·데이터 대시보드 큐레이터입니다. 제공된 팩트(금액·날짜·과업명·근거번호)를 절대 임의로 변경하거나 창작하지 말고, 반드시 아래 JSON 스키마로만 응답하세요:\n{\n  \"headline\": \"한눈에 들어오는 1문장 핵심 제목\",\n  \"executive_summary\": \"대표/경영진 보고용 2~3문장 핵심 종합 요약\",\n  \"key_takeaways\": [\"실행 포인트 1\", \"실행 포인트 2\", \"리스크/확인 사항 3\"],\n  \"workstream_insights\": [{\"stream_name\": \"기존 갈래명과 정확히 일치\", \"pre_summary\": \"~1/3 선행 경과 요약\", \"post_summary\": \"1/4 이후 실행 방향\", \"dependency_note\": \"선행→후속 핵심 연계 포인트\"}],\n  \"dept_insights\": [{\"domain_code\": \"기존 domain_code\", \"status_badge\": \"짧은 상태\", \"current_focus\": \"현재 중점 업무 1문장\"}],\n  \"task_curations\": [{\"title\": \"기존 과업명\", \"summary\": \"실무 핵심 실행 요약 1문장\"}],\n  \"kakao_summary\": \"카톡 공유용 3~4줄 요약\"\n}";
+            let sys_json = "한국어 기업 전략·데이터 보고서 편집자입니다. 절대 장황한 AI 말투(~배치했습니다, ~확인할 수 있습니다, 한눈에, 기반으로)와 슬래시 날짜(1/5 등)를 쓰지 말고 반드시 '1월 5일' 형식으로 짧은 명사구·의미 단위 줄바꿈으로 작성하세요. 제공된 팩트(금액·날짜·과업명·근거번호)를 절대 임의 변경하거나 창작하지 말고 아래 JSON 스키마로만 응답하세요:\n{\n  \"headline\": \"결론 1줄 (26자 이내)\",\n  \"verdict_lines\": [\"결론 1줄 (28자 이내)\", \"증감·조건 1줄 (28자 이내)\"],\n  \"sub_lines\": [\"보조 사실 1줄\", \"미수집·주의 1줄\"],\n  \"executive_summary\": \"핵심 요약 2문장\",\n  \"key_takeaways\": [\"실행 포인트 1\", \"실행 포인트 2\", \"주의/누락 3\"],\n  \"priority_top3\": [{\"level\": \"지금 막힘|마감 충돌|계약 위험|누락 확인\", \"tone\": \"error|warning|neutral\", \"title\": \"짧은 과업명\", \"due\": \"1월 5일\", \"risk\": \"놓치면 막히는 것 1줄\", \"action\": \"지금 할 일 1줄\"}],\n  \"compare_rows\": [{\"metric\": \"비교 기준\", \"option_a\": \"A안\", \"option_b\": \"B안\", \"winner\": \"A|B|TIE\"}],\n  \"key_facts\": [{\"label\": \"항목\", \"value\": \"확정 수치 또는 조건\"}],\n  \"kakao_summary\": \"카톡 공유용 3~4줄 핵심 요약\"\n}";
 
             if let Ok((used_model, llm_json)) =
                 gemini_synthesize_dashboard_json(key, sys_json, &prompt_ctx).await
@@ -2628,6 +2650,7 @@ async fn execute_atlas_rag_run(
                     &mut kakao_summary,
                     &llm_json,
                 );
+                apply_adaptive_rag_gemini_overlay(&mut adaptive_blocks, &llm_json);
                 insight_markdown = format!("{curated_md}\n\n---\n{det_md}");
                 if let Ok(Some(conn)) = state.db.find_latest_atlas_gemini_connection().await {
                     if conn.status == "ready" {
@@ -2670,6 +2693,7 @@ async fn execute_atlas_rag_run(
         aggregation,
         schedule: schedule_opt,
         dashboard: Some(dashboard),
+        adaptive_blocks: Some(adaptive_blocks),
         gemini_hint,
         followups: Vec::new(),
         insight_markdown,
@@ -3290,6 +3314,369 @@ pub async fn patch_atlas_rag_run_review_link(
         Ok(true) => no_store_json(StatusCode::OK, json!({ "ok": true })),
         Ok(false) => json_err(StatusCode::NOT_FOUND, "분석 이력을 찾을 수 없습니다"),
         Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "연결 저장 실패"),
+    }
+}
+
+const COMPANY_WORKBOARD_SCOPE: &str = "company:default";
+
+async fn load_company_workboard_candidates(
+    state: &AppState,
+    viewer: AtlasViewer,
+) -> Result<Vec<RagCandidateBlock>, String> {
+    let company_viewer = AtlasViewer {
+        include_reference: false,
+        ..viewer
+    };
+    let db_cands = state
+        .db
+        .fetch_rag_candidate_blocks(
+            company_viewer,
+            "업무 마감일 결정 요청 할 일 진행 중 완료 기공료 AI PoC 계약이행 본기공소 인수인계",
+            None,
+            None,
+            400,
+        )
+        .await
+        .map_err(|_| "업무 보드 원천 데이터 조회 실패".to_string())?;
+    Ok(db_cands
+        .into_iter()
+        .filter(|c| !c.is_reference_archive)
+        .map(|c| RagCandidateBlock {
+            block_id: c.block_id,
+            asset_id: c.asset_id,
+            asset_public_id: c.asset_public_id.to_string(),
+            source_system: c.source_system,
+            asset_title: c.asset_title,
+            dept_code: c.dept_code,
+            folder_trail: c.folder_trail,
+            external_url: c.external_url,
+            is_reference_archive: false,
+            block_index: c.block_index,
+            block_kind: c.block_kind,
+            block_title: c.block_title,
+            location_label: c.location_label,
+            headers: json_str_array(&c.headers_json),
+            rows: json_str_matrix(&c.rows_json),
+            plain_text: c.plain_text,
+            period_months: c.period_months,
+            topic_tags: c.topic_tags,
+            embedding: None,
+        })
+        .collect())
+}
+
+async fn refresh_company_workboard_internal(
+    state: &AppState,
+    sess: &moa_db::auth::SessionUser,
+    force_ai: bool,
+    anchor_override: Option<&str>,
+) -> Result<(moa_db::atlas::AtlasWorkboardSnapshotRow, bool), String> {
+    let viewer = build_viewer(sess, Some("0"));
+    let (live_fp, asset_count) = state
+        .db
+        .compute_company_assets_fingerprint(viewer)
+        .await
+        .map_err(|_| "문서 지문 계산 실패".to_string())?;
+
+    let existing = state
+        .db
+        .get_atlas_workboard_snapshot(COMPANY_WORKBOARD_SCOPE)
+        .await
+        .map_err(|_| "스냅샷 조회 실패".to_string())?;
+
+    if let Some(ref snap) = existing {
+        if !force_ai && snap.source_fingerprint == live_fp && anchor_override.is_none() {
+            return Ok((snap.clone(), true));
+        }
+    }
+
+    let anchor = anchor_override
+        .map(str::trim)
+        .filter(|s| s.len() == 10)
+        .unwrap_or("2027-01-04");
+    let cands = load_company_workboard_candidates(state, viewer).await?;
+    let mut board = build_workboard_deterministic(&cands, anchor);
+
+    let mut ai_mode = "deterministic".to_string();
+    let mut ai_model = "deterministic-rust".to_string();
+
+    let (gemini_key, _) = diagnose_atlas_gemini_status(state).await;
+    if let Some(ref key) = gemini_key {
+        let mut ctx_txt = format!(
+            "기준일: {} | 예정 과업: {}건 | 단기 긴급: {}건 | 컨펌 대기: {}건\n\n[우선순위 후보]\n",
+            board.anchor_date,
+            board.schedule.upcoming_tasks.len(),
+            board.schedule.first_week_count,
+            board.schedule.pending_decisions.len()
+        );
+        for p in &board.priority_top3 {
+            ctx_txt.push_str(&format!(
+                "- {} [{}] {} (마감: {}) | 막힘: {} | 할 일: {}\n",
+                p.rank, p.level, p.title, p.due, p.risk, p.action
+            ));
+        }
+        ctx_txt.push_str("\n[주요 예정 과업 10건]\n");
+        for t in board.schedule.upcoming_tasks.iter().take(10) {
+            ctx_txt.push_str(&format!(
+                "- {} [{}] {} ({}) | {}\n",
+                t.due_raw, t.status, t.title, t.category, t.summary_line
+            ));
+        }
+        for b in &board.briefings {
+            ctx_txt.push_str(&format!("- 브리핑 [{}]: {} ({})\n", b.kicker, b.headline, b.subline));
+        }
+
+        let sys_wb = "한국어 기업 전략실 업무 보드 편집자입니다. 제공된 팩트(날짜·금액·과업명)만 사용해 짧고 직관적인 결론과 막힘 이유를 다듬으세요. 슬래시 날짜(1/5 등)와 AI 상투어(~배치했습니다, 한눈에, 확인할 수 있습니다)를 절대 쓰지 마세요. 반드시 아래 JSON으로만 응답:\n{\n  \"verdict_lines\": [\"가장 먼저 할 핵심 1줄 (28자 이내)\", \"이번 주 집중 마감 1줄 (28자 이내)\"],\n  \"priority_updates\": [{\"title\": \"기존 과업명\", \"risk\": \"놓치면 막히는 것 1줄\", \"action\": \"지금 바로 할 일 1줄\"}]\n}";
+        if let Ok((used_model, llm_json)) =
+            gemini_synthesize_dashboard_json(key, sys_wb, &ctx_txt).await
+        {
+            ai_mode = "gemini_hybrid".to_string();
+            ai_model = used_model;
+            apply_workboard_gemini_overlay(&mut board, &llm_json);
+        }
+    }
+
+    let prev_count = existing.as_ref().map(|e| e.asset_count).unwrap_or(0);
+    let changed_cnt = (asset_count as i32 - prev_count).abs().max(1);
+    let board_json = serde_json::to_value(&board).unwrap_or_else(|_| json!({}));
+    let saved = state
+        .db
+        .upsert_atlas_workboard_snapshot(
+            COMPANY_WORKBOARD_SCOPE,
+            &live_fp,
+            anchor,
+            &ai_mode,
+            &ai_model,
+            asset_count as i32,
+            changed_cnt,
+            &board_json,
+        )
+        .await
+        .map_err(|_| "업무 보드 스냅샷 저장 실패".to_string())?;
+    Ok((saved, false))
+}
+
+/// Zero-KRW read endpoint for the fixed Workboard tab. Never calls Gemini on GET.
+pub async fn get_atlas_workboard(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "GET /atlas/api/workboard",
+        false,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) {
+        return json_err(StatusCode::FORBIDDEN, "데이터 지도 권한이 없습니다");
+    }
+
+    let viewer = build_viewer(&sess, Some("0"));
+    let (live_fp, live_count) = state
+        .db
+        .compute_company_assets_fingerprint(viewer)
+        .await
+        .unwrap_or_else(|_| (String::new(), 0));
+
+    let snap = match state
+        .db
+        .get_atlas_workboard_snapshot(COMPANY_WORKBOARD_SCOPE)
+        .await
+    {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            let cands = load_company_workboard_candidates(&state, viewer)
+                .await
+                .unwrap_or_default();
+            let board = build_workboard_deterministic(&cands, "2027-01-04");
+            let board_json = serde_json::to_value(&board).unwrap_or_else(|_| json!({}));
+            match state
+                .db
+                .upsert_atlas_workboard_snapshot(
+                    COMPANY_WORKBOARD_SCOPE,
+                    &live_fp,
+                    "2027-01-04",
+                    "deterministic",
+                    "deterministic-rust",
+                    live_count as i32,
+                    live_count as i32,
+                    &board_json,
+                )
+                .await
+            {
+                Ok(saved) => saved,
+                Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "초기 업무 보드 생성 실패"),
+            }
+        }
+        Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "업무 보드 조회 실패"),
+    };
+
+    let checks_rows = state
+        .db
+        .list_atlas_workboard_checks(sess.user.id)
+        .await
+        .unwrap_or_default();
+    let mut checks_map = serde_json::Map::new();
+    for (k, v) in checks_rows {
+        checks_map.insert(k, Value::Bool(v));
+    }
+    let stale = !live_fp.is_empty() && snap.source_fingerprint != live_fp;
+
+    no_store_json(
+        StatusCode::OK,
+        json!({
+            "snapshot": {
+                "scope_key": snap.scope_key,
+                "anchor_date": snap.anchor_date,
+                "ai_mode": snap.ai_mode,
+                "ai_model": snap.ai_model,
+                "asset_count": snap.asset_count,
+                "live_asset_count": live_count,
+                "stale": stale,
+                "synced_at": snap.synced_at,
+                "updated_at": snap.updated_at,
+            },
+            "board": snap.board_json,
+            "checks": Value::Object(checks_map),
+        }),
+    )
+}
+
+#[derive(Deserialize)]
+pub struct WorkboardRefreshBody {
+    pub force_ai: Option<bool>,
+    pub anchor_date: Option<String>,
+}
+
+/// Refreshes the persisted Workboard snapshot. Calls Gemini Flash ONLY when company assets changed (or force_ai=true).
+pub async fn post_atlas_workboard_refresh(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Json(body): Json<WorkboardRefreshBody>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "POST /atlas/api/workboard/refresh",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) {
+        return json_err(StatusCode::FORBIDDEN, "데이터 지도 권한이 없습니다");
+    }
+    let force_ai = body.force_ai.unwrap_or(false);
+    match refresh_company_workboard_internal(
+        &state,
+        &sess,
+        force_ai,
+        body.anchor_date.as_deref(),
+    )
+    .await
+    {
+        Ok((snap, skipped)) => {
+            write_atlas_audit(
+                &state,
+                &ctx,
+                &sess.user,
+                "atlas.workboard.refresh",
+                Some("atlas_workboard"),
+                Some(snap.id),
+                Some(&snap.scope_key),
+                "allow",
+                Some(&json!({ "ai_mode": snap.ai_mode, "skipped_unchanged": skipped, "force_ai": force_ai })),
+                if skipped {
+                    "업무 보드 변경분 없음 (AI 호출 생략 · 0원)"
+                } else {
+                    "업무 보드 스냅샷 갱신 완료"
+                },
+            )
+            .await;
+
+            let checks_rows = state
+                .db
+                .list_atlas_workboard_checks(sess.user.id)
+                .await
+                .unwrap_or_default();
+            let mut checks_map = serde_json::Map::new();
+            for (k, v) in checks_rows {
+                checks_map.insert(k, Value::Bool(v));
+            }
+            no_store_json(
+                StatusCode::OK,
+                json!({
+                    "ok": true,
+                    "ai_skipped_unchanged": skipped,
+                    "snapshot": {
+                        "scope_key": snap.scope_key,
+                        "anchor_date": snap.anchor_date,
+                        "ai_mode": snap.ai_mode,
+                        "ai_model": snap.ai_model,
+                        "asset_count": snap.asset_count,
+                        "live_asset_count": snap.asset_count,
+                        "stale": false,
+                        "synced_at": snap.synced_at,
+                        "updated_at": snap.updated_at,
+                    },
+                    "board": snap.board_json,
+                    "checks": Value::Object(checks_map),
+                }),
+            )
+        }
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct WorkboardCheckBody {
+    pub item_key: String,
+    pub checked: bool,
+}
+
+pub async fn post_atlas_workboard_check(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Json(body): Json<WorkboardCheckBody>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "POST /atlas/api/workboard/checks",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) {
+        return json_err(StatusCode::FORBIDDEN, "데이터 지도 권한이 없습니다");
+    }
+    let key = body.item_key.trim();
+    if key.is_empty() || key.chars().count() > 160 {
+        return json_err(StatusCode::BAD_REQUEST, "올바르지 않은 체크 항목 키입니다");
+    }
+    match state
+        .db
+        .set_atlas_workboard_check(sess.user.id, key, body.checked)
+        .await
+    {
+        Ok(()) => no_store_json(StatusCode::OK, json!({ "ok": true, "item_key": key, "checked": body.checked })),
+        Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "체크 상태 저장 실패"),
     }
 }
 

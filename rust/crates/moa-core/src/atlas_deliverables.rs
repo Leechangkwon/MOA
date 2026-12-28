@@ -8,8 +8,8 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::atlas_rag::{
-    AiCuratedDashboardSpec, DeptDomainCard, MergedAggregation, RagQueryIntent, RankedEvidence,
-    ScheduleBriefing,
+    AdaptiveRagBlocks, AiCuratedDashboardSpec, DeptDomainCard, MergedAggregation, RagQueryIntent,
+    RankedEvidence, ScheduleBriefing,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -39,6 +39,8 @@ pub struct AtlasRagReportPayload {
     pub schedule: Option<ScheduleBriefing>,
     #[serde(default)]
     pub dashboard: Option<AiCuratedDashboardSpec>,
+    #[serde(default)]
+    pub adaptive_blocks: Option<AdaptiveRagBlocks>,
     #[serde(default)]
     pub gemini_hint: String,
     #[serde(default)]
@@ -1343,6 +1345,7 @@ mod tests {
             aggregation: agg,
             schedule: None,
             dashboard: None,
+            adaptive_blocks: None,
             gemini_hint: String::new(),
             followups: Vec::new(),
             insight_markdown: md,
@@ -1409,6 +1412,7 @@ mod tests {
             aggregation: agg.clone(),
             schedule: Some(sched.clone()),
             dashboard: None,
+            adaptive_blocks: None,
             gemini_hint: String::new(),
             followups: Vec::new(),
             insight_markdown: md,

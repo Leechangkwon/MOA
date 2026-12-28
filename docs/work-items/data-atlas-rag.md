@@ -69,11 +69,28 @@
    - `moa-core/src/{atlas_rag.rs,atlas_deliverables.rs}`: `ScheduleTaskItem`에 `functional_dept`, `speed_score`, `accuracy_score`, `importance_score`, `quadrant`, `matrix_rationale` 추가, `WorkstreamChain`에 프로젝트 전체 기간(`span_start`, `span_end`, `avg_importance`) 추가, `ReportFollowupEntry` 및 `AtlasRagReportPayload.followups` 추가
    - `moa-db/src/atlas.rs` + `moa-server/src/{router.rs,atlas_handlers.rs}`: `update_atlas_rag_run_result_json` (`owner_only`·`include_reference` SQL 격리 적용) 및 `POST /atlas/api/rag/runs/{id}/followup` (세션+CSRF, 추가 하이브리드 RAG 검색, Gemini JSON 요약, 결과 DB 영구 저장, 감사 로그 `atlas.rag.followup`) 구현
    - `public/assets/atlas-dashboard.{css,js}` + `atlas.js`: 중요도 TOP 10 우선순위 막대 그래프, 속도×정확성 4분면 상관관계표(각 점 클릭 시 `#adash-task-inspector` 상세 패널 + 체크리스트 + `[💬 이 업무 AI 추가 질의]`), 날짜별 프로젝트 좌측·우측 날짜 축 타임라인(부서별 필터 + `연결 보기` / `프로젝트 전체 기간만` / `상세 업무만 분리 보기` + 부모 전체기간 고스트 바 + `★ 1/4 기준선`), 보고서 내 실시간 추가 질의 UI (`#adash-followup-section`) 구현
-   - 검증 결과: `node --check`, `test_atlas_ui.mjs`, `security_lint.sh` 금지 패턴 0건, `cargo test -p moa-core`(60 passed), `cargo test -p moa-server atlas`(2 passed), `test_atlas_mobile_browser.py` 전 뷰포트(`360x800` Light/Dark, `375x667`, `390x844`, `768x1024`, `1440x900`, HTTPS `390x844`) + 4분면 점 클릭 상세 패널 + 타임라인 3모드 전환 + 라이브 `POST /followup` 저장 및 새로고침 영속성 확인 통과 (`BASELINE_COUNTS: 11,156,1,4,163,798`)
+   - 검증 결과: `node --check`, `test_atlas_ui.mjs`, `security_lint.sh` 금지 패턴 0건, `cargo test -p moa-core`(60 passed), `cargo test -p moa-server atlas`(2 passed), `test_atlas_mobile_browser.py` 전 뷰포트(`360x800` Light/Dark, `375x667`, `390x844`, `768x1024`, `1440x900`, HTTPS `390x844`) + 4분면 점 클릭 상세 패널 + 타임라인 3모드 전환 + 라이브 `POST /followup` 저장 및 새로고침 영속성 확인 통과 (`BASELINE_COUNTS: 11,156,1,4,175,798`)
+10. **Phase 3 · 2-트랙 분리(고정 업무 보드 `0원` 조회 + 가변 블록 RAG) 및 실데이터(구글 기공료 통합 시트 · 노션 AI PoC/2611) 연동 (`2026-12-29`)**:
+    - DB 마이그레이션: `db/migrations/2026-12-29_data_atlas_workboard_blocks.sql` (`atlas_workboard_snapshots`, `atlas_workboard_checks`, 멱등 적용 및 `tbox_app`/`tbox_backup` 권한 부여)
+    - 실데이터 동기화 (`tbox_re`, `is_reference_archive = false`, `reference_vault` 798건 무손실 유지):
+      - 구글 `기공료 통합 시트`(`1h0_tycMrY1H5dj-4TtsC4aM-ijjZ9WnkB-0tw8kfF2k`, `월별` 2501~2611 · `요약` · `상계` · `확인필요` 4블록) 적재 및 `2611` 노션 문서와 계보 2건 연결 (`전체 기공료 정리 시트` `1JJlcwAZ...`는 403 권한 미허용으로 미수집 명시)
+      - 노션 `GRP-SEO | 제로네이트 AI 학습 POC`, `[계약이행 1~7]`, `[계약이행 5/6/7]`, `AI PoC 스캔·CAD 데이터 흐름`, `1-2 킥오프`, `2611 지급 준비(1월 5일)`, `본기공소-제로랩 운영 구조 재논의(private)`, `1월 4일 16시 AI PoC 대면 보고` 등 12건 적재 (`163` → `175`건)
+    - Rust 백엔드 (`atlas_rag.rs`, `atlas_deliverables.rs`, `moa-db/src/atlas.rs`, `atlas_handlers.rs`, `router.rs`, `shell.rs`):
+      - **Track A (`GET /atlas/api/workboard`, `POST /atlas/api/workboard/refresh`, `POST /atlas/api/workboard/checks`)**: `GET` 시 AI 호출 0원(DB 스냅샷 즉시 조회), 동기화/갱신 시 `compute_company_assets_fingerprint`로 변경 문서가 있을 때만 Flash(`gemini-3.8-flash`) 1회 정리 후 저장(미변경 시 `ai_skipped_unchanged: true`, 0원), 사용자별 체크박스 DB 영구 저장
+      - **Track B (가변 블록 RAG & 토큰 절감)**: 기본 합성 모델 체인에서 고비용 `gemini-4-carbon` 제거·`maxOutputTokens: 4096` 상한·안티슬롭/비슬래시 날짜 프롬프트 적용, `AdaptiveRagBlocks`(상황별 3블록 자동 조합 + 0원 `+ 블록 추가·빼기`), 미임베딩 정본 구글 시트 RRF 우선순위 보정 및 월별 정본 우선 중복 제거(`google_sheets` > `notion_page`)
+    - 프론트엔드 (`atlas.js`, `atlas-dashboard.{js,css}`, `shell.rs`): `/atlas/` 기본 진입 탭을 `1. 업무 보드 (0원)`으로 전환(우선순위 TOP 3 · 핵심 브리핑 3종 · 4분면 매트릭스 · 프로젝트별 체크리스트), `2. 질의 · 보고서 (RAG)`에 가변 블록 캔버스 및 `+ 블록 추가 · 빼기(0원)` 도크 + `4컷 상세 뷰` 전환 제공
+    - 검증 결과:
+      - `cargo test -p moa-core atlas_` (17 passed), `cargo test -p moa-web atlas` (1 passed), `cargo test -p moa-server atlas_` (2 passed)
+      - `node --check` (2종) & `node tests/atlas/test_atlas_ui.mjs`: **ALL PASSED (0 XSS, 0 inline styles, IME & a11y verified)**
+      - `bash /srv/moa/scripts/security_lint.sh`: **통과 (금지 패턴 0건)**
+      - 라이브 API 증분·정산 검증: `POST /workboard/refresh` 1회차 `gemini_hybrid (gemini-3.8-flash, assets=175)` → 2회차 `ai_skipped_unchanged=True` (0원); `"25~26년 기공료 집계해서 보고해 줘"` → **`4,333,307,341원`** (`2025` 12개월 `2,564,057,085원` + `2026` 1~11월 `1,769,250,256원`, 공백 `2026-12` 1개월, 노션 23개월 중복 자동 제외) — 구글 시트 `요약` 탭과 1원 오차 없이 일치
+      - `python tests/atlas/test_atlas_mobile_browser.py`: `360x800` Light/Dark, `375x667`, `390x844`, `768x1024`, `1440x900`, `https://moa.qaredi.com/atlas/` (`390x844`) 전 뷰포트 통과 (`BASELINE_COUNTS: 11,156,1,4,175,798`)
 
 ### 미검증 항목
-- 실물 휴대폰(물리 iOS Safari / Android 기기) 직접 터치·키보드 검증 (위 5·8번은 Headless Chrome 모바일 에뮬레이션으로 대체 검증함)
-- 회사 실제 Google Workspace / BigQuery 자격증명 연동 왕복 테스트 (현재 라이브 Gemini API 키 `Moa` 연동 및 163개 노션 자산 기반 벡터 임베딩 색인·`gemini_hybrid` 실행 `#43`은 검증 완료)
+- 실물 휴대폰(물리 iOS Safari / Android 기기) 직접 터치·키보드 검증 (Headless Chrome 모바일 에뮬레이션으로 대체 검증함)
+- `tests/wiki_check.sh`: 순수 Rust WSL 환경에 `php` 미설치로 미실행 (rc 127)
+- 구글 `전체 기공료 정리 시트`(`1JJlcwAZfQEoFkgwkgXKMyIpf0r8TJEeXgHpMnSzUkog`): `pkdkak@tugether.ai` 계정 `403 Forbidden` 권한 미허용으로 미수집 (권한 부여 후 추가 연동 가능)
+- 회사 실제 BigQuery 자격증명 연동 왕복 테스트 (Google Sheets `기공료 통합 시트`, Notion 실문서, Gemini API `gemini-3.8-flash` 라이브 연동은 검증 완료)
 
 ## 서버 적용 (Phase 2)
 

@@ -8,12 +8,14 @@
   const canToggleRef = root.getAttribute("data-can-toggle-reference") === "1";
 
   const state = {
-    tab: "departments",
+    tab: "workboard",
     includeReference: false,
     canToggleReference: canToggleRef,
     referenceTotalCount: 0,
     googleOauthReady: false,
     bootstrap: null,
+    workboard: null,
+    workboardBusy: false,
     coverage: null,
     coverageYear: "all",
     coverageDept: "",
@@ -95,6 +97,10 @@
   function switchTab(nextTab) {
     state.tab = nextTab;
     syncSidebarTabs();
+    if (nextTab === "workboard" && !state.workboard) {
+      loadWorkboard();
+      return;
+    }
     if (nextTab === "coverage" && !state.coverage) {
       loadCoverage();
       return;
@@ -112,6 +118,59 @@
       return;
     }
     render();
+  }
+
+  async function loadWorkboard() {
+    state.workboardBusy = true;
+    render();
+    try {
+      state.workboard = await apiJson("/atlas/api/workboard");
+      state.workboardBusy = false;
+      render();
+    } catch (err) {
+      state.workboardBusy = false;
+      setStatus("업무 보드 조회 실패: " + err.message, true);
+      render();
+    }
+  }
+
+  async function refreshWorkboard(forceAi) {
+    state.workboardBusy = true;
+    setStatus(forceAi ? "AI(Flash)로 업무 보드를 다시 다듬는 중…" : "변경된 문서가 있는지 확인하는 중…", false);
+    render();
+    try {
+      const res = await apiJson("/atlas/api/workboard/refresh", {
+        method: "POST",
+        body: JSON.stringify({ force_ai: Boolean(forceAi) }),
+      });
+      state.workboard = res;
+      state.workboardBusy = false;
+      setStatus(
+        res.ai_skipped_unchanged
+          ? "변경된 문서가 없어 AI 호출을 생략했습니다 (0원)."
+          : "업무 보드 갱신 완료 (" + ((res.snapshot && res.snapshot.ai_model) || "정리 완료") + ").",
+        false
+      );
+      render();
+    } catch (err) {
+      state.workboardBusy = false;
+      setStatus("업무 보드 갱신 실패: " + err.message, true);
+      render();
+    }
+  }
+
+  async function toggleWorkboardCheck(itemKey, checked) {
+    try {
+      await apiJson("/atlas/api/workboard/checks", {
+        method: "POST",
+        body: JSON.stringify({ item_key: itemKey, checked: Boolean(checked) }),
+      });
+      if (state.workboard && state.workboard.checks) {
+        state.workboard.checks[itemKey] = Boolean(checked);
+      }
+    } catch (err) {
+      setStatus("체크 저장 실패: " + err.message, true);
+    }
   }
 
   async function loadRagStatus() {
@@ -637,11 +696,12 @@
     const nav = el("div", "atlas-tabs");
     nav.setAttribute("role", "tablist");
     [
-      ["departments", "1. 부서별 업무 · 데이터 지도"],
-      ["coverage", "2. '24~'26 커버리지 레이더"],
-      ["explorer", "3. 통합 검색 · 표 인스펙터"],
-      ["connectors", "4. 계보 · 커넥터 연동"],
-      ["rag", "5. AI 인사이트 · 병합 보고"],
+      ["workboard", "1. 업무 보드 (0원)"],
+      ["rag", "2. 질의 · 보고서 (RAG)"],
+      ["departments", "3. 부서별 지도"],
+      ["coverage", "4. '24~'26 커버리지"],
+      ["explorer", "5. 통합 검색 · 표"],
+      ["connectors", "6. 계보 · 커넥터"],
     ].forEach(function (pair) {
       const btn = el("button", "atlas-tab", pair[1]);
       btn.type = "button";
@@ -653,6 +713,45 @@
       nav.appendChild(btn);
     });
     return nav;
+  }
+
+  function renderWorkboardTab() {
+    const wrap = el("section", "atlas-app");
+    if (!state.workboard && state.workboardBusy) {
+      wrap.appendChild(el("div", "atlas-state-box", "업무 보드 스냅샷을 불러오는 중입니다…"));
+      return wrap;
+    }
+    if (!state.workboard) {
+      const box = el("div", "atlas-state-box");
+      box.appendChild(el("p", "", "업무 보드를 불러오지 못했습니다."));
+      const btn = el("button", "btn btn--quiet", "다시 불러오기");
+      btn.type = "button";
+      btn.addEventListener("click", loadWorkboard);
+      box.appendChild(btn);
+      wrap.appendChild(box);
+      return wrap;
+    }
+    const mountEl = el("div", "adash adash--inline");
+    wrap.appendChild(mountEl);
+    if (window.MoaAtlasDashboard && typeof window.MoaAtlasDashboard.mountWorkboard === "function") {
+      window.MoaAtlasDashboard.mountWorkboard(mountEl, state.workboard, {
+        busy: state.workboardBusy,
+        onRefresh: refreshWorkboard,
+        onToggleCheck: toggleWorkboardCheck,
+        onRunRag: function (q) {
+          state.tab = "rag";
+          syncSidebarTabs();
+          runRagQuery(q);
+        },
+        onOpenAsset: async function (uuid) {
+          state.tab = "explorer";
+          syncSidebarTabs();
+          await loadAssets();
+          await loadAssetDetail(uuid);
+        },
+      });
+    }
+    return wrap;
   }
 
   function renderDepartmentsTab() {
@@ -1075,7 +1174,11 @@
           sBtn.disabled = true;
           try {
             const r = await apiJson("/atlas/api/connections/" + encodeURIComponent(c.public_id) + "/sync", { method: "POST" });
-            setStatus("수집 완료: " + r.synced + "건", false);
+            state.workboard = null;
+            setStatus(
+              "수집 완료: " + r.synced + "건" + (r.workboard_refreshed ? " (업무 보드 자동 갱신됨)" : " (업무 보드 변동 없음)"),
+              false
+            );
             await loadBootstrap();
           } catch (err) {
             sBtn.disabled = false;
@@ -1236,11 +1339,10 @@
 
     const presets = el("div", "atlas-badges");
     [
-      "부서별 업무 현황 정리해 줘 특히 기획실의 1월 4일 이후 일정과 이전 연관 일정도 함께 정리해 줘",
       "25~26년 기공료 집계해서 보고해 줘",
-      "24~26년 매출 수납 월별 추이",
-      "마케팅 광고비 및 DB 단가 정리",
-      "개원 준비 및 인수인계 매뉴얼 요약",
+      "돈패닉 AI PoC 계약 조건과 1월 4일 미팅 확인 사항 정리해 줘",
+      "본기공소 제로랩 운영 구조 현행 유지안과 전액 부담안 비교해 줘",
+      "전략기획실 1월 4일 이후 예정 일정과 이전 연관 일정 정리해 줘",
     ].forEach(function (pq) {
       const pb = el("button", "btn btn--quiet btn--small", pq);
       pb.type = "button";
@@ -1347,7 +1449,9 @@
     root.appendChild(renderKpis());
     root.appendChild(renderTabBar());
 
-    if (state.tab === "departments") {
+    if (state.tab === "workboard") {
+      root.appendChild(renderWorkboardTab());
+    } else if (state.tab === "departments") {
       root.appendChild(renderDepartmentsTab());
     } else if (state.tab === "coverage") {
       root.appendChild(renderCoverageTab());
@@ -1383,10 +1487,15 @@
     return;
   }
 
-  if (window.location.hash === "#coverage") state.tab = "coverage";
+  if (window.location.hash === "#departments") state.tab = "departments";
+  else if (window.location.hash === "#coverage") state.tab = "coverage";
   else if (window.location.hash === "#explorer") state.tab = "explorer";
   else if (window.location.hash === "#connectors") state.tab = "connectors";
   else if (window.location.hash === "#rag") state.tab = "rag";
+  else state.tab = "workboard";
   syncSidebarTabs();
-  loadBootstrap();
+  loadBootstrap().then(function () {
+    if (state.tab === "workboard") loadWorkboard();
+    else if (state.tab === "rag") loadRagStatus();
+  });
 })();

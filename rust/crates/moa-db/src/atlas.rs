@@ -1321,6 +1321,148 @@ impl Database {
         .await?;
         Ok(res.rows_affected() > 0)
     }
+
+    /// Computes a deterministic SHA-256 fingerprint across all non-reference company assets.
+    /// Used so workboard AI enrichment runs ONLY when synced company assets actually changed.
+    pub async fn compute_company_assets_fingerprint(
+        &self,
+        v: AtlasViewer,
+    ) -> Result<(String, i64), sqlx::Error> {
+        let rows: Vec<(i64, String, DateTime<Utc>)> = sqlx::query_as(
+            "SELECT a.id, COALESCE(a.content_sha256, ''), a.updated_at \
+             FROM public.atlas_assets a \
+             WHERE a.is_reference_archive = false \
+               AND ( \
+                CASE \
+                  WHEN a.visibility = 'owner_only' THEN (NOT $4 AND a.owner_user_id = $1) \
+                  WHEN a.visibility = 'private' THEN ((NOT $4 AND a.owner_user_id = $1) OR ($2 AND NOT $4)) \
+                  WHEN a.visibility = 'team' THEN (a.owner_user_id = $1 OR ($2 AND NOT $4) OR ($3 IS NOT NULL AND a.team_id = $3)) \
+                  WHEN a.visibility = 'company' THEN true \
+                  ELSE false \
+                END \
+               ) \
+             ORDER BY a.id ASC",
+        )
+        .bind(v.user_id)
+        .bind(v.is_admin)
+        .bind(v.team_id)
+        .bind(v.is_acting)
+        .fetch_all(self.pool())
+        .await?;
+
+        use std::fmt::Write as _;
+        let mut raw = String::with_capacity(rows.len() * 48);
+        for (id, sha, ts) in &rows {
+            let _ = writeln!(raw, "{id}:{sha}:{}", ts.timestamp());
+        }
+        let fp = moa_core::security::sha256_hex(raw.as_bytes());
+        Ok((fp, rows.len() as i64))
+    }
+
+    pub async fn get_atlas_workboard_snapshot(
+        &self,
+        scope_key: &str,
+    ) -> Result<Option<AtlasWorkboardSnapshotRow>, sqlx::Error> {
+        sqlx::query_as::<_, AtlasWorkboardSnapshotRow>(
+            "SELECT id, scope_key, source_fingerprint, anchor_date, ai_mode, ai_model, \
+                    asset_count, changed_asset_count, board_json, synced_at, updated_at \
+             FROM public.atlas_workboard_snapshots \
+             WHERE scope_key = $1",
+        )
+        .bind(scope_key)
+        .fetch_optional(self.pool())
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upsert_atlas_workboard_snapshot(
+        &self,
+        scope_key: &str,
+        source_fingerprint: &str,
+        anchor_date: &str,
+        ai_mode: &str,
+        ai_model: &str,
+        asset_count: i32,
+        changed_asset_count: i32,
+        board_json: &Value,
+    ) -> Result<AtlasWorkboardSnapshotRow, sqlx::Error> {
+        sqlx::query_as::<_, AtlasWorkboardSnapshotRow>(
+            "INSERT INTO public.atlas_workboard_snapshots ( \
+                scope_key, source_fingerprint, anchor_date, ai_mode, ai_model, \
+                asset_count, changed_asset_count, board_json, synced_at, updated_at \
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), now()) \
+             ON CONFLICT (scope_key) DO UPDATE SET \
+                source_fingerprint = EXCLUDED.source_fingerprint, \
+                anchor_date = EXCLUDED.anchor_date, \
+                ai_mode = EXCLUDED.ai_mode, \
+                ai_model = EXCLUDED.ai_model, \
+                asset_count = EXCLUDED.asset_count, \
+                changed_asset_count = EXCLUDED.changed_asset_count, \
+                board_json = EXCLUDED.board_json, \
+                synced_at = now(), \
+                updated_at = now() \
+             RETURNING id, scope_key, source_fingerprint, anchor_date, ai_mode, ai_model, \
+                       asset_count, changed_asset_count, board_json, synced_at, updated_at",
+        )
+        .bind(scope_key)
+        .bind(source_fingerprint)
+        .bind(anchor_date)
+        .bind(ai_mode)
+        .bind(ai_model)
+        .bind(asset_count)
+        .bind(changed_asset_count)
+        .bind(board_json)
+        .fetch_one(self.pool())
+        .await
+    }
+
+    pub async fn list_atlas_workboard_checks(
+        &self,
+        user_id: i64,
+    ) -> Result<Vec<(String, bool)>, sqlx::Error> {
+        sqlx::query_as::<_, (String, bool)>(
+            "SELECT item_key, checked FROM public.atlas_workboard_checks WHERE user_id = $1",
+        )
+        .bind(user_id)
+        .fetch_all(self.pool())
+        .await
+    }
+
+    pub async fn set_atlas_workboard_check(
+        &self,
+        user_id: i64,
+        item_key: &str,
+        checked: bool,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO public.atlas_workboard_checks (user_id, item_key, checked, updated_at) \
+             VALUES ($1, $2, $3, now()) \
+             ON CONFLICT (user_id, item_key) DO UPDATE SET \
+                checked = EXCLUDED.checked, \
+                updated_at = now()",
+        )
+        .bind(user_id)
+        .bind(item_key)
+        .bind(checked)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct AtlasWorkboardSnapshotRow {
+    pub id: i64,
+    pub scope_key: String,
+    pub source_fingerprint: String,
+    pub anchor_date: String,
+    pub ai_mode: String,
+    pub ai_model: String,
+    pub asset_count: i32,
+    pub changed_asset_count: i32,
+    pub board_json: Value,
+    pub synced_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]

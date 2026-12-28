@@ -635,6 +635,15 @@ pub fn build_router(state: AppState) -> Router {
                     get(sql_handlers::get_tbox_file_for_sql),
                 )
                 .route("/atlas/api/bootstrap", get(atlas_handlers::get_atlas_bootstrap))
+                .route("/atlas/api/workboard", get(atlas_handlers::get_atlas_workboard))
+                .route(
+                    "/atlas/api/workboard/refresh",
+                    post(atlas_handlers::post_atlas_workboard_refresh),
+                )
+                .route(
+                    "/atlas/api/workboard/checks",
+                    post(atlas_handlers::post_atlas_workboard_check),
+                )
                 .route("/atlas/api/departments", get(atlas_handlers::get_atlas_departments))
                 .route("/atlas/api/departments/{code}", patch(atlas_handlers::patch_atlas_department))
                 .route("/atlas/api/coverage", get(atlas_handlers::get_atlas_coverage))

@@ -219,6 +219,10 @@
       theme: readInitialTheme(),
       checks: loadChecks(),
       statusMsg: "",
+      useLegacy4Cut: !Boolean(report.adaptive_blocks),
+      mountedBlocks: (report.adaptive_blocks && Array.isArray(report.adaptive_blocks.default_blocks) && report.adaptive_blocks.default_blocks.length > 0)
+        ? report.adaptive_blocks.default_blocks.slice()
+        : ["priority_top3", "sources_list"],
     };
 
     function saveChecks() {
@@ -1785,12 +1789,407 @@
       }
     }
 
+    function formatKoreanDate(iso) {
+      if (!iso || typeof iso !== "string") return "-";
+      if (iso.length >= 10 && iso[4] === "-" && iso[7] === "-") {
+        const m = Number(iso.slice(5, 7));
+        const d = Number(iso.slice(8, 10));
+        if (m >= 1 && m <= 12 && d >= 1 && d <= 31) return m + "월 " + d + "일";
+      }
+      return iso;
+    }
+
+    function renderPriorityTop3Block(items) {
+      const list = el("div", "awb-priority-list");
+      if (!items || items.length === 0) {
+        list.appendChild(el("div", "adash-empty", "우선순위 항목이 없습니다."));
+        return list;
+      }
+      items.forEach(function (it) {
+        const tone = it.tone === "error" || it.tone === "warning" || it.tone === "positive" ? it.tone : "neutral";
+        const row = el("div", "awb-priority-row awb-priority-row--" + tone);
+        const left = el("div", "");
+        left.appendChild(el("div", "awb-priority-rank awb-priority-rank--" + tone, it.rank || "1순위"));
+        left.appendChild(el("div", "awb-priority-level", it.level || "핵심 확인"));
+
+        const right = el("div", "awb-priority-body");
+        const head = el("div", "awb-priority-head");
+        head.appendChild(el("p", "awb-priority-title", it.title || ""));
+        if (it.due) head.appendChild(el("span", "awb-priority-due", it.due));
+        right.appendChild(head);
+        if (it.risk) right.appendChild(el("p", "awb-priority-risk", "놓치면 · " + it.risk));
+        if (it.action) right.appendChild(el("p", "awb-priority-action", "할 일 · " + it.action));
+        if (it.asset_public_id) {
+          const link = el("a", "adash-link-chip", "원천 문서 열기 ↗");
+          link.href = assetHref(it.asset_public_id);
+          link.addEventListener("click", function (ev) { openAssetLink(ev, it.asset_public_id); });
+          const actWrap = el("div", "adash-pre-links");
+          actWrap.appendChild(link);
+          right.appendChild(actWrap);
+        }
+        row.appendChild(left);
+        row.appendChild(right);
+        list.appendChild(row);
+      });
+      return list;
+    }
+
+    function renderAdaptiveBlockBody(blockId, ab, agg, sched) {
+      if (blockId === "priority_top3") {
+        return renderPriorityTop3Block(ab.priority_top3 || []);
+      }
+      if (blockId === "kpi_strip") {
+        const grid = el("div", "awb-flat-kpis");
+        const k1 = el("div", "awb-flat-kpi");
+        k1.appendChild(el("div", "awb-flat-kpi__lbl", (agg && agg.metric_label) || "확정 병합 합계"));
+        k1.appendChild(el("div", "awb-flat-kpi__val", formatKrw((agg && agg.grand_total_krw) || 0)));
+        k1.appendChild(el("div", "awb-flat-kpi__note", "정렬 행 " + ((agg && agg.total_aligned_rows) || 0) + "건 · 출처 " + (((agg && agg.source_rollups) || []).length) + "종"));
+        grid.appendChild(k1);
+
+        const yrs = (agg && agg.annual_rollups) || [];
+        const k2 = el("div", "awb-flat-kpi");
+        k2.appendChild(el("div", "awb-flat-kpi__lbl", yrs.length > 0 ? "연도별 확정 소계" : "집계 기간"));
+        k2.appendChild(
+          el(
+            "div",
+            "awb-flat-kpi__val",
+            yrs.length > 0
+              ? yrs.map(function (y) { return y.year + "년 " + ((Number(y.total_krw || 0) / 100000000).toFixed(2)) + "억"; }).join(" / ")
+              : ((report.intent && report.intent.period_start) ? report.intent.period_start + " ~ " + report.intent.period_end : "전체 기간")
+          )
+        );
+        k2.appendChild(
+          el(
+            "div",
+            "awb-flat-kpi__note",
+            yrs.map(function (y) { return y.year + "년 " + y.covered_months_count + "개월 확보"; }).join(" · ") || "월별 정본 기준"
+          )
+        );
+        grid.appendChild(k2);
+
+        const miss = (agg && agg.missing_months) || [];
+        const k3 = el("div", "awb-flat-kpi");
+        k3.appendChild(el("div", "awb-flat-kpi__lbl", "데이터 공백 · 중복 검증"));
+        k3.appendChild(el("div", "awb-flat-kpi__val", miss.length > 0 ? "미확보 " + miss.length + "개월" : "전월 확보"));
+        k3.appendChild(
+          el(
+            "div",
+            "awb-flat-kpi__note",
+            miss.length > 0 ? "공백: " + miss.slice(0, 6).join(", ") : "요청 기간 누락 없음"
+          )
+        );
+        grid.appendChild(k3);
+        return grid;
+      }
+      if (blockId === "monthly_ledger") {
+        const months = (agg && agg.monthly_rollups) || [];
+        if (months.length === 0) {
+          return el("div", "adash-empty", "집계된 월별 표가 없습니다.");
+        }
+        const tw = el("div", "awb-table-wrap");
+        const tbl = el("table", "awb-table");
+        const thead = document.createElement("thead");
+        const htr = document.createElement("tr");
+        ["귀속월", "확정 금액", "행수 · 출처"].forEach(function (h, idx) {
+          htr.appendChild(el("th", idx >= 1 ? "awb-num-col" : "", h));
+        });
+        thead.appendChild(htr);
+        tbl.appendChild(thead);
+        const tb = document.createElement("tbody");
+        months.slice().reverse().forEach(function (m) {
+          const tr = document.createElement("tr");
+          tr.appendChild(el("td", "", m.month));
+          tr.appendChild(el("td", "awb-num-col", formatKrw(m.total_krw)));
+          tr.appendChild(el("td", "awb-num-col", m.row_count + "행 · " + (m.sources || []).join(", ")));
+          tb.appendChild(tr);
+        });
+        tbl.appendChild(tb);
+        tw.appendChild(tbl);
+        return tw;
+      }
+      if (blockId === "source_split") {
+        const srcs = (agg && agg.source_rollups) || [];
+        if (srcs.length === 0) return el("div", "adash-empty", "출처별 비중 데이터가 없습니다.");
+        const totalAbs = srcs.reduce(function (acc, s) { return acc + Math.abs(Number(s.total_krw || 0)); }, 0) || 1;
+        const box = el("div", "adash-stack");
+        const barSvg = svgEl("svg", { viewBox: "0 0 100 10", preserveAspectRatio: "none", class: "awb-split-svg", role: "img", "aria-label": "출처별 비중 막대" });
+        const colors = [brandHex(), midHex(), softHex(), warnHex()];
+        let cursorX = 0;
+        srcs.forEach(function (s, idx) {
+          const wPct = Math.max(4, Math.round((Math.abs(Number(s.total_krw || 0)) / totalAbs) * 100));
+          const drawW = Math.min(100 - cursorX, wPct);
+          if (drawW > 0) {
+            barSvg.appendChild(svgEl("rect", { x: cursorX, y: 0, width: drawW, height: 10, rx: idx === 0 ? 3 : 0, fill: colors[idx % colors.length] }));
+            cursorX += drawW;
+          }
+        });
+        box.appendChild(barSvg);
+        const list = el("div", "awb-kv-list");
+        srcs.forEach(function (s) {
+          const pct = Math.round((Math.abs(Number(s.total_krw || 0)) / totalAbs) * 100);
+          const row = el("div", "awb-kv-row");
+          row.appendChild(el("span", "awb-kv-key", s.source_system + " (" + s.row_count + "행)"));
+          row.appendChild(el("span", "awb-kv-val", formatKrw(s.total_krw) + " · " + pct + "%"));
+          list.appendChild(row);
+        });
+        box.appendChild(list);
+        return box;
+      }
+      if (blockId === "compare_table") {
+        const rows = ab.compare_rows || [];
+        if (rows.length === 0) {
+          return el("div", "adash-empty", "비교 항목이 충분하지 않습니다. 아래 '근거 문서' 블록을 추가해 원문을 확인하세요.");
+        }
+        const tw = el("div", "awb-table-wrap");
+        const tbl = el("table", "awb-table");
+        const thead = document.createElement("thead");
+        const htr = document.createElement("tr");
+        ["비교 기준", "A안", "B안"].forEach(function (h) { htr.appendChild(el("th", "", h)); });
+        thead.appendChild(htr);
+        tbl.appendChild(thead);
+        const tb = document.createElement("tbody");
+        rows.forEach(function (r) {
+          const tr = document.createElement("tr");
+          tr.appendChild(el("td", "", r.metric));
+          const tdA = el("td", "", r.option_a + (r.winner === "A" ? " (유리)" : ""));
+          const tdB = el("td", "", r.option_b + (r.winner === "B" ? " (유리)" : ""));
+          tr.appendChild(tdA);
+          tr.appendChild(tdB);
+          tb.appendChild(tr);
+        });
+        tbl.appendChild(tb);
+        tw.appendChild(tbl);
+        return tw;
+      }
+      if (blockId === "key_facts") {
+        const facts = ab.key_facts || [];
+        if (facts.length === 0) return el("div", "adash-empty", "추출된 핵심 항목이 없습니다.");
+        const list = el("div", "awb-kv-list");
+        facts.forEach(function (pair) {
+          const row = el("div", "awb-kv-row");
+          row.appendChild(el("span", "awb-kv-key", pair[0] || ""));
+          row.appendChild(el("span", "awb-kv-val", pair[1] || ""));
+          list.appendChild(row);
+        });
+        return list;
+      }
+      if (blockId === "quadrant_map" && sched) {
+        return renderTier2(true, false, sched, agg, report.dashboard || {});
+      }
+      if (blockId === "project_timeline" && sched) {
+        return renderProjectTimeline(sched, report.dashboard || {});
+      }
+      if (blockId === "checklist") {
+        const items = ab.checklist_items || [];
+        if (items.length === 0) return el("div", "adash-empty", "체크리스트 항목이 없습니다.");
+        const box = el("div", "");
+        items.forEach(function (pair, idx) {
+          const key = "rag_chk_" + idx + "_" + String(pair[0] || "").slice(0, 24);
+          const done = Boolean(state.checks[key]);
+          const btn = el("button", "awb-check-btn");
+          btn.type = "button";
+          btn.setAttribute("aria-pressed", String(done));
+          btn.appendChild(el("span", "awb-check-box", done ? "✓" : ""));
+          const col = el("div", "");
+          col.appendChild(el("span", "awb-check-title", pair[0] || ""));
+          if (pair[1]) col.appendChild(el("span", "awb-check-sub", pair[1]));
+          btn.appendChild(col);
+          btn.addEventListener("click", function () {
+            state.checks[key] = !state.checks[key];
+            saveChecks();
+            render();
+          });
+          box.appendChild(btn);
+        });
+        return box;
+      }
+      if (blockId === "kakao_copy") {
+        const box = el("div", "adash-stack");
+        box.appendChild(el("pre", "adash-pre", report.kakao_summary || ""));
+        const cBtn = el("button", "adash-btn adash-btn--primary", "카톡 보고 문구 복사");
+        cBtn.type = "button";
+        cBtn.addEventListener("click", function () {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(report.kakao_summary || "").then(function () {
+              state.statusMsg = "카톡 보고 문구를 복사했습니다.";
+              render();
+            });
+          }
+        });
+        box.appendChild(cBtn);
+        return box;
+      }
+      if (blockId === "sources_list") {
+        const cits = report.citations || [];
+        if (cits.length === 0) return el("div", "adash-empty", "연결된 원천 문서가 없습니다.");
+        const row = el("div", "adash-pre-links");
+        cits.forEach(function (c) {
+          const a = el("a", "adash-link-chip", "[" + c.citation_no + "] " + c.asset_title + " (" + c.source_system + ") ↗");
+          a.href = assetHref(c.asset_public_id);
+          a.addEventListener("click", function (ev) { openAssetLink(ev, c.asset_public_id); });
+          row.appendChild(a);
+        });
+        return row;
+      }
+      return el("div", "adash-empty", "표시할 블록 내용이 없습니다.");
+    }
+
+    function renderAdaptiveView() {
+      const ab = report.adaptive_blocks;
+      const wrap = el("div", "awb-wrap");
+
+      // Top recipe strip + export / legacy toggle
+      const topbar = el("div", "awb-topbar");
+      const meta = el("div", "awb-topbar__meta");
+      meta.appendChild(el("span", "", "자동 진단 · " + (ab.situation_label || "종합형")));
+      meta.appendChild(el("span", "", "·"));
+      meta.appendChild(el("span", "", report.ai_mode === "gemini_hybrid" ? "AI 정리 (" + (report.ai_model || "Gemini") + ")" : "규칙 병합 (0원)"));
+      topbar.appendChild(meta);
+
+      const acts = el("div", "adash-actions");
+      const legacyBtn = el("button", "adash-btn", "4컷 상세 뷰");
+      legacyBtn.type = "button";
+      legacyBtn.addEventListener("click", function () {
+        state.useLegacy4Cut = true;
+        render();
+      });
+      acts.appendChild(legacyBtn);
+
+      if (cfg.xlsxUrl) {
+        const xA = el("a", "adash-btn", "엑셀(.xlsx)");
+        xA.href = cfg.xlsxUrl;
+        acts.appendChild(xA);
+      }
+      if (cfg.fullReportUrl) {
+        const fA = el("a", "adash-btn", "새 창 크게 보기 ↗");
+        fA.href = cfg.fullReportUrl;
+        fA.target = "_blank";
+        fA.rel = "noopener noreferrer";
+        acts.appendChild(fA);
+      }
+      if (typeof cfg.onSubmitReview === "function") {
+        const revBtn = el("button", "adash-btn", "문서 리뷰 상신");
+        revBtn.type = "button";
+        revBtn.addEventListener("click", cfg.onSubmitReview);
+        acts.appendChild(revBtn);
+      }
+      topbar.appendChild(acts);
+      wrap.appendChild(topbar);
+
+      // Verdict (Answer-First)
+      const verdict = el("section", "awb-verdict");
+      verdict.appendChild(el("p", "awb-verdict__kicker", report.title || ab.situation_label || "보고서"));
+      const h1 = el("h1", "awb-verdict__headline");
+      const vLines = (ab.verdict_lines && ab.verdict_lines.length > 0) ? ab.verdict_lines : [report.title || "분석 결과"];
+      vLines.forEach(function (line, idx) {
+        if (idx > 0) h1.appendChild(document.createElement("br"));
+        h1.appendChild(document.createTextNode(line));
+      });
+      verdict.appendChild(h1);
+      (ab.sub_lines || []).forEach(function (sl) {
+        verdict.appendChild(el("p", "awb-verdict__sub", sl));
+      });
+      wrap.appendChild(verdict);
+
+      if (state.statusMsg) {
+        const st = el("p", "adash-status", state.statusMsg);
+        st.setAttribute("role", "status");
+        wrap.appendChild(st);
+      }
+
+      // Dynamic Mounted Blocks
+      const avail = ab.available_blocks || [];
+      const defs = ab.default_blocks || [];
+      const labelOf = function (id) {
+        const found = avail.find(function (b) { return b.id === id; });
+        return found ? found.label : id;
+      };
+
+      if (state.mountedBlocks.length === 0) {
+        wrap.appendChild(el("div", "adash-empty", "아래에서 필요한 블록을 눌러 추가하세요."));
+      } else {
+        state.mountedBlocks.forEach(function (blockId) {
+          const blk = el("section", "awb-block");
+          const head = el("div", "awb-block__head");
+          const left = el("div", "awb-block__head-left");
+          left.appendChild(el("h2", "awb-block__title", labelOf(blockId)));
+          left.appendChild(el("span", "awb-block__origin", defs.indexOf(blockId) !== -1 ? "자동 선택" : "직접 추가"));
+          head.appendChild(left);
+
+          const remBtn = el("button", "adash-btn", "빼기");
+          remBtn.type = "button";
+          remBtn.addEventListener("click", function () {
+            state.mountedBlocks = state.mountedBlocks.filter(function (id) { return id !== blockId; });
+            render();
+          });
+          head.appendChild(remBtn);
+          blk.appendChild(head);
+          blk.appendChild(renderAdaptiveBlockBody(blockId, ab, report.aggregation, report.schedule));
+          wrap.appendChild(blk);
+        });
+      }
+
+      // Add/Remove Block Dock (0-KRW)
+      const dock = el("section", "awb-dock");
+      const dHead = el("div", "awb-dock__head");
+      dHead.appendChild(el("h3", "awb-dock__title", "블록 추가 · 빼기 (API 추가 호출 없음 · 0원)"));
+      const resetBtn = el("button", "adash-btn", "기본 조합으로");
+      resetBtn.type = "button";
+      resetBtn.addEventListener("click", function () {
+        state.mountedBlocks = defs.slice();
+        render();
+      });
+      dHead.appendChild(resetBtn);
+      dock.appendChild(dHead);
+
+      const dBtns = el("div", "awb-dock__buttons");
+      avail.forEach(function (b) {
+        const on = state.mountedBlocks.indexOf(b.id) !== -1;
+        const btn = el("button", "adash-btn", (on ? "✓ " : "+ ") + b.label);
+        btn.type = "button";
+        btn.setAttribute("aria-pressed", String(on));
+        btn.addEventListener("click", function () {
+          if (on) {
+            state.mountedBlocks = state.mountedBlocks.filter(function (id) { return id !== b.id; });
+          } else {
+            state.mountedBlocks = state.mountedBlocks.concat([b.id]);
+          }
+          render();
+        });
+        dBtns.appendChild(btn);
+      });
+      dock.appendChild(dBtns);
+      wrap.appendChild(dock);
+
+      // In-Report Follow-up Query
+      wrap.appendChild(renderFollowupSection());
+      return wrap;
+    }
+
     function render() {
       syncThemeAttr();
       clearNode(container);
+
+      if (report.adaptive_blocks && !state.useLegacy4Cut) {
+        container.appendChild(renderAdaptiveView());
+        return;
+      }
+
       const isSchedule = report.report_mode === "schedule_briefing" && report.schedule;
       const isMetric = report.aggregation && (report.aggregation.total_aligned_rows || 0) > 0;
       const dash = report.dashboard || {};
+
+      if (report.adaptive_blocks) {
+        const backBar = el("div", "adash-actions");
+        const backBtn = el("button", "adash-btn adash-btn--primary", "← 가변 블록 뷰로 돌아가기 (0원)");
+        backBtn.type = "button";
+        backBtn.addEventListener("click", function () {
+          state.useLegacy4Cut = false;
+          render();
+        });
+        backBar.appendChild(backBtn);
+        container.appendChild(backBar);
+      }
 
       container.appendChild(renderHeader());
       if (report.gemini_hint && report.ai_mode !== "gemini_hybrid") {
@@ -1823,7 +2222,397 @@
     render();
   }
 
-  window.MoaAtlasDashboard = { mount: mountDashboard };
+  function mountWorkboard(container, data, opts) {
+    if (!container || !data || !data.board) return;
+    const cfg = opts || {};
+    const snap = data.snapshot || {};
+    const board = data.board || {};
+    const checks = Object.assign({}, data.checks || {});
+    const fakeReport = { schedule: board.schedule, dashboard: { workstreams: (board.schedule && board.schedule.workstreams) || [] } };
+    enrichScheduleClientSide(fakeReport);
+
+    const upcoming = (board.schedule && board.schedule.upcoming_tasks) || [];
+    const sortedUpcoming = upcoming.slice().sort(function (a, b) {
+      return (b.is_urgent ? 1 : 0) - (a.is_urgent ? 1 : 0) || (b.importance_score || 0) - (a.importance_score || 0);
+    });
+    const wbState = {
+      dept: "ALL",
+      selectedTaskId: sortedUpcoming[0] ? sortedUpcoming[0].asset_public_id : "",
+      timelineMode: "linked",
+      collapsedProjects: {},
+    };
+
+    function formatKoDate(iso) {
+      if (!iso || typeof iso !== "string") return "-";
+      if (iso.length >= 10 && iso[4] === "-" && iso[7] === "-") {
+        return Number(iso.slice(5, 7)) + "월 " + Number(iso.slice(8, 10)) + "일";
+      }
+      return iso;
+    }
+
+    function formatSyncTs(iso) {
+      if (!iso) return "-";
+      try {
+        const d = new Date(iso);
+        return (d.getMonth() + 1) + "월 " + d.getDate() + "일 " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+      } catch (_e) {
+        return String(iso).slice(0, 16);
+      }
+    }
+
+    function renderWb() {
+      clearNode(container);
+      const wrap = el("div", "awb-wrap");
+
+      // 1. Top Status Bar (Shows 0-KRW read + incremental refresh)
+      const top = el("div", "awb-topbar");
+      const meta = el("div", "awb-topbar__meta");
+      meta.appendChild(el("span", "", "고정 업무 보드 · 평소 조회 0원"));
+      meta.appendChild(el("span", "", "·"));
+      meta.appendChild(
+        el(
+          "span",
+          "",
+          (snap.ai_mode === "gemini_hybrid" ? "AI 정리됨 (" + (snap.ai_model || "Flash") + ")" : "규칙 정리") +
+            " · 기준 " +
+            formatSyncTs(snap.synced_at) +
+            " · 문서 " +
+            (snap.asset_count || 0) +
+            "건"
+        )
+      );
+      top.appendChild(meta);
+
+      const acts = el("div", "adash-actions");
+      const syncBtn = el("button", "adash-btn adash-btn--primary", cfg.busy ? "정리 중…" : (snap.stale ? "변경분 AI 재정리" : "변경분 확인 · 재정리"));
+      syncBtn.type = "button";
+      syncBtn.disabled = Boolean(cfg.busy);
+      if (cfg.busy) syncBtn.setAttribute("aria-busy", "true");
+      syncBtn.addEventListener("click", function () {
+        if (typeof cfg.onRefresh === "function") cfg.onRefresh(false);
+      });
+      acts.appendChild(syncBtn);
+
+      const forceBtn = el("button", "adash-btn", "AI 다시 다듬기");
+      forceBtn.type = "button";
+      forceBtn.disabled = Boolean(cfg.busy);
+      forceBtn.addEventListener("click", function () {
+        if (typeof cfg.onRefresh === "function") cfg.onRefresh(true);
+      });
+      acts.appendChild(forceBtn);
+      top.appendChild(acts);
+      wrap.appendChild(top);
+
+      if (snap.stale) {
+        wrap.appendChild(
+          el(
+            "div",
+            "adash-notice",
+            "새로 수집·변경된 문서가 감지되었습니다. '변경분 AI 재정리'를 누르면 변경분만 Flash로 1회 정리해 저장합니다."
+          )
+        );
+      }
+
+      // 2. Verdict Lines
+      const verdict = el("section", "awb-verdict");
+      verdict.appendChild(el("p", "awb-verdict__kicker", "출근 기준일 " + formatKoDate(board.anchor_date || "2027-01-04")));
+      const h1 = el("h1", "awb-verdict__headline");
+      (board.verdict_lines || []).forEach(function (line, i) {
+        if (i > 0) h1.appendChild(document.createElement("br"));
+        h1.appendChild(document.createTextNode(line));
+      });
+      verdict.appendChild(h1);
+      (board.sub_lines || []).forEach(function (s) {
+        verdict.appendChild(el("p", "awb-verdict__sub", s));
+      });
+      wrap.appendChild(verdict);
+
+      // 3. Priority TOP 3 Block
+      const pBlk = el("section", "awb-block");
+      const pHead = el("div", "awb-block__head");
+      const pLeft = el("div", "awb-block__head-left");
+      pLeft.appendChild(el("h2", "awb-block__title", "지금 먼저 챙길 1·2·3순위"));
+      pLeft.appendChild(el("span", "awb-block__origin", "막힘 위험 순"));
+      pHead.appendChild(pLeft);
+      pBlk.appendChild(pHead);
+
+      const pList = el("div", "awb-priority-list");
+      (board.priority_top3 || []).forEach(function (it) {
+        const tone = it.tone === "error" || it.tone === "warning" || it.tone === "positive" ? it.tone : "neutral";
+        const row = el("div", "awb-priority-row awb-priority-row--" + tone);
+        const left = el("div", "");
+        left.appendChild(el("div", "awb-priority-rank awb-priority-rank--" + tone, it.rank || "1순위"));
+        left.appendChild(el("div", "awb-priority-level", it.level || ""));
+        const right = el("div", "awb-priority-body");
+        const rHead = el("div", "awb-priority-head");
+        rHead.appendChild(el("p", "awb-priority-title", it.title || ""));
+        if (it.due) rHead.appendChild(el("span", "awb-priority-due", it.due));
+        right.appendChild(rHead);
+        if (it.risk) right.appendChild(el("p", "awb-priority-risk", "놓치면 · " + it.risk));
+        if (it.action) right.appendChild(el("p", "awb-priority-action", "할 일 · " + it.action));
+        if (it.asset_public_id && typeof cfg.onOpenAsset === "function") {
+          const btnRow = el("div", "adash-pre-links");
+          const openBtn = el("button", "adash-btn", "원문 보기");
+          openBtn.type = "button";
+          openBtn.addEventListener("click", function () { cfg.onOpenAsset(it.asset_public_id); });
+          btnRow.appendChild(openBtn);
+          right.appendChild(btnRow);
+        }
+        row.appendChild(left);
+        row.appendChild(right);
+        pList.appendChild(row);
+      });
+      pBlk.appendChild(pList);
+      wrap.appendChild(pBlk);
+
+      // 4. Pinned Real-Data Briefings (1-click jump to RAG)
+      if ((board.briefings || []).length > 0) {
+        const bGrid = el("section", "awb-brief-cards");
+        board.briefings.forEach(function (b) {
+          const card = el("article", "awb-brief-card");
+          const topPart = el("div", "");
+          topPart.appendChild(el("p", "awb-brief-card__kicker", b.kicker || ""));
+          topPart.appendChild(el("h3", "awb-brief-card__head", b.headline || ""));
+          topPart.appendChild(el("p", "awb-brief-card__sub", b.subline || ""));
+          card.appendChild(topPart);
+
+          const bot = el("div", "adash-stack");
+          const met = el("div", "awb-brief-card__metric");
+          const tone = b.tone === "error" || b.tone === "warning" || b.tone === "positive" ? b.tone : "neutral";
+          met.appendChild(el("strong", "awb-brief-card__val awb-brief-card__val--" + tone, b.metric_value || ""));
+          met.appendChild(el("span", "awb-block__origin", b.metric_note || ""));
+          bot.appendChild(met);
+
+          const ragBtn = el("button", "adash-btn", "RAG로 자세히 보기 →");
+          ragBtn.type = "button";
+          ragBtn.addEventListener("click", function () {
+            if (typeof cfg.onRunRag === "function") cfg.onRunRag(b.rag_preset_query || b.headline);
+          });
+          bot.appendChild(ragBtn);
+          card.appendChild(bot);
+          bGrid.appendChild(card);
+        });
+        wrap.appendChild(bGrid);
+      }
+
+      // 5. Department Filter Strip + 4-Quadrant Matrix (Click dot -> detail)
+      const deptSet = {};
+      sortedUpcoming.forEach(function (t) {
+        const d = t.functional_dept || "전략기획실";
+        deptSet[d] = (deptSet[d] || 0) + 1;
+      });
+      const deptNames = Object.keys(deptSet).sort(function (a, b) { return deptSet[b] - deptSet[a]; });
+
+      const filtered = sortedUpcoming.filter(function (t) {
+        return wbState.dept === "ALL" || (t.functional_dept || "전략기획실") === wbState.dept;
+      });
+      let selectedTask = filtered.find(function (t) { return t.asset_public_id === wbState.selectedTaskId; }) || filtered[0] || null;
+      if (selectedTask) wbState.selectedTaskId = selectedTask.asset_public_id;
+
+      const qBlk = el("section", "awb-block");
+      const qHead = el("div", "awb-block__head");
+      const qLeft = el("div", "awb-block__head-left");
+      qLeft.appendChild(el("h2", "awb-block__title", "속도 × 정확성 4분면 우선순위"));
+      qLeft.appendChild(el("span", "awb-block__origin", filtered.length + "건 표시 · 점 클릭 시 상세"));
+      qHead.appendChild(qLeft);
+      qBlk.appendChild(qHead);
+
+      const dRow = el("div", "adash-pill-row");
+      ["ALL"].concat(deptNames).forEach(function (dn) {
+        const btn = el("button", "adash-pill-btn", dn === "ALL" ? "전체 부서 (" + sortedUpcoming.length + ")" : dn + " (" + deptSet[dn] + ")");
+        btn.type = "button";
+        btn.setAttribute("aria-pressed", String(wbState.dept === dn));
+        btn.addEventListener("click", function () {
+          wbState.dept = dn;
+          renderWb();
+        });
+        dRow.appendChild(btn);
+      });
+      qBlk.appendChild(dRow);
+
+      const quadSplit = el("div", "adash-quad-split");
+      const svgWrap = el("div", "adash-svg-wrap");
+      const svg = svgEl("svg", { viewBox: "0 0 540 330", class: "adash-svg adash-svg--quad", role: "img", "aria-label": "속도와 정확성 4분면 우선순위 표" });
+      const px = 48, py = 20, pw = 468, ph = 264;
+      svg.appendChild(svgEl("rect", { x: px, y: py, width: pw, height: ph, rx: 8, fill: "var(--adash-surface-2)", stroke: "var(--adash-line)", "stroke-width": 1 }));
+      svg.appendChild(svgEl("rect", { x: px + pw / 2, y: py, width: pw / 2, height: ph / 2, fill: "var(--adash-brand-tint)", opacity: 0.45 }));
+      svg.appendChild(svgEl("line", { x1: px + pw / 2, y1: py, x2: px + pw / 2, y2: py + ph, stroke: "var(--adash-line)", "stroke-dasharray": "4 4" }));
+      svg.appendChild(svgEl("line", { x1: px, y1: py + ph / 2, x2: px + pw, y2: py + ph / 2, stroke: "var(--adash-line)", "stroke-dasharray": "4 4" }));
+      svg.appendChild(svgEl("text", { x: px + pw - 10, y: py + 20, "text-anchor": "end", class: "adash-svg-label" }, "Q1 최우선 집중"));
+      svg.appendChild(svgEl("text", { x: px + 10, y: py + 20, class: "adash-svg-label" }, "Q2 정밀 설계"));
+      svg.appendChild(svgEl("text", { x: px + pw - 10, y: py + ph - 10, "text-anchor": "end", class: "adash-svg-label" }, "Q3 빠른 실행"));
+      svg.appendChild(svgEl("text", { x: px + 10, y: py + ph - 10, class: "adash-svg-label" }, "Q4 계획 관리"));
+      svg.appendChild(svgEl("text", { x: px + pw / 2, y: 312, "text-anchor": "middle", class: "adash-svg-label" }, "속도 · 마감 임박도 →"));
+      svg.appendChild(svgEl("text", { x: 18, y: py + ph / 2, "text-anchor": "middle", class: "adash-svg-label", transform: "rotate(-90 18 " + (py + ph / 2) + ")" }, "정확성 · 막힘 영향 →"));
+
+      filtered.slice(0, 28).forEach(function (t) {
+        const cx = px + ((Math.max(10, Math.min(96, t.speed_score || 50)) - 10) / 86) * pw;
+        const cy = py + ph - ((Math.max(10, Math.min(96, t.accuracy_score || 50)) - 10) / 86) * ph;
+        const sel = selectedTask && selectedTask.asset_public_id === t.asset_public_id;
+        const isDone = Boolean(checks[t.asset_public_id]);
+        const dotFill = isDone ? "var(--adash-muted)" : (t.quadrant === "Q1_URGENT_PRECISE" ? "var(--adash-miss)" : t.quadrant === "Q2_DEEP_PRECISE" ? "var(--adash-brand)" : "var(--adash-warn)");
+        const g = svgEl("g", { class: "adash-svg-clickable", tabindex: 0, role: "button", "aria-label": t.title });
+        if (sel) {
+          g.appendChild(svgEl("circle", { cx: cx, cy: cy, r: 14, fill: dotFill, opacity: 0.22 }));
+        }
+        g.appendChild(svgEl("circle", { cx: cx, cy: cy, r: sel ? 7.5 : 5.5, fill: dotFill, stroke: "var(--adash-surface)", "stroke-width": 2 }));
+        const pick = function () {
+          wbState.selectedTaskId = t.asset_public_id;
+          renderWb();
+        };
+        g.addEventListener("click", pick);
+        g.addEventListener("keydown", function (ev) {
+          if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); pick(); }
+        });
+        svg.appendChild(g);
+      });
+      svgWrap.appendChild(svg);
+      quadSplit.appendChild(svgWrap);
+
+      // Selected Task Detail Card
+      const insp = el("div", "adash-inspector-card");
+      if (!selectedTask) {
+        insp.appendChild(el("p", "adash-muted", "표시할 과업이 없습니다."));
+      } else {
+        const qMeta = QUADRANT_META[selectedTask.quadrant] || QUADRANT_META.Q4_PLANNED;
+        insp.appendChild(el("p", "awb-verdict__kicker", qMeta.short + " · " + (selectedTask.functional_dept || "전략기획실")));
+        insp.appendChild(el("h3", "adash-task-title", selectedTask.title));
+        const kv = el("div", "awb-kv-list");
+        [
+          ["마감일", formatKoDate(selectedTask.due_end || selectedTask.due_start) + " (" + (selectedTask.status || "예정") + ")"],
+          ["중요도 점수", "중요도 " + (selectedTask.importance_score || 50) + " · 속도 " + (selectedTask.speed_score || 50) + " · 정확성 " + (selectedTask.accuracy_score || 50)],
+          ["근거 요약", selectedTask.summary_line || selectedTask.matrix_rationale || "-"],
+        ].forEach(function (pair) {
+          const r = el("div", "awb-kv-row");
+          r.appendChild(el("span", "awb-kv-key", pair[0]));
+          r.appendChild(el("span", "awb-kv-val", pair[1]));
+          kv.appendChild(r);
+        });
+        insp.appendChild(kv);
+
+        const btnRow = el("div", "adash-actions");
+        const isDone = Boolean(checks[selectedTask.asset_public_id]);
+        const chkBtn = el("button", "adash-btn", isDone ? "✓ 완료 해제" : "완료 체크");
+        chkBtn.type = "button";
+        chkBtn.setAttribute("aria-pressed", String(isDone));
+        chkBtn.addEventListener("click", function () {
+          const next = !Boolean(checks[selectedTask.asset_public_id]);
+          checks[selectedTask.asset_public_id] = next;
+          if (typeof cfg.onToggleCheck === "function") cfg.onToggleCheck(selectedTask.asset_public_id, next);
+          renderWb();
+        });
+        btnRow.appendChild(chkBtn);
+
+        const ragQBtn = el("button", "adash-btn adash-btn--primary", "이 과업 RAG 질의");
+        ragQBtn.type = "button";
+        ragQBtn.addEventListener("click", function () {
+          if (typeof cfg.onRunRag === "function") {
+            cfg.onRunRag(selectedTask.title + " 선행 조건과 실행 체크리스트 정리해 줘");
+          }
+        });
+        btnRow.appendChild(ragQBtn);
+
+        if (typeof cfg.onOpenAsset === "function") {
+          const docBtn = el("button", "adash-btn", "원문 열기");
+          docBtn.type = "button";
+          docBtn.addEventListener("click", function () { cfg.onOpenAsset(selectedTask.asset_public_id); });
+          btnRow.appendChild(docBtn);
+        }
+        insp.appendChild(btnRow);
+      }
+      quadSplit.appendChild(insp);
+      qBlk.appendChild(quadSplit);
+      wrap.appendChild(qBlk);
+
+      // 6. Project x Schedule Checklist / Timeline (Server-Persisted Checks)
+      const sBlk = el("section", "awb-block");
+      const sHead = el("div", "awb-block__head");
+      const sLeft = el("div", "awb-block__head-left");
+      const doneCnt = filtered.filter(function (t) { return Boolean(checks[t.asset_public_id]); }).length;
+      sLeft.appendChild(el("h2", "awb-block__title", "프로젝트별 스케줄러 · 체크리스트"));
+      sLeft.appendChild(el("span", "awb-block__origin", doneCnt + " / " + filtered.length + " 완료 (DB 자동 저장)"));
+      sHead.appendChild(sLeft);
+
+      const modeActs = el("div", "adash-actions");
+      [["linked", "상세 연결 보기"], ["projects", "프로젝트별 요약"]].forEach(function (pair) {
+        const mb = el("button", "adash-btn", pair[1]);
+        mb.type = "button";
+        mb.setAttribute("aria-pressed", String(wbState.timelineMode === pair[0]));
+        mb.addEventListener("click", function () {
+          wbState.timelineMode = pair[0];
+          renderWb();
+        });
+        modeActs.appendChild(mb);
+      });
+      sHead.appendChild(modeActs);
+      sBlk.appendChild(sHead);
+
+      const groups = {};
+      filtered.forEach(function (t) {
+        const gName = t.category || "일반 기획·협업";
+        if (!groups[gName]) groups[gName] = [];
+        groups[gName].push(t);
+      });
+      const gNames = Object.keys(groups);
+      if (gNames.length === 0) {
+        sBlk.appendChild(el("div", "adash-empty", "선택한 부서의 예정 일정이 없습니다."));
+      } else {
+        gNames.forEach(function (gn) {
+          const tasks = groups[gn].slice().sort(function (a, b) { return (a.due_end || "").localeCompare(b.due_end || ""); });
+          const minD = tasks[0] && (tasks[0].due_start || tasks[0].due_end);
+          const maxD = tasks[tasks.length - 1] && (tasks[tasks.length - 1].due_end || tasks[tasks.length - 1].due_start);
+          const isCollapsed = wbState.timelineMode === "projects" && !wbState.collapsedProjects[gn];
+
+          const pBtn = el("button", "awb-group-btn");
+          pBtn.type = "button";
+          pBtn.appendChild(el("span", "awb-check-title", (isCollapsed ? "▸ " : "▾ ") + gn + " (" + tasks.length + "건 · " + formatKoDate(minD) + " ~ " + formatKoDate(maxD) + ")"));
+          pBtn.addEventListener("click", function () {
+            wbState.collapsedProjects[gn] = !wbState.collapsedProjects[gn];
+            if (wbState.timelineMode === "linked") {
+              wbState.timelineMode = "projects";
+              wbState.collapsedProjects[gn] = false;
+            }
+            renderWb();
+          });
+          sBlk.appendChild(pBtn);
+
+          if (!isCollapsed) {
+            tasks.forEach(function (t) {
+              const checked = Boolean(checks[t.asset_public_id]);
+              const rowBtn = el("button", "awb-check-btn");
+              rowBtn.type = "button";
+              rowBtn.setAttribute("aria-pressed", String(checked));
+              rowBtn.appendChild(el("span", "awb-check-box", checked ? "✓" : ""));
+              const col = el("div", "");
+              col.appendChild(el("span", "awb-check-title", t.title));
+              col.appendChild(
+                el(
+                  "span",
+                  "awb-check-sub",
+                  formatKoDate(t.due_end || t.due_start) + " · " + (t.functional_dept || "") + (t.summary_line ? " · " + t.summary_line.slice(0, 60) : "")
+                )
+              );
+              rowBtn.appendChild(col);
+              rowBtn.addEventListener("click", function () {
+                const next = !Boolean(checks[t.asset_public_id]);
+                checks[t.asset_public_id] = next;
+                if (typeof cfg.onToggleCheck === "function") cfg.onToggleCheck(t.asset_public_id, next);
+                renderWb();
+              });
+              sBlk.appendChild(rowBtn);
+            });
+          }
+        });
+      }
+      wrap.appendChild(sBlk);
+
+      container.appendChild(wrap);
+    }
+
+    renderWb();
+  }
+
+  window.MoaAtlasDashboard = { mount: mountDashboard, mountWorkboard: mountWorkboard };
 
   const standaloneRoot = document.getElementById("atlas-dash-root");
   const dataNode = document.getElementById("atlas-dashboard-data");

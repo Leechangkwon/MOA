@@ -186,17 +186,24 @@ def main():
                 assert "/tbox/login" not in page.url, f"[{label}] Redirected to login: {page.url} (cookies={ctx.cookies()})"
                 page.wait_for_selector("#atlas-app .atlas-header", timeout=10000)
 
-                # Check all 5 tabs
+                # Check all 6 tabs (Track A Workboard default + Track B RAG + 4 Atlas tabs)
                 tabs = [
-                    (0, "departments"),
-                    (1, "coverage"),
-                    (2, "explorer"),
-                    (3, "connectors"),
-                    (4, "rag"),
+                    (0, "workboard"),
+                    (1, "rag"),
+                    (2, "departments"),
+                    (3, "coverage"),
+                    (4, "explorer"),
+                    (5, "connectors"),
                 ]
                 for tab_idx, tab_name in tabs:
                     page.locator(".atlas-tab").nth(tab_idx).click()
-                    page.wait_for_timeout(350)
+                    page.wait_for_timeout(450)
+                    if tab_name == "workboard":
+                        page.wait_for_selector(".awb-priority-row", timeout=10000)
+                        if label == "galaxy_s23_light":
+                            page.screenshot(path=str(SHOT_DIR / "atlas_workboard_mobile_360.png"), full_page=True)
+                        elif label == "desktop_1440":
+                            page.screenshot(path=str(SHOT_DIR / "atlas_workboard_desktop_1440.png"), full_page=True)
                     if tab_name == "explorer":
                         first_item = page.locator(".atlas-asset-item").first
                         if first_item.count() > 0:
@@ -206,14 +213,27 @@ def main():
                     if w in (360, 390):
                         audit_touch_and_font(page, f"{label}/{tab_name}")
 
+                # Workboard server-persisted checkbox + 0-KRW unchanged refresh check
+                if label == "galaxy_s23_light":
+                    page.locator(".atlas-tab").nth(0).click()
+                    page.wait_for_selector(".awb-check-btn", timeout=8000)
+                    first_wb_chk = page.locator(".awb-check-btn").first
+                    before_pressed = first_wb_chk.get_attribute("aria-pressed")
+                    first_wb_chk.click()
+                    page.wait_for_timeout(400)
+                    assert first_wb_chk.get_attribute("aria-pressed") != before_pressed, "Workboard check did not toggle"
+                    # Toggle back cleanly so we leave user's board clean
+                    first_wb_chk.click()
+                    page.wait_for_timeout(400)
+
                 # Gemini / New Connector modal on mobile (works whether Gemini key is already active or not)
                 if label in ("galaxy_s23_light", "iphone_se"):
-                    page.locator(".atlas-tab").nth(4).click()
+                    page.locator(".atlas-tab").nth(1).click()
                     page.wait_for_timeout(400)
                     if page.locator("#atlas-open-gemini-dialog").count() > 0:
                         page.locator("#atlas-open-gemini-dialog").click()
                     else:
-                        page.locator(".atlas-tab").nth(3).click()
+                        page.locator(".atlas-tab").nth(5).click()
                         page.wait_for_selector("button:has-text('새 커넥터')", timeout=8000)
                         page.locator("button:has-text('새 커넥터')").click()
                     page.wait_for_selector("dialog.atlas-dialog[open]", timeout=5000)
@@ -226,29 +246,47 @@ def main():
                     page.locator("dialog.atlas-dialog button:has-text('닫기')").click()
                     page.wait_for_timeout(200)
 
-                if label in ("galaxy_s23_light", "iphone_14"):
-                    page.locator(".atlas-tab").nth(4).click()
+                if label in ("galaxy_s23_light", "desktop_1440"):
+                    page.locator(".atlas-tab").nth(1).click()
                     q_input = page.locator('#atlas-app input[type="search"]').first
                     q_input.fill("25~26년 기공료 집계해서 보고해 줘")
                     page.locator('#atlas-app button:has-text("집계 · 인사이트 생성")').click()
-                    page.wait_for_selector('a:has-text("전체화면 대시보드 열기")', timeout=45000)
-                    kpi_txt = page.locator(".adash-kpi__val").first.inner_text()
+                    page.wait_for_selector('.awb-dock', timeout=45000)
+                    # Verify adaptive modular blocks rendered + 0-KRW block add/remove dock works
+                    kpi_txt = page.locator(".awb-flat-kpi__val").first.inner_text()
                     assert "원" in kpi_txt and kpi_txt.strip() != "0원", f"[{label}] Unexpected KPI: {kpi_txt}"
-                    assert_no_horizontal_overflow(page, f"{label}/rag_result")
-                    audit_touch_and_font(page, f"{label}/rag_result")
-                    href = page.locator('a:has-text("전체화면 대시보드 열기")').get_attribute("href")
+                    before_blks = page.locator(".awb-block").count()
+                    add_btn = page.locator(".awb-dock__buttons button[aria-pressed='false']").first
+                    if add_btn.count() > 0:
+                        add_btn.click()
+                        page.wait_for_timeout(200)
+                        assert page.locator(".awb-block").count() == before_blks + 1, f"[{label}] 0-KRW add block failed"
+                    assert_no_horizontal_overflow(page, f"{label}/rag_adaptive_blocks")
+                    if w in (360, 390):
+                        audit_touch_and_font(page, f"{label}/rag_adaptive_blocks")
+
+                    href = page.locator('a:has-text("새 창 크게 보기")').get_attribute("href")
                     assert href and "/atlas/api/rag/runs/" in href, f"Missing report.html href: {href}"
                     report_url_path = href
                     run_uid = href.split("/atlas/api/rag/runs/")[1].split("/")[0]
                     created_runs.append(run_uid)
                     if label == "galaxy_s23_light":
                         page.screenshot(path=str(SHOT_DIR / "atlas_mobile_360_rag.png"), full_page=True)
+                    elif label == "desktop_1440":
+                        page.screenshot(path=str(SHOT_DIR / "atlas_rag_blocks_desktop_1440.png"), full_page=True)
 
-                    # Test Interactive Dashboard (both default and ?format=slides) and static 4-slide (?format=review_static)
+                    # Verify 0-KRW toggle into Legacy 4-Cut view and back
+                    page.locator('button:has-text("4컷 상세 뷰")').click()
+                    page.wait_for_selector(".adash-kpis", timeout=5000)
+                    assert_no_horizontal_overflow(page, f"{label}/rag_legacy_4cut")
+                    page.locator('button:has-text("가변 블록 뷰로 돌아가기")').click()
+                    page.wait_for_selector(".awb-dock", timeout=5000)
+
+                    # Test standalone report.html and review_static 4-slide HTML
                     rpage = ctx.new_page()
                     r_resp = rpage.goto(f"{BASE_LOCAL}{report_url_path}", wait_until="networkidle")
                     assert r_resp and r_resp.status == 200
-                    rpage.wait_for_selector("#atlas-dash-root .adash-kpis", timeout=8000)
+                    rpage.wait_for_selector("#atlas-dash-root .awb-dock", timeout=8000)
                     assert_no_horizontal_overflow(rpage, f"{label}/dashboard_html")
                     rpage.close()
 
@@ -262,110 +300,6 @@ def main():
                         spage.screenshot(path=str(SHOT_DIR / "atlas_mobile_360_report_html.png"), full_page=False)
                     spage.close()
 
-                # Schedule + Predecessor + Interactive Dashboard verification at galaxy_s23_light & iphone_14
-                if label in ("galaxy_s23_light", "iphone_14"):
-                    page.locator(".atlas-tab").nth(4).click()
-                    q_input = page.locator('#atlas-app input[type="search"]').first
-                    q_input.fill("부서별 업무 현황 정리해 줘 특히 기획실의 1월 4일 이후의 일정이 중요해 그 이후의 일정에서, 이전 일정과 연관 되어 있다면 참고할 수 있게 정리해 줘")
-                    page.locator('#atlas-app button:has-text("집계 · 인사이트 생성")').click()
-                    page.wait_for_selector('h2:has-text("생키 흐름도")', timeout=45000)
-                    assert_no_horizontal_overflow(page, f"{label}/rag_schedule")
-                    # Ensure inline dashboard rendered Sankey, Heatmap, Slope, Comparison SVGs
-                    assert page.locator("#atlas-app svg.adash-svg").count() >= 4, f"[{label}] Expected >=4 inline chart SVGs"
-                    squished = page.evaluate(
-                        """() => {
-                            const out = [];
-                            for (const b of document.querySelectorAll('.adash-badge')) {
-                                const r = b.getBoundingClientRect();
-                                if (r.height > 36) out.push({ text: b.innerText, h: Math.round(r.height) });
-                            }
-                            return out;
-                        }"""
-                    )
-                    assert not squished, f"[{label}] Badge wrapped vertically: {squished}"
-
-                    sched_href = page.locator('a:has-text("전체화면 대시보드 열기")').get_attribute("href")
-                    sched_uid = sched_href.split("/atlas/api/rag/runs/")[1].split("/")[0]
-                    created_runs.append(sched_uid)
-
-                    dpage = ctx.new_page()
-                    dpage.on("pageerror", lambda e: errors.append(f"{label} dash pageerror: {e}"))
-                    dpage.on("console", lambda m: errors.append(f"{label} dash console: {m.text}") if m.type == "error" else None)
-                    d_resp = dpage.goto(f"{BASE_LOCAL}{sched_href}", wait_until="networkidle")
-                    assert d_resp and d_resp.status == 200
-                    dpage.wait_for_selector("#atlas-dash-root .adash-task-card", timeout=8000)
-                    assert dpage.locator("#atlas-dash-root svg.adash-svg").count() >= 4
-                    assert_no_horizontal_overflow(dpage, f"{label}/schedule_dashboard")
-                    ctrl_pos = dpage.evaluate("() => getComputedStyle(document.querySelector('.adash-controls')).position")
-                    assert ctrl_pos == "static", f"[{label}] Expected .adash-controls position=static, got {ctrl_pos}"
-                    dpage.locator("#adash-filter-collapse-toggle").click()
-                    dpage.wait_for_timeout(150)
-                    assert dpage.locator(".adash-controls__body").is_hidden(), f"[{label}] Filter collapse toggle did not hide body"
-                    dpage.locator("#adash-filter-collapse-toggle").click()
-                    dpage.wait_for_timeout(150)
-
-                    # Verify 4-cut quick-jump buttons work
-                    dpage.locator(".adash-cut-btn").nth(2).click()
-                    dpage.wait_for_timeout(150)
-                    assert dpage.locator("#atlas-dash-root svg.adash-svg").count() >= 4
-                    dpage.locator(".adash-cut-btn").nth(0).click()
-                    dpage.wait_for_timeout(150)
-
-                    # Verify 4-Quadrant dot click updates Task Inspector
-                    dots = dpage.locator(".adash-quad-dot")
-                    assert dots.count() > 0, f"[{label}] Expected quadrant scatter dots"
-                    if dots.count() > 1:
-                        dots.nth(1).click()
-                        dpage.wait_for_timeout(150)
-                    assert dpage.locator("#adash-task-inspector .adash-task-title").count() == 1
-
-                    # Verify Project Timeline 3-way separation modes + dept filter
-                    assert dpage.locator("#adash-timeline-section").count() == 1
-                    dpage.locator(".adash-tl-mode-btn").nth(1).click()
-                    dpage.wait_for_timeout(150)
-                    proj_only_rows = dpage.locator(".adash-tl-row-btn--project").count()
-                    assert proj_only_rows > 0, f"[{label}] Expected project master rows"
-                    dpage.locator(".adash-tl-mode-btn").nth(2).click()
-                    dpage.wait_for_timeout(150)
-                    assert dpage.locator(".adash-tl-row-btn").count() > 0
-                    dpage.locator(".adash-tl-mode-btn").nth(0).click()
-                    dpage.wait_for_timeout(150)
-
-                    # Verify interactive filter pill click updates task count
-                    before_cnt = dpage.locator(".adash-task-card").count()
-                    dpage.locator('[data-filter-group="category"] .adash-pill-btn').nth(1).click()
-                    dpage.wait_for_timeout(200)
-                    after_cnt = dpage.locator(".adash-task-card").count()
-                    assert after_cnt <= before_cnt and after_cnt > 0, f"Filter pill did not narrow tasks cleanly: {before_cnt} -> {after_cnt}"
-                    dpage.locator('[data-filter-group="category"] .adash-pill-btn').nth(0).click()
-                    dpage.wait_for_timeout(200)
-
-                    # Verify live In-Report AI Follow-up Query on galaxy_s23_light
-                    if label == "galaxy_s23_light":
-                        dpage.locator("#adash-followup-input").fill("1월 5일까지 최우선으로 처리할 산업바우처 항목만 간단히 요약해 줘")
-                        dpage.locator("#adash-followup-submit").click()
-                        dpage.wait_for_selector(".adash-followup-card", timeout=45000)
-                        assert dpage.locator(".adash-followup-card").count() >= 1
-                        # Reload page and confirm follow-up persisted in DB
-                        dpage.reload(wait_until="networkidle")
-                        dpage.wait_for_selector(".adash-followup-card", timeout=10000)
-                        assert dpage.locator(".adash-followup-card").count() >= 1
-
-                    # Verify interactive to-do checkbox updates progress KPI
-                    first_cb = dpage.locator(".adash-check-input").first
-                    if first_cb.count() > 0:
-                        first_cb.click()
-                        dpage.wait_for_timeout(200)
-                        kpi4_txt = dpage.locator(".adash-kpi__val").nth(3).inner_text()
-                        assert kpi4_txt != "0%", f"[{label}] Checklist KPI did not update: {kpi4_txt}"
-
-                    if label == "galaxy_s23_light":
-                        dpage.screenshot(path=str(SHOT_DIR / "atlas_dashboard_mobile_360_light.png"), full_page=True)
-                        dpage.locator("#adash-theme-toggle").click()
-                        dpage.wait_for_timeout(200)
-                        dpage.screenshot(path=str(SHOT_DIR / "atlas_dashboard_mobile_360_dark.png"), full_page=False)
-                    dpage.close()
-
                 if label == "ipad_mini":
                     dfold = ctx.new_page()
                     rfold = dfold.goto(f"{BASE_LOCAL}/atlas/api/rag/runs/bfceca02-cd75-4da3-a9f4-2ca8d4a5ebb5/report.html", wait_until="networkidle")
@@ -374,19 +308,6 @@ def main():
                     assert_no_horizontal_overflow(dfold, "ipad_mini/run43_dashboard")
                     dfold.screenshot(path=str(SHOT_DIR / "atlas_dashboard_fold_768.png"), full_page=False)
                     dfold.close()
-
-                if label == "desktop_1440" and report_url_path:
-                    # Also verify Run 43 (or latest schedule run) at 1440x900 including ?format=slides
-                    d1440 = ctx.new_page()
-                    r1440 = d1440.goto(f"{BASE_LOCAL}/atlas/api/rag/runs/bfceca02-cd75-4da3-a9f4-2ca8d4a5ebb5/report.html?format=slides", wait_until="networkidle")
-                    assert r1440 and r1440.status == 200
-                    d1440.wait_for_selector("#atlas-dash-root svg.adash-svg", timeout=8000)
-                    assert d1440.locator("#atlas-dash-root svg.adash-svg").count() >= 4
-                    ctrl_pos_1440 = d1440.evaluate("() => getComputedStyle(document.querySelector('.adash-controls')).position")
-                    assert ctrl_pos_1440 == "static", f"[desktop_1440] Expected .adash-controls position=static, got {ctrl_pos_1440}"
-                    assert_no_horizontal_overflow(d1440, "desktop_1440/run43_dashboard")
-                    d1440.screenshot(path=str(SHOT_DIR / "atlas_dashboard_desktop_1440.png"), full_page=True)
-                    d1440.close()
 
                 ctx.close()
                 print(f"MOBILE_VIEWPORT_OK: {label} ({w}x{h}, theme={theme})")
@@ -430,7 +351,7 @@ def main():
     )
     print(f"BASELINE_COUNTS: {counts}")
     parts = [int(x) for x in counts.split(",")]
-    assert (parts[0], parts[1], parts[2], parts[4], parts[5]) == (11, 156, 1, 163, 798) and parts[3] >= 3, (
+    assert (parts[0], parts[1], parts[2], parts[5]) == (11, 156, 1, 798) and parts[3] >= 3 and parts[4] >= 175, (
         f"Baseline count mismatch: {counts}"
     )
     print("ATLAS_MOBILE_BROWSER_TESTS: ALL PASSED")

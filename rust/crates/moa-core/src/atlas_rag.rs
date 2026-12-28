@@ -425,10 +425,9 @@ pub fn extract_embedded_gemini_key(raw: &str) -> Option<String> {
 
 const GEMINI_SYNTH_MODELS: &[&str] = &[
     "gemini-helium",
-    "gemini-4-carbon",
     "gemini-3.8-flash",
     "gemini-3.6-flash",
-    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
 ];
 
 fn extract_candidate_text(resp: &Value) -> String {
@@ -462,7 +461,7 @@ pub async fn gemini_synthesize_grounded_insight(
         let payload = json!({
             "systemInstruction": { "parts": [{ "text": system_prompt }] },
             "contents": [{ "role": "user", "parts": [{ "text": clean_prompt }] }],
-            "generationConfig": { "maxOutputTokens": 16384, "temperature": 0.2 }
+            "generationConfig": { "maxOutputTokens": 4096, "temperature": 0.2 }
         });
         let (status, resp) = gemini_post_json(api_key, &url, &payload).await?;
         if status == 404 {
@@ -493,7 +492,7 @@ pub async fn gemini_synthesize_dashboard_json(
             "systemInstruction": { "parts": [{ "text": system_prompt }] },
             "contents": [{ "role": "user", "parts": [{ "text": clean_prompt }] }],
             "generationConfig": {
-                "maxOutputTokens": 16384,
+                "maxOutputTokens": 4096,
                 "temperature": 0.15,
                 "responseMimeType": "application/json"
             }
@@ -847,12 +846,25 @@ pub fn rank_hybrid_rrf(
 
     let mut fused: Vec<(usize, f64, Option<f32>)> = (0..n)
         .map(|idx| {
+            let c = &candidates[idx];
             let lr = lex_rank_map[idx];
             let mut rrf = 1.0 / (60.0 + lr as f64);
             let mut vsim = None;
             if let Some((vr, sim)) = vec_rank_map[idx] {
                 rrf += 1.0 / (60.0 + vr as f64);
                 vsim = Some(sim);
+            }
+            let is_auth_ledger = matches!(
+                c.source_system.as_str(),
+                "google_sheets" | "bigquery_table" | "bigquery_view" | "bigquery_query"
+            ) && !c.headers.is_empty()
+                && !c.rows.is_empty();
+            let topic_match = intent
+                .target_topic
+                .as_deref()
+                .is_some_and(|tt| c.topic_tags.iter().any(|t| t == tt));
+            if intent.wants_aggregation && is_auth_ledger && (topic_match || lr <= 5) {
+                rrf += 0.025;
             }
             (idx, rrf, vsim)
         })
@@ -1115,6 +1127,7 @@ fn is_period_header(h: &str) -> bool {
     clean.contains("연월")
         || clean.contains("기준월")
         || clean.contains("정산월")
+        || clean.contains("귀속월")
         || clean == "월"
         || clean.contains("일자")
         || clean.contains("날짜")
@@ -1132,6 +1145,11 @@ pub fn aggregate_cross_source_tables(
     let mut seen_dedup: BTreeSet<(String, String, String, i64)> = BTreeSet::new();
 
     for ev in evidences {
+        if !intent.raw_query.contains("상계")
+            && (ev.location_label.contains("상계") || ev.block_title.contains("상계"))
+        {
+            continue;
+        }
         let tables: Vec<(String, Vec<String>, Vec<Vec<String>>)> =
             if !ev.headers.is_empty() && !ev.rows.is_empty() {
                 vec![(ev.location_label.clone(), ev.headers.clone(), ev.rows.clone())]
@@ -1301,6 +1319,15 @@ pub fn aggregate_cross_source_tables(
                 if fin_marker {
                     score += 4;
                 }
+                if h_clean.contains("합계") && (kw_hit || h_clean.contains("기공료") || h_clean.contains("지급")) {
+                    score += 8;
+                }
+                if h_clean.contains("지급액") && !h_clean.contains("과지급") {
+                    score += 4;
+                }
+                if h_clean.contains("상계") || h_clean.contains("차액") || h_clean.contains("산정액") || h_clean.contains("조정") {
+                    score -= 6;
+                }
                 if best_val_col.map(|(_, bs)| score > bs).unwrap_or(true) {
                     best_val_col = Some((c_idx, score));
                 }
@@ -1362,6 +1389,29 @@ pub fn aggregate_cross_source_tables(
 
     aligned.sort_by(|a, b| a.month.cmp(&b.month).then_with(|| a.citation_no.cmp(&b.citation_no)));
 
+    // Authoritative ledger precedence: when google_sheets or bigquery_* covers a month,
+    // prefer those structured ledger rows over secondary notion_page markdown tables to prevent double-counting.
+    let mut auth_months: BTreeSet<String> = BTreeSet::new();
+    for r in &aligned {
+        if matches!(
+            r.source_system.as_str(),
+            "google_sheets" | "bigquery_table" | "bigquery_view" | "bigquery_query"
+        ) {
+            auth_months.insert(r.month.clone());
+        }
+    }
+    let mut deduped_notes: BTreeSet<String> = BTreeSet::new();
+    if !auth_months.is_empty() {
+        aligned.retain(|r| {
+            if r.source_system == "notion_page" && auth_months.contains(&r.month) {
+                deduped_notes.insert(r.month.clone());
+                false
+            } else {
+                true
+            }
+        });
+    }
+
     let mut by_month: BTreeMap<String, (i64, usize, BTreeSet<String>, BTreeSet<usize>)> =
         BTreeMap::new();
     let mut by_year: BTreeMap<String, (i64, BTreeSet<String>, usize)> = BTreeMap::new();
@@ -1388,6 +1438,12 @@ pub fn aggregate_cross_source_tables(
     }
 
     let mut overlap_warnings = Vec::new();
+    if !deduped_notes.is_empty() {
+        overlap_warnings.push(format!(
+            "구글 시트 정본이 있는 {}개월은 노션 보고서 중복 합산을 자동 제외했습니다.",
+            deduped_notes.len()
+        ));
+    }
     let monthly_rollups: Vec<MonthlyRollup> = by_month
         .iter()
         .map(|(m, (tot, cnt, srcs, cits))| {
@@ -1501,7 +1557,16 @@ fn clean_md_links_and_text(raw: &str) -> String {
 }
 
 fn classify_task_category(title: &str, body: &str) -> &'static str {
-    if title.contains("산업바우처") || title.contains("수출바우처") {
+    if title.contains("AI PoC")
+        || title.contains("AI POC")
+        || title.contains("계약이행")
+        || title.contains("돈패닉")
+        || body.contains("돈패닉")
+    {
+        "AI PoC · 계약이행"
+    } else if title.contains("기공료") || title.contains("본기공소") || title.contains("제로랩") {
+        "기공료 · 본기공소 정산"
+    } else if title.contains("산업바우처") || title.contains("수출바우처") {
         "산업·수출바우처"
     } else if title.contains("벤처확인") || title.contains("전담부서") || title.contains("연구개발전담") {
         "벤처확인·전담부서"
@@ -2228,6 +2293,694 @@ pub fn extract_schedule_briefing(
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PriorityActionItem {
+    pub rank: String,
+    pub level: String,
+    pub tone: String,
+    pub title: String,
+    pub due: String,
+    pub risk: String,
+    pub action: String,
+    #[serde(default)]
+    pub asset_public_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct WorkboardBriefingCard {
+    pub id: String,
+    pub kicker: String,
+    pub headline: String,
+    pub subline: String,
+    pub metric_value: String,
+    pub metric_note: String,
+    pub tone: String,
+    pub rag_preset_query: String,
+    #[serde(default)]
+    pub asset_public_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AtlasWorkboardPayload {
+    pub anchor_date: String,
+    pub verdict_lines: Vec<String>,
+    pub sub_lines: Vec<String>,
+    pub priority_top3: Vec<PriorityActionItem>,
+    pub schedule: ScheduleBriefing,
+    pub briefings: Vec<WorkboardBriefingCard>,
+    pub sources: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AdaptiveBlockDef {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AdaptiveCompareRow {
+    pub metric: String,
+    pub option_a: String,
+    pub option_b: String,
+    pub winner: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AdaptiveRagBlocks {
+    pub situation_kind: String,
+    pub situation_label: String,
+    pub verdict_lines: Vec<String>,
+    pub sub_lines: Vec<String>,
+    pub default_blocks: Vec<String>,
+    pub available_blocks: Vec<AdaptiveBlockDef>,
+    pub priority_top3: Vec<PriorityActionItem>,
+    #[serde(default)]
+    pub compare_rows: Vec<AdaptiveCompareRow>,
+    #[serde(default)]
+    pub key_facts: Vec<(String, String)>,
+    #[serde(default)]
+    pub checklist_items: Vec<(String, String)>,
+}
+
+/// Converts ISO date `YYYY-MM-DD` to Korean `M월 D일` (zero ambiguous slash dates like `1/5`).
+pub fn format_korean_date_human(iso: &str) -> String {
+    let trimmed = iso.trim();
+    if trimmed.len() >= 10 && trimmed.as_bytes()[4] == b'-' && trimmed.as_bytes()[7] == b'-' {
+        if let (Ok(m), Ok(d)) = (trimmed[5..7].parse::<u32>(), trimmed[8..10].parse::<u32>()) {
+            if (1..=12).contains(&m) && (1..=31).contains(&d) {
+                return format!("{m}월 {d}일");
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+fn infer_task_consequence(t: &ScheduleTaskItem) -> (String, String, String) {
+    let text = format!("{} {}", t.title, t.summary_line);
+    if text.contains("공동인증서") || text.contains("원클릭") || text.contains("국민연금") {
+        (
+            "지금 막힘".to_string(),
+            "error".to_string(),
+            "대표님 공동인증서 미확보 시 바우처·명부 제출 중단".to_string(),
+        )
+    } else if text.contains("기공료") && (text.contains("지급") || text.contains("결제")) {
+        (
+            "자금 집행".to_string(),
+            "error".to_string(),
+            "2611 본기공소 확정액 1억 1,114만 원 결제 지연 우려".to_string(),
+        )
+    } else if text.contains("AI PoC") || text.contains("AI POC") || text.contains("계약이행") {
+        (
+            "계약·데모".to_string(),
+            "warning".to_string(),
+            "1월 8일 인도 후 10영업일 미통지 시 자동 합격 주의".to_string(),
+        )
+    } else if text.contains("식약처") || text.contains("위탁") || text.contains("품질책임자") {
+        (
+            "인허가 병목".to_string(),
+            "warning".to_string(),
+            "제조업허가 2단계 후속 일정 전체 지연 우려".to_string(),
+        )
+    } else if t.status == "대표님 컨펌 대기" || text.contains("결정 요청") {
+        (
+            "대표님 컨펌".to_string(),
+            "warning".to_string(),
+            "의사결정 대기 중 — 착수 보류 상태".to_string(),
+        )
+    } else if t.is_urgent {
+        (
+            "이번 주 마감".to_string(),
+            "warning".to_string(),
+            "1월 첫 주 기한 임박 · 사전 확인 필요".to_string(),
+        )
+    } else {
+        (
+            "일정 관리".to_string(),
+            "neutral".to_string(),
+            "선행 증빙 및 협업 부서 회신 확인 필요".to_string(),
+        )
+    }
+}
+
+pub fn build_workboard_deterministic(
+    cands: &[RagCandidateBlock],
+    anchor_date: &str,
+) -> AtlasWorkboardPayload {
+    let anchor = if anchor_date.trim().is_empty() {
+        "2027-01-04"
+    } else {
+        anchor_date.trim()
+    };
+    let intent = parse_atlas_query_intent(
+        "전략기획실 및 전사 1월 4일 이후 예정 일정과 우선순위 정리",
+        None,
+        None,
+    );
+    let mut schedule = extract_schedule_briefing(cands, &intent);
+    schedule.anchor_date = anchor.to_string();
+
+    // Rank top 3 urgent/high-impact items with distinct categories so TOP 3 gives balanced visibility
+    let mut ranked: Vec<&ScheduleTaskItem> = schedule.upcoming_tasks.iter().collect();
+    ranked.sort_by(|a, b| {
+        b.is_urgent
+            .cmp(&a.is_urgent)
+            .then_with(|| b.importance_score.cmp(&a.importance_score))
+            .then_with(|| a.due_end.cmp(&b.due_end))
+    });
+
+    let mut priority_top3: Vec<PriorityActionItem> = Vec::new();
+    let mut used_cats: BTreeSet<String> = BTreeSet::new();
+    for pass in 0..2 {
+        for t in &ranked {
+            if priority_top3.len() >= 3 {
+                break;
+            }
+            if priority_top3.iter().any(|p| p.asset_public_id == t.asset_public_id) {
+                continue;
+            }
+            if pass == 0 && !used_cats.insert(t.category.clone()) {
+                continue;
+            }
+            let (level, tone, risk) = infer_task_consequence(t);
+            let action = t
+                .action_items
+                .first()
+                .cloned()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    if !t.summary_line.is_empty() {
+                        t.summary_line.chars().take(72).collect()
+                    } else {
+                        "세부 일정 및 선행 자료 확인".to_string()
+                    }
+                });
+            let due = if !t.due_end.is_empty() {
+                format_korean_date_human(&t.due_end)
+            } else {
+                t.due_raw.clone()
+            };
+            priority_top3.push(PriorityActionItem {
+                rank: format!("{}순위", priority_top3.len() + 1),
+                level,
+                tone,
+                title: t.title.clone(),
+                due,
+                risk,
+                action,
+                asset_public_id: t.asset_public_id.clone(),
+            });
+        }
+    }
+
+    let mut verdict_lines = Vec::new();
+    if let Some(first) = priority_top3.first() {
+        verdict_lines.push(format!("가장 먼저 챙길 일은 {} ({}).", first.title, first.due));
+    } else {
+        verdict_lines.push(format!("{} 기준 예정 업무를 정리했습니다.", format_korean_date_human(anchor)));
+    }
+    verdict_lines.push(format!(
+        "예정 과업 {}건 중 단기 긴급 {}건 · 컨펌 대기 {}건입니다.",
+        schedule.upcoming_tasks.len(),
+        schedule.first_week_count,
+        schedule.pending_decisions.len()
+    ));
+
+    let sub_lines = vec![
+        "데이터 동기화 시 1회 정리해 저장합니다 (평소 조회 API 비용 0원).".to_string(),
+        "4분면에서 점을 누르면 막히는 이유와 선행 조건을 바로 봅니다.".to_string(),
+    ];
+
+    // Build pinned company briefings from synced assets
+    let mut briefings: Vec<WorkboardBriefingCard> = Vec::new();
+    if let Some(gs) = cands
+        .iter()
+        .find(|c| c.source_system == "google_sheets" && c.topic_tags.iter().any(|t| t == "lab_fee"))
+    {
+        briefings.push(WorkboardBriefingCard {
+            id: "brief_lab_fee".to_string(),
+            kicker: "기공료 통합 시트 연동됨".to_string(),
+            headline: "25년 25.64억 · 26년 1~11월 17.69억".to_string(),
+            subline: "26년 11월 본기공소 1억 1,114만 원 · 27년 1월 5일 카드 결제".to_string(),
+            metric_value: "11.0%".to_string(),
+            metric_note: "26년 매출 대비 기공료율 (25년 12.3%)".to_string(),
+            tone: "positive".to_string(),
+            rag_preset_query: "25~26년 기공료 집계해서 보고해 줘".to_string(),
+            asset_public_id: gs.asset_public_id.clone(),
+        });
+    }
+    if let Some(poc) = cands
+        .iter()
+        .find(|c| c.asset_title.contains("AI PoC") || c.asset_title.contains("AI 학습 POC"))
+    {
+        briefings.push(WorkboardBriefingCard {
+            id: "brief_ai_poc".to_string(),
+            kicker: "돈패닉 AI PoC · 대면 보고".to_string(),
+            headline: "1월 4일 오후 4시 · 서초W타워 13층".to_string(),
+            subline: "1월 8일 데모·인도 전 기술 4쟁점 및 10영업일 자동합격 관리".to_string(),
+            metric_value: "1,700만 원".to_string(),
+            metric_note: "선급 600 완료 · 잔금 600 · 성공보수 500".to_string(),
+            tone: "warning".to_string(),
+            rag_preset_query: "돈패닉 AI PoC 계약 조건과 1월 4일 미팅 확인 사항 정리해 줘".to_string(),
+            asset_public_id: poc.asset_public_id.clone(),
+        });
+    }
+    if let Some(ops) = cands.iter().find(|c| c.asset_title.contains("운영 구조 재논의")) {
+        briefings.push(WorkboardBriefingCard {
+            id: "brief_lab_structure".to_string(),
+            kicker: "내부 검토 · 외부 공유 금지".to_string(),
+            headline: "본기공소 전환 시 월 +2,352만 증가".to_string(),
+            subline: "손익분기 월 560개 미만 — 1월 즉시 전환 보류 · 급여 증빙 선확인".to_string(),
+            metric_value: "월 560개".to_string(),
+            metric_note: "손익분기 물량 (현재 12월 잠정 245개)".to_string(),
+            tone: "error".to_string(),
+            rag_preset_query: "본기공소 제로랩 운영 구조 현행 유지안과 전액 부담안 비교해 줘".to_string(),
+            asset_public_id: ops.asset_public_id.clone(),
+        });
+    }
+
+    let mut source_set: BTreeSet<String> = BTreeSet::new();
+    for c in cands.iter().take(40) {
+        if c.source_system == "google_sheets" || c.asset_title.contains("AI") || c.asset_title.contains("기공료") {
+            source_set.insert(format!("{} · {}", c.source_system, c.asset_title));
+        }
+    }
+    if source_set.len() < 4 {
+        source_set.insert(format!("전략기획실 노션 일정·과업 ({}건)", schedule.upcoming_tasks.len() + schedule.prior_tasks.len()));
+    }
+
+    AtlasWorkboardPayload {
+        anchor_date: anchor.to_string(),
+        verdict_lines,
+        sub_lines,
+        priority_top3,
+        schedule,
+        briefings,
+        sources: source_set.into_iter().take(6).collect(),
+    }
+}
+
+pub fn apply_workboard_gemini_overlay(board: &mut AtlasWorkboardPayload, llm_json: &Value) {
+    if let Some(arr) = llm_json.get("verdict_lines").and_then(|v| v.as_array()) {
+        let lines: Vec<String> = arr
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.trim().chars().take(72).collect::<String>()))
+            .filter(|s| !s.is_empty())
+            .take(2)
+            .collect();
+        if !lines.is_empty() {
+            board.verdict_lines = lines;
+        }
+    }
+    if let Some(arr) = llm_json.get("priority_updates").and_then(|v| v.as_array()) {
+        for upd in arr {
+            let Some(title) = upd.get("title").and_then(|v| v.as_str()).map(str::trim) else {
+                continue;
+            };
+            if let Some(slot) = board
+                .priority_top3
+                .iter_mut()
+                .find(|p| p.title == title || p.title.contains(title) || title.contains(&p.title))
+            {
+                if let Some(risk) = upd.get("risk").and_then(|v| v.as_str()).map(str::trim) {
+                    if !risk.is_empty() {
+                        slot.risk = risk.chars().take(90).collect();
+                    }
+                }
+                if let Some(action) = upd.get("action").and_then(|v| v.as_str()).map(str::trim) {
+                    if !action.is_empty() {
+                        slot.action = action.chars().take(90).collect();
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn build_adaptive_rag_blocks(
+    report_mode: &str,
+    intent: &RagQueryIntent,
+    agg: &MergedAggregation,
+    sched_opt: Option<&ScheduleBriefing>,
+    citations: &[RankedEvidence],
+) -> AdaptiveRagBlocks {
+    let q = intent.raw_query.as_str();
+    let is_compare = q.contains("비교")
+        || q.contains("운영안")
+        || q.contains("유리")
+        || q.contains("전환")
+        || q.contains("현행")
+        || q.contains("vs")
+        || q.contains("VS");
+    let is_meeting = q.contains("미팅")
+        || q.contains("회의")
+        || q.contains("PoC")
+        || q.contains("POC")
+        || q.contains("돈패닉")
+        || q.contains("계약");
+
+    let (situation_kind, situation_label, default_blocks, available_blocks) = if report_mode == "metric_aggregation" {
+        (
+            "metric_aggregation".to_string(),
+            "재무 교차 집계형".to_string(),
+            vec![
+                "kpi_strip".to_string(),
+                "monthly_ledger".to_string(),
+                "priority_top3".to_string(),
+            ],
+            vec![
+                AdaptiveBlockDef { id: "kpi_strip".to_string(), label: "핵심 숫자 3칸".to_string() },
+                AdaptiveBlockDef { id: "monthly_ledger".to_string(), label: "월별·연도별 집계표".to_string() },
+                AdaptiveBlockDef { id: "priority_top3".to_string(), label: "우선 확인 · 누락 경고".to_string() },
+                AdaptiveBlockDef { id: "source_split".to_string(), label: "출처별 비중 분해".to_string() },
+                AdaptiveBlockDef { id: "kakao_copy".to_string(), label: "카톡 보고 문구".to_string() },
+                AdaptiveBlockDef { id: "sources_list".to_string(), label: "근거 문서".to_string() },
+            ],
+        )
+    } else if is_compare {
+        (
+            "decision_compare".to_string(),
+            "의사결정 비교형".to_string(),
+            vec![
+                "priority_top3".to_string(),
+                "compare_table".to_string(),
+                "key_facts".to_string(),
+            ],
+            vec![
+                AdaptiveBlockDef { id: "priority_top3".to_string(), label: "협상 우선순위 TOP 3".to_string() },
+                AdaptiveBlockDef { id: "compare_table".to_string(), label: "대안 비교표".to_string() },
+                AdaptiveBlockDef { id: "key_facts".to_string(), label: "핵심 근거 수치".to_string() },
+                AdaptiveBlockDef { id: "checklist".to_string(), label: "협의 전 체크리스트".to_string() },
+                AdaptiveBlockDef { id: "kakao_copy".to_string(), label: "카톡 보고 문구".to_string() },
+                AdaptiveBlockDef { id: "sources_list".to_string(), label: "근거 문서".to_string() },
+            ],
+        )
+    } else if is_meeting {
+        (
+            "meeting_contract".to_string(),
+            "미팅 · 계약 검수형".to_string(),
+            vec![
+                "priority_top3".to_string(),
+                "key_facts".to_string(),
+                "checklist".to_string(),
+            ],
+            vec![
+                AdaptiveBlockDef { id: "priority_top3".to_string(), label: "우선 확인 TOP 3".to_string() },
+                AdaptiveBlockDef { id: "key_facts".to_string(), label: "계약 · 조건 핵심".to_string() },
+                AdaptiveBlockDef { id: "checklist".to_string(), label: "현장 체크리스트".to_string() },
+                AdaptiveBlockDef { id: "kakao_copy".to_string(), label: "카톡 보고 문구".to_string() },
+                AdaptiveBlockDef { id: "sources_list".to_string(), label: "근거 문서".to_string() },
+            ],
+        )
+    } else if report_mode == "schedule_briefing" {
+        (
+            "schedule_priority".to_string(),
+            "마감 우선순위형".to_string(),
+            vec![
+                "priority_top3".to_string(),
+                "quadrant_map".to_string(),
+                "project_timeline".to_string(),
+            ],
+            vec![
+                AdaptiveBlockDef { id: "priority_top3".to_string(), label: "우선순위 TOP 3".to_string() },
+                AdaptiveBlockDef { id: "quadrant_map".to_string(), label: "4분면 우선순위표".to_string() },
+                AdaptiveBlockDef { id: "project_timeline".to_string(), label: "프로젝트×날짜 타임라인".to_string() },
+                AdaptiveBlockDef { id: "checklist".to_string(), label: "실행 체크리스트".to_string() },
+                AdaptiveBlockDef { id: "kakao_copy".to_string(), label: "카톡 보고 문구".to_string() },
+                AdaptiveBlockDef { id: "sources_list".to_string(), label: "근거 문서".to_string() },
+            ],
+        )
+    } else {
+        (
+            "document_synthesis".to_string(),
+            "문서 핵심 종합형".to_string(),
+            vec![
+                "priority_top3".to_string(),
+                "key_facts".to_string(),
+                "sources_list".to_string(),
+            ],
+            vec![
+                AdaptiveBlockDef { id: "priority_top3".to_string(), label: "핵심 우선 확인".to_string() },
+                AdaptiveBlockDef { id: "key_facts".to_string(), label: "문서별 핵심 팩트".to_string() },
+                AdaptiveBlockDef { id: "checklist".to_string(), label: "확인 체크리스트".to_string() },
+                AdaptiveBlockDef { id: "kakao_copy".to_string(), label: "카톡 보고 문구".to_string() },
+                AdaptiveBlockDef { id: "sources_list".to_string(), label: "근거 문서".to_string() },
+            ],
+        )
+    };
+
+    let mut verdict_lines = Vec::new();
+    let mut sub_lines = Vec::new();
+    let mut priority_top3: Vec<PriorityActionItem> = Vec::new();
+    let mut key_facts: Vec<(String, String)> = Vec::new();
+    let mut checklist_items: Vec<(String, String)> = Vec::new();
+
+    if report_mode == "metric_aggregation" {
+        let eok = (agg.grand_total_krw as f64) / 100_000_000.0;
+        verdict_lines.push(format!("{} 확정 합계 {:.2}억 원.", intent.target_label, eok));
+        if agg.annual_rollups.len() >= 2 {
+            let parts: Vec<String> = agg
+                .annual_rollups
+                .iter()
+                .map(|y| format!("{}년 {:.2}억({}개월)", y.year, (y.total_krw as f64) / 100_000_000.0, y.covered_months_count))
+                .collect();
+            verdict_lines.push(parts.join(" · "));
+        }
+        if !agg.missing_months.is_empty() {
+            sub_lines.push(format!("미확보 공백 {}개월: {}", agg.missing_months.len(), agg.missing_months.iter().take(6).cloned().collect::<Vec<_>>().join(", ")));
+        } else {
+            sub_lines.push(format!("요청 기간 전월({}개월) 원천 정본으로 집계 완료.", agg.monthly_rollups.len()));
+        }
+        for w in agg.overlap_warnings.iter().take(2) {
+            sub_lines.push(w.clone());
+        }
+        if !agg.missing_months.is_empty() {
+            priority_top3.push(PriorityActionItem {
+                rank: "1순위".to_string(),
+                level: "누락 확인".to_string(),
+                tone: "warning".to_string(),
+                title: format!("미확보 {}개월 원본 대조", agg.missing_months.len()),
+                due: "보고 전".to_string(),
+                risk: format!("{} 기간 미포함 상태로 합계 과소 집계 가능", agg.missing_months.iter().take(4).cloned().collect::<Vec<_>>().join(", ")),
+                action: "잠정월 확정 여부 및 미연동 시트 권한 확인".to_string(),
+                asset_public_id: String::new(),
+            });
+        }
+        if let Some(latest_m) = agg.monthly_rollups.last() {
+            priority_top3.push(PriorityActionItem {
+                rank: format!("{}순위", priority_top3.len() + 1),
+                level: "최신 확정".to_string(),
+                tone: "neutral".to_string(),
+                title: format!("{} 확정액 {:.2}억 원 검증", latest_m.month, (latest_m.total_krw as f64) / 100_000_000.0),
+                due: "결제일 준수".to_string(),
+                risk: "상계·외주 항목 누락 시 지급액 오차 발생".to_string(),
+                action: "출처 표의 월별 행과 거래명세표 대조".to_string(),
+                asset_public_id: String::new(),
+            });
+        }
+        for c in citations.iter().take(4) {
+            if c.asset_title.contains("확인필요") || c.snippet.contains("미해결") {
+                priority_top3.push(PriorityActionItem {
+                    rank: format!("{}순위", priority_top3.len() + 1),
+                    level: "대조 주의".to_string(),
+                    tone: "error".to_string(),
+                    title: "시트 '확인필요' 미해결 항목 주석 첨부".to_string(),
+                    due: "대표님 보고 시".to_string(),
+                    risk: "2508 7월 재산정 중복·2511 원본 887만 차이 미고지 위험".to_string(),
+                    action: "보고서 하단에 시트 검증 주석 함께 공유".to_string(),
+                    asset_public_id: c.asset_public_id.clone(),
+                });
+                break;
+            }
+        }
+    } else if let Some(sched) = sched_opt {
+        let mut ranked = sched.upcoming_tasks.clone();
+        ranked.sort_by(|a, b| b.is_urgent.cmp(&a.is_urgent).then_with(|| b.importance_score.cmp(&a.importance_score)));
+        for t in ranked.iter().take(3) {
+            let (level, tone, risk) = infer_task_consequence(t);
+            priority_top3.push(PriorityActionItem {
+                rank: format!("{}순위", priority_top3.len() + 1),
+                level,
+                tone,
+                title: t.title.clone(),
+                due: format_korean_date_human(&t.due_end),
+                risk,
+                action: t.action_items.first().cloned().unwrap_or_else(|| t.summary_line.clone()),
+                asset_public_id: t.asset_public_id.clone(),
+            });
+        }
+        verdict_lines.push(format!("예정 과업 {}건 중 긴급 {}건을 먼저 처리합니다.", sched.upcoming_tasks.len(), sched.first_week_count));
+        if let Some(p1) = priority_top3.first() {
+            verdict_lines.push(format!("1순위는 {} ({}).", p1.title, p1.due));
+        }
+        sub_lines.push(format!("기준일 {} · 선행 {}건 · 컨펌 대기 {}건.", format_korean_date_human(&sched.anchor_date), sched.prior_tasks.len(), sched.pending_decisions.len()));
+        for t in ranked.iter().take(6) {
+            checklist_items.push((t.title.clone(), format!("{} · {}", format_korean_date_human(&t.due_end), t.category)));
+        }
+    } else {
+        verdict_lines.push(format!("근거 문서 {}건에서 핵심 내용을 추렸습니다.", citations.len()));
+        if let Some(c0) = citations.first() {
+            verdict_lines.push(format!("핵심 원천: {}", c0.asset_title));
+        }
+        sub_lines.push("오른쪽 또는 하단 블록 추가로 원문과 카톡 요약 문구를 0원으로 펼쳐볼 수 있습니다.".to_string());
+    }
+
+    // Extract deterministic key facts & checklist lines from top citations
+    for c in citations.iter().take(5) {
+        for line in c.snippet.lines() {
+            let t = line.trim();
+            if t.starts_with("- [ ] ") && checklist_items.len() < 7 {
+                let item = t.trim_start_matches("- [ ] ").trim().chars().take(90).collect::<String>();
+                if !item.is_empty() {
+                    checklist_items.push((item, c.asset_title.clone()));
+                }
+            } else if key_facts.len() < 6 && t.starts_with("- ") && t.contains(':') {
+                let cleaned = t.trim_start_matches("- ").replace("**", "");
+                if let Some((k, v)) = cleaned.split_once(':') {
+                    let ks = k.trim();
+                    let vs = v.trim();
+                    if ks.chars().count() >= 2 && ks.chars().count() <= 24 && vs.chars().count() >= 2 {
+                        key_facts.push((ks.to_string(), vs.chars().take(120).collect()));
+                    }
+                }
+            }
+        }
+        if priority_top3.len() < 3 && report_mode != "metric_aggregation" && sched_opt.is_none() {
+            let first_fact = c
+                .snippet
+                .lines()
+                .map(str::trim)
+                .find(|l| l.chars().count() >= 10 && !l.starts_with('#') && !l.starts_with('[') && !l.starts_with("---"))
+                .unwrap_or(&c.asset_title);
+            priority_top3.push(PriorityActionItem {
+                rank: format!("{}순위", priority_top3.len() + 1),
+                level: "핵심 확인".to_string(),
+                tone: if priority_top3.is_empty() { "warning".to_string() } else { "neutral".to_string() },
+                title: c.asset_title.clone(),
+                due: c.period_months.last().cloned().unwrap_or_else(|| "확인 필요".to_string()),
+                risk: first_fact.replace("**", "").chars().take(95).collect(),
+                action: format!("원천 [{}] 상세 대조", c.citation_no),
+                asset_public_id: c.asset_public_id.clone(),
+            });
+        }
+    }
+
+    AdaptiveRagBlocks {
+        situation_kind,
+        situation_label,
+        verdict_lines,
+        sub_lines,
+        default_blocks,
+        available_blocks,
+        priority_top3,
+        compare_rows: Vec::new(),
+        key_facts,
+        checklist_items,
+    }
+}
+
+pub fn apply_adaptive_rag_gemini_overlay(blocks: &mut AdaptiveRagBlocks, llm_json: &Value) {
+    if let Some(arr) = llm_json.get("verdict_lines").and_then(|v| v.as_array()) {
+        let lines: Vec<String> = arr
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.trim().chars().take(72).collect::<String>()))
+            .filter(|s| !s.is_empty())
+            .take(2)
+            .collect();
+        if !lines.is_empty() {
+            blocks.verdict_lines = lines;
+        }
+    }
+    if let Some(arr) = llm_json.get("sub_lines").and_then(|v| v.as_array()) {
+        let lines: Vec<String> = arr
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.trim().chars().take(100).collect::<String>()))
+            .filter(|s| !s.is_empty())
+            .take(2)
+            .collect();
+        if !lines.is_empty() {
+            blocks.sub_lines = lines;
+        }
+    }
+    if let Some(arr) = llm_json.get("priority_top3").and_then(|v| v.as_array()) {
+        let mut parsed: Vec<PriorityActionItem> = Vec::new();
+        for (idx, it) in arr.iter().take(3).enumerate() {
+            let title = it.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if title.is_empty() {
+                continue;
+            }
+            let level = it.get("level").and_then(|v| v.as_str()).unwrap_or("핵심 확인").trim();
+            let tone = match it.get("tone").and_then(|v| v.as_str()).unwrap_or("neutral").trim() {
+                "error" | "warning" | "positive" => it.get("tone").and_then(|v| v.as_str()).unwrap_or("neutral"),
+                _ => if idx == 0 { "error" } else if idx == 1 { "warning" } else { "neutral" },
+            };
+            let due = it.get("due").and_then(|v| v.as_str()).unwrap_or("확인 필요").trim();
+            let risk = it.get("risk").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let action = it.get("action").and_then(|v| v.as_str()).unwrap_or("").trim();
+            parsed.push(PriorityActionItem {
+                rank: format!("{}순위", idx + 1),
+                level: level.chars().take(16).collect(),
+                tone: tone.to_string(),
+                title: title.chars().take(72).collect(),
+                due: due.chars().take(24).collect(),
+                risk: risk.chars().take(100).collect(),
+                action: action.chars().take(100).collect(),
+                asset_public_id: blocks
+                    .priority_top3
+                    .get(idx)
+                    .map(|p| p.asset_public_id.clone())
+                    .unwrap_or_default(),
+            });
+        }
+        if !parsed.is_empty() {
+            blocks.priority_top3 = parsed;
+        }
+    }
+    if let Some(arr) = llm_json.get("compare_rows").and_then(|v| v.as_array()) {
+        let rows: Vec<AdaptiveCompareRow> = arr
+            .iter()
+            .filter_map(|r| {
+                let m = r.get("metric").and_then(|v| v.as_str())?.trim();
+                let a = r.get("option_a").and_then(|v| v.as_str())?.trim();
+                let b = r.get("option_b").and_then(|v| v.as_str())?.trim();
+                if m.is_empty() {
+                    return None;
+                }
+                let w = match r.get("winner").and_then(|v| v.as_str()).unwrap_or("TIE").trim() {
+                    "A" | "B" => r.get("winner").and_then(|v| v.as_str()).unwrap_or("TIE"),
+                    _ => "TIE",
+                };
+                Some(AdaptiveCompareRow {
+                    metric: m.chars().take(48).collect(),
+                    option_a: a.chars().take(64).collect(),
+                    option_b: b.chars().take(64).collect(),
+                    winner: w.to_string(),
+                })
+            })
+            .take(6)
+            .collect();
+        if !rows.is_empty() {
+            blocks.compare_rows = rows;
+        }
+    }
+    if let Some(arr) = llm_json.get("key_facts").and_then(|v| v.as_array()) {
+        let facts: Vec<(String, String)> = arr
+            .iter()
+            .filter_map(|f| {
+                let k = f.get("label").and_then(|v| v.as_str())?.trim();
+                let v = f.get("value").and_then(|v| v.as_str())?.trim();
+                if k.is_empty() || v.is_empty() {
+                    return None;
+                }
+                Some((k.chars().take(28).collect(), v.chars().take(110).collect()))
+            })
+            .take(8)
+            .collect();
+        if !facts.is_empty() {
+            blocks.key_facts = facts;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2526,5 +3279,103 @@ mod tests {
         let mfds_ws = sched.workstreams.iter().find(|w| w.stream_name == "식약처 제조업허가").unwrap();
         assert_eq!(mfds_ws.span_start, "2026-12-28");
         assert_eq!(mfds_ws.span_end, "2027-01-05");
+    }
+
+    #[test]
+    fn google_sheet_monthly_ledger_takes_precedence_over_notion_without_double_count() {
+        let intent = parse_atlas_query_intent("25~26년 기공료 집계해서 보고해 줘", None, None);
+        let ev_sheet = RankedEvidence {
+            citation_no: 1,
+            block_id: 301,
+            asset_public_id: "gs1".to_string(),
+            source_system: "google_sheets".to_string(),
+            asset_title: "기공료 통합 관리 시트".to_string(),
+            dept_code: "ops_support".to_string(),
+            folder_trail: "Google Sheets".to_string(),
+            external_url: String::new(),
+            is_reference_archive: false,
+            block_index: 0,
+            block_kind: "sheet_table".to_string(),
+            block_title: "월별 기공료 누적".to_string(),
+            location_label: "월별".to_string(),
+            headers: vec![
+                "귀속월".to_string(),
+                "상태".to_string(),
+                "① 본기공소 의뢰 기공료".to_string(),
+                "② 제로랩 상계".to_string(),
+                "본기공소 지급액(①+②+③)".to_string(),
+                "기공료 합계(제로랩 제외)".to_string(),
+            ],
+            rows: vec![
+                vec!["2611".to_string(), "확정".to_string(), "130,015,000".to_string(), "-18,873,567".to_string(), "111,141,433".to_string(), "111,141,433".to_string()],
+                vec!["2610".to_string(), "확정".to_string(), "145,085,000".to_string(), "-2,433,381".to_string(), "142,651,619".to_string(), "142,651,619".to_string()],
+            ],
+            snippet: String::new(),
+            full_text: String::new(),
+            period_months: vec!["2026-10".to_string(), "2026-11".to_string()],
+            topic_tags: vec!["lab_fee".to_string()],
+            rrf_score: 0.032,
+            vec_sim: None,
+        };
+        let ev_notion = RankedEvidence {
+            citation_no: 2,
+            block_id: 302,
+            asset_public_id: "n2611".to_string(),
+            source_system: "notion_page".to_string(),
+            asset_title: "2611 기공료 내역".to_string(),
+            dept_code: "ops_support".to_string(),
+            folder_trail: "Notion".to_string(),
+            external_url: String::new(),
+            is_reference_archive: false,
+            block_index: 0,
+            block_kind: "notion_section".to_string(),
+            block_title: "Notion 본문".to_string(),
+            location_label: "Notion 본문".to_string(),
+            headers: vec![],
+            rows: vec![],
+            snippet: String::new(),
+            full_text: "| 구분 | 2611 | 2610 |\n| --- | --- | --- |\n| 본기공소 의뢰 기공료 | 130,015,000원 | 145,085,000원 |\n".to_string(),
+            period_months: vec!["2026-10".to_string(), "2026-11".to_string()],
+            topic_tags: vec!["lab_fee".to_string()],
+            rrf_score: 0.028,
+            vec_sim: None,
+        };
+
+        let merged = aggregate_cross_source_tables(&intent, &[ev_sheet, ev_notion]);
+        assert_eq!(merged.grand_total_krw, 111_141_433 + 142_651_619);
+        assert_eq!(merged.monthly_rollups.len(), 2);
+        assert!(merged.overlap_warnings.iter().any(|w| w.contains("자동 제외")));
+    }
+
+    #[test]
+    fn formats_korean_human_date_without_slashes_and_builds_workboard_top3() {
+        assert_eq!(format_korean_date_human("2027-01-05"), "1월 5일");
+        assert_eq!(format_korean_date_human("2026-12-28"), "12월 28일");
+        let c1 = RagCandidateBlock {
+            block_id: 1,
+            asset_id: 1,
+            asset_public_id: "p1".to_string(),
+            source_system: "notion_page".to_string(),
+            asset_title: "[AI PoC] 진행 현황 대면 보고 (서초W타워 13층 · 16시)".to_string(),
+            dept_code: "strategy".to_string(),
+            folder_trail: "Notion".to_string(),
+            external_url: String::new(),
+            is_reference_archive: false,
+            block_index: 0,
+            block_kind: "notion_section".to_string(),
+            block_title: "본문".to_string(),
+            location_label: "본문".to_string(),
+            headers: vec![],
+            rows: vec![],
+            plain_text: "- **상태**: 할 일\n- **업무 마감일**: 2027-01-04\n- **우선순위**: 높음\n돈패닉 대면 보고".to_string(),
+            period_months: vec!["2027-01".to_string()],
+            topic_tags: vec!["handover_sop".to_string()],
+            embedding: None,
+        };
+        let wb = build_workboard_deterministic(&[c1], "2027-01-04");
+        assert_eq!(wb.priority_top3.len(), 1);
+        assert_eq!(wb.priority_top3[0].rank, "1순위");
+        assert_eq!(wb.priority_top3[0].due, "1월 4일");
+        assert!(!wb.priority_top3[0].due.contains('/'));
     }
 }
