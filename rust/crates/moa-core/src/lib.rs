@@ -1,3 +1,4 @@
+pub mod atlas_collector;
 pub mod atlas_connectors;
 pub mod atlas_crypto;
 pub mod atlas_deliverables;
@@ -8,6 +9,7 @@ pub mod config;
 pub mod error;
 pub mod fetch_guard;
 pub mod gemini;
+pub mod mhub;
 pub mod search_text;
 pub mod security;
 pub mod sensitive;

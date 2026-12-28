@@ -1448,6 +1448,280 @@ impl Database {
         .await?;
         Ok(())
     }
+
+    // --- Department-Scoped Zero-Duplicate Data Collector ---
+
+    pub async fn list_collector_departments(
+        &self,
+    ) -> Result<Vec<AtlasCollectorDepartmentRow>, sqlx::Error> {
+        sqlx::query_as::<_, AtlasCollectorDepartmentRow>(
+            "SELECT d.dept_code, d.dept_name, d.domain, d.notion_root_id, d.notion_root_label, \
+                    d.exclude_keywords, d.default_sensitivity, d.sort_order, d.last_collected_at, \
+                    COUNT(a.id) FILTER (WHERE NOT a.is_reference_archive)::BIGINT AS asset_count, \
+                    COUNT(r.canonical_key)::BIGINT AS registry_count \
+             FROM public.atlas_departments d \
+             LEFT JOIN public.atlas_assets a ON a.dept_code = d.dept_code \
+             LEFT JOIN public.atlas_collector_registry r ON r.owner_dept_code = d.dept_code \
+             GROUP BY d.dept_code \
+             ORDER BY d.sort_order ASC, d.dept_code ASC",
+        )
+        .fetch_all(self.pool())
+        .await
+    }
+
+    pub async fn get_collector_department(
+        &self,
+        dept_code: &str,
+    ) -> Result<Option<AtlasCollectorDepartmentRow>, sqlx::Error> {
+        sqlx::query_as::<_, AtlasCollectorDepartmentRow>(
+            "SELECT d.dept_code, d.dept_name, d.domain, d.notion_root_id, d.notion_root_label, \
+                    d.exclude_keywords, d.default_sensitivity, d.sort_order, d.last_collected_at, \
+                    (SELECT COUNT(*) FROM public.atlas_assets a WHERE a.dept_code = d.dept_code AND NOT a.is_reference_archive)::BIGINT AS asset_count, \
+                    (SELECT COUNT(*) FROM public.atlas_collector_registry r WHERE r.owner_dept_code = d.dept_code)::BIGINT AS registry_count \
+             FROM public.atlas_departments d \
+             WHERE d.dept_code = $1",
+        )
+        .bind(dept_code)
+        .fetch_optional(self.pool())
+        .await
+    }
+
+    pub async fn find_dept_by_notion_root(
+        &self,
+        notion_root_id: &str,
+    ) -> Result<Option<String>, sqlx::Error> {
+        if notion_root_id.is_empty() {
+            return Ok(None);
+        }
+        sqlx::query_scalar::<_, String>(
+            "SELECT dept_code FROM public.atlas_departments WHERE notion_root_id = $1 LIMIT 1",
+        )
+        .bind(notion_root_id)
+        .fetch_optional(self.pool())
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upsert_collector_department(
+        &self,
+        dept_code: &str,
+        dept_name: &str,
+        domain: &str,
+        notion_root_id: &str,
+        notion_root_label: &str,
+        exclude_keywords: &[String],
+        default_sensitivity: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO public.atlas_departments \
+               (dept_code, dept_name, domain, notion_root_id, notion_root_label, exclude_keywords, default_sensitivity, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, now()) \
+             ON CONFLICT (dept_code) DO UPDATE SET \
+               dept_name = EXCLUDED.dept_name, \
+               domain = EXCLUDED.domain, \
+               notion_root_id = EXCLUDED.notion_root_id, \
+               notion_root_label = EXCLUDED.notion_root_label, \
+               exclude_keywords = EXCLUDED.exclude_keywords, \
+               default_sensitivity = EXCLUDED.default_sensitivity, \
+               updated_at = now()",
+        )
+        .bind(dept_code)
+        .bind(dept_name)
+        .bind(domain)
+        .bind(notion_root_id)
+        .bind(notion_root_label)
+        .bind(exclude_keywords)
+        .bind(default_sensitivity)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    pub async fn touch_department_collected_at(&self, dept_code: &str) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE public.atlas_departments SET last_collected_at = now(), updated_at = now() WHERE dept_code = $1",
+        )
+        .bind(dept_code)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    pub async fn find_collector_registry_by_key(
+        &self,
+        canonical_key: &str,
+    ) -> Result<Option<AtlasCollectorRegistryRow>, sqlx::Error> {
+        sqlx::query_as::<_, AtlasCollectorRegistryRow>(
+            "SELECT canonical_key, source_type, external_id, owner_dept_code, asset_id, \
+                    content_sha256, title, status, first_collected_at, last_collected_at \
+             FROM public.atlas_collector_registry WHERE canonical_key = $1",
+        )
+        .bind(canonical_key)
+        .fetch_optional(self.pool())
+        .await
+    }
+
+    pub async fn find_collector_registry_by_sha(
+        &self,
+        content_sha256: &str,
+    ) -> Result<Option<AtlasCollectorRegistryRow>, sqlx::Error> {
+        sqlx::query_as::<_, AtlasCollectorRegistryRow>(
+            "SELECT canonical_key, source_type, external_id, owner_dept_code, asset_id, \
+                    content_sha256, title, status, first_collected_at, last_collected_at \
+             FROM public.atlas_collector_registry WHERE content_sha256 = $1 LIMIT 1",
+        )
+        .bind(content_sha256)
+        .fetch_optional(self.pool())
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upsert_collector_registry(
+        &self,
+        canonical_key: &str,
+        source_type: &str,
+        external_id: &str,
+        owner_dept_code: &str,
+        asset_id: Option<i64>,
+        content_sha256: &str,
+        title: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO public.atlas_collector_registry \
+               (canonical_key, source_type, external_id, owner_dept_code, asset_id, content_sha256, title, status, first_collected_at, last_collected_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', now(), now()) \
+             ON CONFLICT (canonical_key) DO UPDATE SET \
+               asset_id = COALESCE(EXCLUDED.asset_id, public.atlas_collector_registry.asset_id), \
+               content_sha256 = EXCLUDED.content_sha256, \
+               title = EXCLUDED.title, \
+               last_collected_at = now()",
+        )
+        .bind(canonical_key)
+        .bind(source_type)
+        .bind(external_id)
+        .bind(owner_dept_code)
+        .bind(asset_id)
+        .bind(content_sha256)
+        .bind(title)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn insert_collector_run(
+        &self,
+        dept_code: &str,
+        source_mode: &str,
+        actor_user_id: i64,
+        total_seen: i32,
+        inserted_count: i32,
+        updated_count: i32,
+        skipped_unchanged: i32,
+        skipped_cross_dept: i32,
+        skipped_duplicate_content: i32,
+        skipped_security: i32,
+        detail_json: &Value,
+    ) -> Result<AtlasCollectorRunRow, sqlx::Error> {
+        sqlx::query_as::<_, AtlasCollectorRunRow>(
+            "INSERT INTO public.atlas_collector_runs \
+               (dept_code, source_mode, actor_user_id, total_seen, inserted_count, updated_count, \
+                skipped_unchanged, skipped_cross_dept, skipped_duplicate_content, skipped_security, detail_json) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
+             RETURNING id, public_id, dept_code, source_mode, actor_user_id, total_seen, inserted_count, \
+                       updated_count, skipped_unchanged, skipped_cross_dept, skipped_duplicate_content, \
+                       skipped_security, detail_json, created_at",
+        )
+        .bind(dept_code)
+        .bind(source_mode)
+        .bind(actor_user_id)
+        .bind(total_seen)
+        .bind(inserted_count)
+        .bind(updated_count)
+        .bind(skipped_unchanged)
+        .bind(skipped_cross_dept)
+        .bind(skipped_duplicate_content)
+        .bind(skipped_security)
+        .bind(detail_json)
+        .fetch_one(self.pool())
+        .await
+    }
+
+    pub async fn list_collector_runs(
+        &self,
+        limit: i64,
+    ) -> Result<Vec<AtlasCollectorRunRow>, sqlx::Error> {
+        sqlx::query_as::<_, AtlasCollectorRunRow>(
+            "SELECT id, public_id, dept_code, source_mode, actor_user_id, total_seen, inserted_count, \
+                    updated_count, skipped_unchanged, skipped_cross_dept, skipped_duplicate_content, \
+                    skipped_security, detail_json, created_at \
+             FROM public.atlas_collector_runs ORDER BY created_at DESC LIMIT $1",
+        )
+        .bind(limit.clamp(1, 50))
+        .fetch_all(self.pool())
+        .await
+    }
+
+    pub async fn list_collector_registry_recent(
+        &self,
+        limit: i64,
+    ) -> Result<Vec<AtlasCollectorRegistryRow>, sqlx::Error> {
+        sqlx::query_as::<_, AtlasCollectorRegistryRow>(
+            "SELECT canonical_key, source_type, external_id, owner_dept_code, asset_id, \
+                    content_sha256, title, status, first_collected_at, last_collected_at \
+             FROM public.atlas_collector_registry ORDER BY last_collected_at DESC LIMIT $1",
+        )
+        .bind(limit.clamp(1, 100))
+        .fetch_all(self.pool())
+        .await
+    }
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct AtlasCollectorDepartmentRow {
+    pub dept_code: String,
+    pub dept_name: String,
+    pub domain: String,
+    pub notion_root_id: String,
+    pub notion_root_label: String,
+    pub exclude_keywords: Vec<String>,
+    pub default_sensitivity: String,
+    pub sort_order: i32,
+    pub last_collected_at: Option<DateTime<Utc>>,
+    pub asset_count: i64,
+    pub registry_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct AtlasCollectorRegistryRow {
+    pub canonical_key: String,
+    pub source_type: String,
+    pub external_id: String,
+    pub owner_dept_code: String,
+    pub asset_id: Option<i64>,
+    pub content_sha256: String,
+    pub title: String,
+    pub status: String,
+    pub first_collected_at: DateTime<Utc>,
+    pub last_collected_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct AtlasCollectorRunRow {
+    pub id: i64,
+    pub public_id: Uuid,
+    pub dept_code: String,
+    pub source_mode: String,
+    pub actor_user_id: Option<i64>,
+    pub total_seen: i32,
+    pub inserted_count: i32,
+    pub updated_count: i32,
+    pub skipped_unchanged: i32,
+    pub skipped_cross_dept: i32,
+    pub skipped_duplicate_content: i32,
+    pub skipped_security: i32,
+    pub detail_json: Value,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]

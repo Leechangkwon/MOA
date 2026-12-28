@@ -15,6 +15,7 @@ pub enum ShellModule {
     Review,
     Sql,
     Atlas,
+    Hub,
 }
 
 #[derive(Debug, Clone)]
@@ -968,6 +969,7 @@ fn is_allowed_page_css(rel: &str) -> bool {
             | "sql.css"
             | "atlas.css"
             | "atlas-dashboard.css"
+            | "mhub.css"
     )
 }
 
@@ -1065,6 +1067,7 @@ pub fn render_module_shell(
         ShellModule::Review => "review",
         ShellModule::Sql => "sql",
         ShellModule::Atlas => "atlas",
+        ShellModule::Hub => "hub",
     };
     let (default_here_name, default_icon) = match extra.module {
         ShellModule::Tbox => ("자료실", "library"),
@@ -1074,6 +1077,7 @@ pub fn render_module_shell(
         ShellModule::Review => ("문서 리뷰", "review"),
         ShellModule::Sql => ("SQL 워크벤치", "sql"),
         ShellModule::Atlas => ("데이터 지도", "atlas"),
+        ShellModule::Hub => ("통합 메신저", "messages"),
     };
     let mut here_name = default_here_name.to_string();
     let mut brand_icon_key = default_icon.to_string();
@@ -1092,7 +1096,12 @@ pub fn render_module_shell(
     };
     let mark_key = if matches!(
         extra.module,
-        ShellModule::Tbox | ShellModule::Fpa | ShellModule::Review | ShellModule::Sql | ShellModule::Atlas
+        ShellModule::Tbox
+            | ShellModule::Fpa
+            | ShellModule::Review
+            | ShellModule::Sql
+            | ShellModule::Atlas
+            | ShellModule::Hub
     ) {
         "tbox"
     } else {
@@ -1114,6 +1123,7 @@ pub fn render_module_shell(
             ShellModule::Review => "/review/",
             ShellModule::Sql => "/sql/",
             ShellModule::Atlas => "/atlas/",
+            ShellModule::Hub => "/hub/",
         }
     };
     let brand_aria_target = if cafe_area {
@@ -1239,6 +1249,7 @@ pub fn render_module_shell(
         ShellModule::Review => "review",
         ShellModule::Sql => "sql",
         ShellModule::Atlas => "atlas",
+        ShellModule::Hub => "hub",
     };
     let page_kind_attr = match extra.page_kind {
         Some(k) if matches!(k, "project" | "task" | "doc") => format!(r#" data-page-kind="{k}""#),
@@ -1246,7 +1257,12 @@ pub fn render_module_shell(
     };
     let comm_base_attr = if matches!(
         extra.module,
-        ShellModule::Tbox | ShellModule::Fpa | ShellModule::Review | ShellModule::Sql | ShellModule::Atlas
+        ShellModule::Tbox
+            | ShellModule::Fpa
+            | ShellModule::Review
+            | ShellModule::Sql
+            | ShellModule::Atlas
+            | ShellModule::Hub
     ) {
         ""
     } else {
@@ -1597,12 +1613,24 @@ pub fn render_module_shell(
       <a id="nav-atlas-departments" class="nav__item" href="#departments" data-atlas-tab="departments" data-tip="부서별 업무·데이터 지도"><span class="icon" data-icon="org"></span><span>부서별 지도</span></a>
       <a id="nav-atlas-coverage" class="nav__item" href="#coverage" data-atlas-tab="coverage" data-tip="24~26년 커버리지 레이더"><span class="icon" data-icon="fpa"></span><span>'24~'26 커버리지</span></a>
       <a id="nav-atlas-explorer" class="nav__item" href="#explorer" data-atlas-tab="explorer" data-tip="통합 검색·인스펙터"><span class="icon" data-icon="search"></span><span>통합 검색 · 표</span></a>
+      <a id="nav-atlas-collector" class="nav__item" href="#collector" data-atlas-tab="collector" data-tip="부서별 무중복 수집기"><span class="icon" data-icon="upload"></span><span>데이터 수집기</span></a>
       <a id="nav-atlas-connectors" class="nav__item" href="#connectors" data-atlas-tab="connectors" data-tip="계보·커넥터 연동"><span class="icon" data-icon="link"></span><span>계보 · 커넥터</span></a>
     </nav>
     <p class="nav-title">연계 앱</p>
     <nav class="nav" aria-label="데이터 지도 연계">
+      <a class="nav__item" href="/hub/" data-tip="카카오톡·텔레그램 통합 메신저"><span class="icon" data-icon="messages"></span><span>통합 메신저</span></a>
       <a class="nav__item" href="/sql/" data-tip="DuckDB SQL 분석"><span class="icon" data-icon="sql"></span><span>SQL 워크벤치</span></a>
       <a class="nav__item" href="/review/" data-tip="문서 리뷰"><span class="icon" data-icon="review"></span><span>문서 리뷰</span></a>
+    </nav>"##
+            )
+        }
+        ShellModule::Hub => {
+            let cls_hub = nav_cls("hub");
+            format!(
+                r##"    <nav class="nav" aria-label="통합 메신저">
+      <a id="nav-hub-main" class="{cls_hub}" href="/hub/" aria-current="page" data-tip="통합 메신저 허브"><span class="icon" data-icon="messages"></span><span>통합 메신저</span></a>
+      <a class="nav__item" href="/atlas/#collector" data-tip="부서별 무중복 수집기"><span class="icon" data-icon="upload"></span><span>데이터 수집기</span></a>
+      <a class="nav__item" href="/atlas/" data-tip="데이터 지도"><span class="icon" data-icon="atlas"></span><span>데이터 지도</span></a>
     </nav>"##
             )
         }
@@ -2232,5 +2260,45 @@ mod tests {
         assert!(html.contains("atlas.js"));
         assert!(html.contains(r#"id="tpl-icon-atlas""#));
         assert!(html.contains(r#"href="/atlas/""#));
+    }
+
+    #[test]
+    fn hub_shell_renders_canonical_layout_and_sidebar() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let assets_dir = repo_root.join("public/assets");
+        let html = render_module_shell(
+            &assets_dir,
+            &repo_root,
+            &DesignPrefs::default(),
+            &test_user("Admin"),
+            &ShellOptions {
+                title: "통합 메신저",
+                active_nav: "hub",
+                page_key: "hub",
+                msg_top: false,
+                help_key: Some("hub"),
+                alerts_pwa: false,
+                acting: false,
+                real_role: "",
+                acting_team_name: None,
+                sidebar_collapsed: true,
+            },
+            &ModuleShellExtra {
+                module: ShellModule::Hub,
+                cafe_area: false,
+                palette_ver: None,
+                page_css: &["mhub.css"],
+                extra_defer_scripts: &["mhub.js"],
+                page_kind: None,
+                sidebar_projects: &[],
+                sidebar_projects_more: false,
+            },
+            r#"<section id="mhub-app"></section>"#,
+        );
+        assert_canonical_shell_contract(&html);
+        assert!(html.contains(r#"data-service="hub""#));
+        assert!(html.contains("mhub.css"));
+        assert!(html.contains("mhub.js"));
+        assert!(html.contains(r#"href="/hub/""#));
     }
 }

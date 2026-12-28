@@ -5,6 +5,7 @@ pub mod audit;
 pub mod auth;
 pub mod consents;
 pub mod files;
+pub mod mhub;
 pub mod models;
 pub mod p3;
 pub mod passkeys;

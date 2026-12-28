@@ -57,12 +57,21 @@
     "order": 7
   },
   {
+    "key": "hub",
+    "name": "통합 메신저",
+    "desc": "카카오톡(Iris) · 텔레그램 · 자료 연동",
+    "path": "/hub/",
+    "icon": "messages",
+    "order": 8,
+    "min_role": "Admin"
+  },
+  {
     "key": "spaces",
     "name": "우리 공간",
     "desc": "카페 · 게시판 · 익명게시판",
     "path": "/community/cafe",
     "icon": "spaces",
-    "order": 8
+    "order": 9
   },
   {
     "key": "story",
@@ -70,7 +79,7 @@
     "desc": "스레드 · 여행 — 일상 나누기",
     "path": "/community/memories",
     "icon": "community",
-    "order": 9,
+    "order": 10,
     "group": "more"
   }
 ]

@@ -23,6 +23,7 @@ use crate::assistant_handlers;
 use crate::atlas_handlers;
 use crate::auth_handlers;
 use crate::client_handlers;
+use crate::collector_handlers;
 use crate::consent_handlers;
 use crate::erp_proxy;
 use crate::files_extra_handlers;
@@ -31,6 +32,7 @@ use crate::fpa_handlers;
 use crate::legal_handlers;
 use crate::member_handlers;
 use crate::messenger_handlers;
+use crate::mhub_handlers;
 use crate::ops::OpsStore;
 use crate::ops_handlers;
 use crate::middleware::{
@@ -565,6 +567,11 @@ pub fn build_router(state: AppState) -> Router {
             "/atlas/oauth/google/callback",
             get(atlas_handlers::get_atlas_oauth_google_callback),
         )
+        // P5.5: Unified Messenger Hub HTML shell & local-only Iris webhooks
+        .route("/hub", get(mhub_handlers::hub_root_redirect))
+        .route("/hub/", get(mhub_handlers::hub_index_page))
+        .route("/api/webhooks/iris", post(mhub_handlers::post_iris_webhook))
+        .route("/api/iris/webhook", post(mhub_handlers::post_iris_webhook))
         .route("/assets", any(legacy_assets_redirect))
         .route("/assets/", any(legacy_assets_redirect))
         .route("/assets/{*path}", any(legacy_assets_redirect))
@@ -708,6 +715,57 @@ pub fn build_router(state: AppState) -> Router {
                     "/atlas/api/rag/runs/{id}/followup",
                     post(atlas_handlers::post_atlas_rag_run_followup),
                 )
+                .route(
+                    "/atlas/api/collector/status",
+                    get(collector_handlers::get_collector_status),
+                )
+                .route(
+                    "/atlas/api/collector/departments",
+                    post(collector_handlers::post_collector_department),
+                )
+                .route(
+                    "/atlas/api/collector/manual",
+                    post(collector_handlers::post_collector_manual),
+                )
+                .route(
+                    "/atlas/api/collector/notion-sync",
+                    post(collector_handlers::post_collector_notion_sync),
+                )
+                .route(
+                    "/atlas/api/collector/telegram-sync",
+                    post(collector_handlers::post_collector_telegram_sync),
+                )
+                .route("/hub/api/bootstrap", get(mhub_handlers::get_hub_bootstrap))
+                .route("/hub/api/poll", get(mhub_handlers::get_hub_poll))
+                .route("/hub/api/messages", get(mhub_handlers::get_hub_messages))
+                .route("/hub/api/media", get(mhub_handlers::get_hub_media))
+                .route("/hub/api/rooms/sync", post(mhub_handlers::post_hub_rooms_sync))
+                .route(
+                    "/hub/api/rooms/favorite",
+                    post(mhub_handlers::post_hub_room_favorite),
+                )
+                .route("/hub/api/rooms/note", post(mhub_handlers::post_hub_room_note))
+                .route(
+                    "/hub/api/messages/pin",
+                    post(mhub_handlers::post_hub_message_pin),
+                )
+                .route(
+                    "/hub/api/mock/incoming",
+                    post(mhub_handlers::post_hub_mock_incoming),
+                )
+                .route("/hub/api/config", post(mhub_handlers::post_hub_iris_config))
+                .route(
+                    "/hub/api/platforms/config",
+                    post(mhub_handlers::post_hub_platform_config),
+                )
+                .route(
+                    "/hub/api/atlas-search",
+                    get(mhub_handlers::get_hub_atlas_search),
+                )
+                .route(
+                    "/hub/api/save-to-atlas",
+                    post(mhub_handlers::post_hub_save_to_atlas),
+                )
                 .with_state(state.clone())
                 .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
                 .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024)),
@@ -718,9 +776,14 @@ pub fn build_router(state: AppState) -> Router {
                     "/atlas/api/looker-studio/{id}/snapshot",
                     post(atlas_handlers::post_atlas_looker_snapshot),
                 )
+                .route(
+                    "/atlas/api/collector/upload",
+                    post(collector_handlers::post_collector_upload),
+                )
+                .route("/hub/api/send", post(mhub_handlers::post_hub_send))
                 .with_state(state.clone())
-                .layer(DefaultBodyLimit::max(14 * 1024 * 1024))
-                .layer(RequestBodyLimitLayer::new(14 * 1024 * 1024)),
+                .layer(DefaultBodyLimit::max(55 * 1024 * 1024))
+                .layer(RequestBodyLimitLayer::new(55 * 1024 * 1024)),
         )
         .merge(moa_community::p4_router(
             state.db.clone(),
@@ -1000,6 +1063,8 @@ async fn not_found_fallback(headers: HeaderMap, uri: Uri) -> Response {
         || p.starts_with("/community/api/")
         || p.starts_with("/fpa/api/")
         || p.starts_with("/review/api/")
+        || p.starts_with("/atlas/api/")
+        || p.starts_with("/hub/api/")
         || p.starts_with("/tbox/api/ops/")
         || p.starts_with("/api/ops/")
     {

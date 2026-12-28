@@ -73,7 +73,7 @@ fn no_store_json<T: Serialize>(status: StatusCode, body: T) -> Response {
     res
 }
 
-fn can_access_atlas(user: &UserRow) -> bool {
+pub fn can_access_atlas(user: &UserRow) -> bool {
     user.role != ROLE_GUEST && can_community_write(&user.role)
 }
 
@@ -140,7 +140,7 @@ fn sha256_str(s: &str) -> String {
     hex::encode(h.finalize())
 }
 
-async fn write_atlas_audit(
+pub(crate) async fn write_atlas_audit(
     state: &AppState,
     ctx: &RequestContext,
     user: &UserRow,
@@ -3365,7 +3365,7 @@ async fn load_company_workboard_candidates(
         .collect())
 }
 
-async fn refresh_company_workboard_internal(
+pub(crate) async fn refresh_company_workboard_internal(
     state: &AppState,
     sess: &moa_db::auth::SessionUser,
     force_ai: bool,

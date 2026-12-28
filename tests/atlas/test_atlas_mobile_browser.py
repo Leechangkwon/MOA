@@ -186,14 +186,15 @@ def main():
                 assert "/tbox/login" not in page.url, f"[{label}] Redirected to login: {page.url} (cookies={ctx.cookies()})"
                 page.wait_for_selector("#atlas-app .atlas-header", timeout=10000)
 
-                # Check all 6 tabs (Track A Workboard default + Track B RAG + 4 Atlas tabs)
+                # Check all 7 tabs (Track A Workboard default + Track B RAG + Collector + 4 Atlas tabs)
                 tabs = [
                     (0, "workboard"),
                     (1, "rag"),
                     (2, "departments"),
                     (3, "coverage"),
                     (4, "explorer"),
-                    (5, "connectors"),
+                    (5, "collector"),
+                    (6, "connectors"),
                 ]
                 for tab_idx, tab_name in tabs:
                     page.locator(".atlas-tab").nth(tab_idx).click()
