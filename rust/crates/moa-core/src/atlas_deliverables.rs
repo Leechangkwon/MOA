@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::atlas_rag::{MergedAggregation, RagQueryIntent, RankedEvidence, ScheduleBriefing};
+use crate::atlas_rag::{
+    AiCuratedDashboardSpec, DeptDomainCard, MergedAggregation, RagQueryIntent, RankedEvidence,
+    ScheduleBriefing,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AtlasRagReportPayload {
@@ -20,6 +23,10 @@ pub struct AtlasRagReportPayload {
     pub aggregation: MergedAggregation,
     #[serde(default)]
     pub schedule: Option<ScheduleBriefing>,
+    #[serde(default)]
+    pub dashboard: Option<AiCuratedDashboardSpec>,
+    #[serde(default)]
+    pub gemini_hint: String,
     pub insight_markdown: String,
     pub kakao_summary: String,
     pub citations: Vec<RankedEvidence>,
@@ -528,12 +535,25 @@ pub fn build_rag_xlsx_bytes(report: &AtlasRagReportPayload) -> Result<Vec<u8>, S
             .upcoming_tasks
             .iter()
             .map(|t| {
+                let pred_txt = t
+                    .predecessor_links
+                    .iter()
+                    .map(|p| {
+                        if p.due_end.is_empty() {
+                            format!("[{}] {}", p.status, p.title)
+                        } else {
+                            format!("{} [{}] {}", p.due_end, p.status, p.title)
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" | ");
                 vec![
                     XlsxCell::Text(if t.due_raw.is_empty() { t.due_end.clone() } else { t.due_raw.clone() }),
                     XlsxCell::Text(t.category.clone()),
                     XlsxCell::Text(t.status.clone()),
-                    XlsxCell::Text(t.priority.clone()),
+                    XlsxCell::Text(t.assignee.clone()),
                     XlsxCell::Text(t.title.clone()),
+                    XlsxCell::Text(pred_txt),
                     XlsxCell::Text(t.action_items.join(" / ")),
                     XlsxCell::Text(t.summary_line.clone()),
                 ]
@@ -542,12 +562,21 @@ pub fn build_rag_xlsx_bytes(report: &AtlasRagReportPayload) -> Result<Vec<u8>, S
         write_entry(
             "xl/worksheets/sheet1.xml",
             &build_worksheet_xml(
-                &["마감일", "갈래", "상태", "우선순위", "과업명", "핵심 할 일", "요약"],
+                &["마감일", "갈래", "상태", "담당주체", "과업명", "연관 선행 일정(~1/3)", "핵심 할 일", "요약"],
                 &s1_rows,
             ),
         )?;
 
         let mut s2_rows: Vec<Vec<XlsxCell>> = Vec::new();
+        for p in &sched.prior_tasks {
+            s2_rows.push(vec![
+                XlsxCell::Text("선행 일정(~1/3)".to_string()),
+                XlsxCell::Text(p.status.clone()),
+                XlsxCell::Text(p.due_raw.clone()),
+                XlsxCell::Text(p.title.clone()),
+                XlsxCell::Text(p.summary_line.clone()),
+            ]);
+        }
         for d in &sched.pending_decisions {
             s2_rows.push(vec![
                 XlsxCell::Text("결정/확인 대기".to_string()),
@@ -634,6 +663,315 @@ fn html_escape(raw: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
+}
+
+pub fn build_curated_dashboard_spec(
+    report_mode: &str,
+    intent: &RagQueryIntent,
+    agg: &MergedAggregation,
+    schedule_opt: Option<&ScheduleBriefing>,
+    citations: &[RankedEvidence],
+    dept_overview_seed: &[DeptDomainCard],
+) -> AiCuratedDashboardSpec {
+    if report_mode == "schedule_briefing" {
+        if let Some(sched) = schedule_opt {
+            let headline = format!(
+                "기준일({}) 이후 {}건 과업 · 선행 {}건 연계 브리핑",
+                sched.anchor_date,
+                sched.upcoming_tasks.len(),
+                sched.prior_tasks.len()
+            );
+            let top_ws: Vec<String> = sched
+                .workstreams
+                .iter()
+                .take(3)
+                .map(|w| format!("{}({}건)", w.stream_name, w.post_count))
+                .collect();
+            let executive_summary = format!(
+                "1월 4일 이후 예정·진행 중인 핵심 과업 {}건 중 단기(1주차) 집중 마감이 {}건입니다. 이전 선행 일정 {}건의 완료·진행 맥락을 각 업무 갈래({})에 연결해 바로 참고할 수 있도록 정리했습니다.",
+                sched.upcoming_tasks.len(),
+                sched.first_week_count,
+                sched.prior_tasks.len(),
+                if top_ws.is_empty() { "전략기획 전 영역".to_string() } else { top_ws.join(", ") }
+            );
+            let mut key_takeaways = Vec::new();
+            if sched.first_week_count > 0 {
+                let top3: Vec<String> = sched
+                    .upcoming_tasks
+                    .iter()
+                    .take(3)
+                    .map(|t| format!("{} ({})", t.title, t.due_end))
+                    .collect();
+                key_takeaways.push(format!("출근 첫 주 최우선 마감: {}", top3.join(" · ")));
+            }
+            if !sched.pending_decisions.is_empty() {
+                key_takeaways.push(format!(
+                    "대표님 컨펌 대기·선행 확인 필요 {}건 (사전 결정 후 후속 착수 권장)",
+                    sched.pending_decisions.len()
+                ));
+            }
+            if !sched.workstreams.is_empty() {
+                key_takeaways.push(format!(
+                    "주요 업무 갈래 {}개에서 ~1/3 선행 일정과 1/4 이후 일정이 직접 연계됨",
+                    sched.workstreams.len()
+                ));
+            }
+
+            let cols = vec![
+                "선행 (~1/3)".to_string(),
+                "1월 1주차 (~1/10)".to_string(),
+                "1월 2주차 (1/11~17)".to_string(),
+                "1월 하순 (1/18~31)".to_string(),
+                "2월~3월 이후".to_string(),
+            ];
+            let mut rows = Vec::new();
+            let mut matrix = Vec::new();
+            for ws in &sched.workstreams {
+                rows.push(ws.stream_name.clone());
+                let mut counts = vec![0usize; 5];
+                counts[0] = ws.pre_count;
+                for t in &sched.upcoming_tasks {
+                    if t.category != ws.stream_name {
+                        continue;
+                    }
+                    match t.period_bucket.as_str() {
+                        "1월 1주차 (~1/10)" => counts[1] += 1,
+                        "1월 2주차 (1/11~17)" => counts[2] += 1,
+                        "1월 하순 (1/18~31)" => counts[3] += 1,
+                        _ => counts[4] += 1,
+                    }
+                }
+                matrix.push(counts);
+            }
+
+            return AiCuratedDashboardSpec {
+                headline,
+                executive_summary,
+                key_takeaways,
+                dept_domains: dept_overview_seed.to_vec(),
+                workstreams: sched.workstreams.clone(),
+                heatmap_rows: rows,
+                heatmap_cols: cols,
+                heatmap_matrix: matrix,
+            };
+        }
+    }
+
+    if agg.total_aligned_rows > 0 {
+        let headline = format!(
+            "{} 확정 집계: {}",
+            intent.target_label,
+            format_krw_human(agg.grand_total_krw)
+        );
+        let executive_summary = format!(
+            "원천 {}건에서 추출한 정렬 행 {}건을 결정론적으로 합산했습니다. 요청 기간 내 미확보 공백은 {}개월입니다.",
+            citations.len(),
+            agg.total_aligned_rows,
+            agg.missing_months.len()
+        );
+        let mut key_takeaways = Vec::new();
+        for yr in &agg.annual_rollups {
+            let yoy = yr
+                .yoy_growth_pct
+                .map(|p| format!(", 전기 대비 {p:+.1}%"))
+                .unwrap_or_default();
+            key_takeaways.push(format!(
+                "{}년 소계: {} ({}개월 확보{yoy})",
+                yr.year,
+                format_krw_human(yr.total_krw),
+                yr.covered_months_count
+            ));
+        }
+        if !agg.missing_months.is_empty() {
+            key_takeaways.push(format!(
+                "미확보 공백 {}개월 확인 필요: {}",
+                agg.missing_months.len(),
+                agg.missing_months.iter().take(6).cloned().collect::<Vec<_>>().join(", ")
+            ));
+        }
+        return AiCuratedDashboardSpec {
+            headline,
+            executive_summary,
+            key_takeaways,
+            dept_domains: dept_overview_seed.to_vec(),
+            workstreams: Vec::new(),
+            heatmap_rows: Vec::new(),
+            heatmap_cols: Vec::new(),
+            heatmap_matrix: Vec::new(),
+        };
+    }
+
+    AiCuratedDashboardSpec {
+        headline: format!("{} · 핵심 문서 {}건 종합 브리핑", intent.target_label, citations.len()),
+        executive_summary: format!(
+            "질의 '{}'와 관련된 원천 문서 {}건을 분석해 도메인별 핵심 내용을 구조화했습니다.",
+            intent.raw_query,
+            citations.len()
+        ),
+        key_takeaways: citations
+            .iter()
+            .take(4)
+            .map(|c| format!("[{}] {}: {}", c.citation_no, c.asset_title, extract_doc_highlights(&c.snippet)))
+            .collect(),
+        dept_domains: dept_overview_seed.to_vec(),
+        workstreams: Vec::new(),
+        heatmap_rows: Vec::new(),
+        heatmap_cols: Vec::new(),
+        heatmap_matrix: Vec::new(),
+    }
+}
+
+pub fn apply_gemini_dashboard_overlay(
+    spec: &mut AiCuratedDashboardSpec,
+    mut schedule_opt: Option<&mut ScheduleBriefing>,
+    kakao_summary: &mut String,
+    llm_json: &serde_json::Value,
+) -> String {
+    if let Some(h) = llm_json.get("headline").and_then(|v| v.as_str()).map(str::trim) {
+        if !h.is_empty() {
+            spec.headline = h.chars().take(160).collect();
+        }
+    }
+    if let Some(ex) = llm_json.get("executive_summary").and_then(|v| v.as_str()).map(str::trim) {
+        if !ex.is_empty() {
+            spec.executive_summary = ex.chars().take(600).collect();
+        }
+    }
+    if let Some(arr) = llm_json.get("key_takeaways").and_then(|v| v.as_array()) {
+        let items: Vec<String> = arr
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.trim().chars().take(180).collect::<String>()))
+            .filter(|s| !s.is_empty())
+            .take(6)
+            .collect();
+        if !items.is_empty() {
+            spec.key_takeaways = items;
+        }
+    }
+    if let Some(ws_arr) = llm_json.get("workstream_insights").and_then(|v| v.as_array()) {
+        for item in ws_arr {
+            let sname = item.get("stream_name").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if sname.is_empty() {
+                continue;
+            }
+            if let Some(ws) = spec.workstreams.iter_mut().find(|w| w.stream_name == sname) {
+                if let Some(pre) = item.get("pre_summary").and_then(|v| v.as_str()).map(str::trim) {
+                    if !pre.is_empty() {
+                        ws.pre_summary = pre.chars().take(240).collect();
+                    }
+                }
+                if let Some(post) = item.get("post_summary").and_then(|v| v.as_str()).map(str::trim) {
+                    if !post.is_empty() {
+                        ws.post_summary = post.chars().take(240).collect();
+                    }
+                }
+                if let Some(dep) = item.get("dependency_note").and_then(|v| v.as_str()).map(str::trim) {
+                    if !dep.is_empty() {
+                        ws.dependency_note = dep.chars().take(240).collect();
+                    }
+                }
+            }
+        }
+        if let Some(ref mut sched) = schedule_opt {
+            sched.workstreams = spec.workstreams.clone();
+        }
+    }
+    if let Some(dept_arr) = llm_json.get("dept_insights").and_then(|v| v.as_array()) {
+        for item in dept_arr {
+            let dcode = item.get("domain_code").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let dname = item.get("domain_name").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if let Some(dc) = spec
+                .dept_domains
+                .iter_mut()
+                .find(|d| (!dcode.is_empty() && d.domain_code == dcode) || (!dname.is_empty() && d.domain_name == dname))
+            {
+                if let Some(cf) = item.get("current_focus").and_then(|v| v.as_str()).map(str::trim) {
+                    if !cf.is_empty() {
+                        dc.current_focus = cf.chars().take(220).collect();
+                    }
+                }
+                if let Some(sb) = item.get("status_badge").and_then(|v| v.as_str()).map(str::trim) {
+                    if !sb.is_empty() {
+                        dc.status_badge = sb.chars().take(32).collect();
+                    }
+                }
+            }
+        }
+    }
+    if let Some(kk) = llm_json.get("kakao_summary").and_then(|v| v.as_str()).map(str::trim) {
+        if kk.chars().count() >= 20 {
+            *kakao_summary = kk.chars().take(500).collect();
+        }
+    }
+
+    let mut md = String::new();
+    let _ = writeln!(md, "## {}", spec.headline);
+    let _ = writeln!(md, "{}\n", spec.executive_summary);
+    if !spec.key_takeaways.is_empty() {
+        let _ = writeln!(md, "### 핵심 인사이트");
+        for k in &spec.key_takeaways {
+            let _ = writeln!(md, "- {k}");
+        }
+    }
+    if !spec.workstreams.is_empty() {
+        let _ = writeln!(md, "\n### 업무 갈래별 선행(~1/3) → 후속(1/4~) 연계");
+        for ws in &spec.workstreams {
+            let _ = writeln!(
+                md,
+                "- **{}** ({}): {} → {} | {}",
+                ws.stream_name, ws.owner_hint, ws.pre_summary, ws.post_summary, ws.dependency_note
+            );
+        }
+    }
+    md
+}
+
+pub fn build_rag_interactive_dashboard_html(
+    report: &AtlasRagReportPayload,
+    css_href: &str,
+    js_href: &str,
+    include_ref: bool,
+) -> String {
+    let title_esc = html_escape(&report.title);
+    let css_esc = html_escape(css_href);
+    let js_esc = html_escape(js_href);
+    let payload_json = serde_json::to_string(report).unwrap_or_else(|_| "{}".to_string());
+    let payload_esc = html_escape(&payload_json);
+    let headline_esc = report
+        .dashboard
+        .as_ref()
+        .map(|d| html_escape(&d.headline))
+        .unwrap_or_else(|| title_esc.clone());
+    let summary_esc = report
+        .dashboard
+        .as_ref()
+        .map(|d| html_escape(&d.executive_summary))
+        .unwrap_or_else(|| html_escape(&report.kakao_summary));
+    let ref_flag = if include_ref { "1" } else { "0" };
+
+    format!(
+        r#"<!doctype html>
+<html lang="ko" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title_esc} · MOA AI 인터랙티브 대시보드</title>
+<link rel="stylesheet" href="{css_esc}">
+<script src="{js_esc}" defer></script>
+</head>
+<body>
+<main id="atlas-dash-root" class="adash" data-include-ref="{ref_flag}">
+  <section class="adash-ssr-fallback">
+    <p class="adash-kicker">MOA Data Atlas · AI Interactive Dashboard</p>
+    <h1>{headline_esc}</h1>
+    <p>{summary_esc}</p>
+    <p class="adash-muted">대시보드 인터랙션 스크립트를 불러오는 중입니다…</p>
+  </section>
+</main>
+<div id="atlas-dashboard-data" hidden>{payload_esc}</div>
+</body>
+</html>"#
+    )
 }
 
 pub fn build_rag_four_slide_html(report: &AtlasRagReportPayload) -> String {
@@ -874,9 +1212,10 @@ table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
 th, td {{ padding: 8px 10px; border-bottom: 1px solid #cbd5e1; text-align: left; }}
 th {{ background: #f1f5f9; font-weight: 700; }}
 .num {{ text-align: right; font-variant-numeric: tabular-nums; }}
-.pill {{ display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; margin: 3px; }}
+.pill {{ display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; margin: 3px; white-space: nowrap; }}
 .pill--ok {{ background: #dcfce7; color: #166534; }}
 .pill--miss {{ background: #fee2e2; color: #991b1b; }}
+td {{ overflow-wrap: break-word; }}
 @media (max-width: 900px) {{
   .slide {{ width: calc(100% - 16px); min-height: auto; margin: 10px auto; padding: 20px 16px; gap: 14px; }}
   h1, h2 {{ font-size: 20px; }}
@@ -952,6 +1291,8 @@ mod tests {
             intent,
             aggregation: agg,
             schedule: None,
+            dashboard: None,
+            gemini_hint: String::new(),
             insight_markdown: md,
             kakao_summary: kakao,
             citations: vec![ev],
@@ -996,29 +1337,52 @@ mod tests {
                 summary_line: String::new(),
                 dept_code: "strategy".to_string(),
                 source_system: "notion_page".to_string(),
+                ..Default::default()
             }],
             first_week_count: 1,
             pending_decisions: vec![],
             handover_docs: vec![],
             bucket_counts: vec![("1월 1주차 (~1/10)".to_string(), 1)],
+            prior_tasks: vec![],
+            workstreams: vec![],
         };
         let (md, kakao) = build_adaptive_insight_and_kakao(&intent, &agg, Some(&sched), &[]);
         assert!(kakao.contains("예정·진행 1건"));
-        let report = AtlasRagReportPayload {
+        let mut report = AtlasRagReportPayload {
             title: "전략기획실 업무 일정".to_string(),
             ai_mode: "deterministic".to_string(),
             ai_model: "none".to_string(),
             report_mode: "schedule_briefing".to_string(),
-            intent,
-            aggregation: agg,
-            schedule: Some(sched),
+            intent: intent.clone(),
+            aggregation: agg.clone(),
+            schedule: Some(sched.clone()),
+            dashboard: None,
+            gemini_hint: String::new(),
             insight_markdown: md,
             kakao_summary: kakao,
             citations: vec![],
         };
+        report.dashboard = Some(build_curated_dashboard_spec(
+            "schedule_briefing",
+            &intent,
+            &agg,
+            Some(&sched),
+            &[],
+            &[],
+        ));
         let html = build_rag_four_slide_html(&report);
         assert_eq!(html.matches("<section class=\"slide\"").count(), 4);
         assert!(!html.contains("0원"));
         assert!(html.contains("[산업바우처] 원클릭 제출"));
+
+        let dash_html = build_rag_interactive_dashboard_html(
+            &report,
+            "/tbox/assets/atlas-dashboard.css",
+            "/tbox/assets/atlas-dashboard.js",
+            false,
+        );
+        assert!(dash_html.contains("id=\"atlas-dash-root\""));
+        assert!(dash_html.contains("id=\"atlas-dashboard-data\""));
+        assert!(!dash_html.contains("<script>"));
     }
 }

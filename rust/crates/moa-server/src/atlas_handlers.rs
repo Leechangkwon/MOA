@@ -21,14 +21,16 @@ use moa_core::atlas_crypto::{
     decrypt_connector_secret, encrypt_connector_secret, generate_pkce_pair,
 };
 use moa_core::atlas_deliverables::{
-    build_adaptive_insight_and_kakao, build_rag_four_slide_html, build_rag_xlsx_bytes,
+    apply_gemini_dashboard_overlay, build_adaptive_insight_and_kakao, build_curated_dashboard_spec,
+    build_rag_four_slide_html, build_rag_interactive_dashboard_html, build_rag_xlsx_bytes,
     format_krw_human, AtlasRagReportPayload,
 };
 use moa_core::atlas_profiler::{extract_looker_studio_urls, CANONICAL_TOPICS};
 use moa_core::atlas_rag::{
-    aggregate_cross_source_tables, extract_schedule_briefing, gemini_embed_batch,
-    gemini_synthesize_grounded_insight, gemini_test_api_key, parse_atlas_query_intent,
-    rank_hybrid_rrf, RagCandidateBlock,
+    aggregate_cross_source_tables, extract_embedded_gemini_key, extract_schedule_briefing,
+    gemini_embed_batch, gemini_synthesize_dashboard_json, gemini_synthesize_grounded_insight,
+    gemini_test_api_key, parse_atlas_query_intent, rank_hybrid_rrf, DeptDomainCard,
+    RagCandidateBlock, ScheduleBriefing,
 };
 use moa_core::authz::{can_admin, can_community_write, ROLE_ADMIN, ROLE_GUEST, ROLE_MANAGER};
 use moa_core::gemini::valid_gemini_key;
@@ -262,6 +264,7 @@ pub async fn atlas_index_page(
 pub struct RefQuery {
     pub include_reference: Option<String>,
     pub dept: Option<String>,
+    pub format: Option<String>,
 }
 
 pub async fn get_atlas_bootstrap(
@@ -883,12 +886,16 @@ pub async fn post_atlas_connection(
         return json_err(StatusCode::BAD_REQUEST, "지원하지 않는 커넥터 유형입니다");
     }
     let sec_trimmed = body.secret.as_deref().map(str::trim).unwrap_or("");
-    let provider = if sec_trimmed.starts_with("AIza") && valid_gemini_key(sec_trimmed) {
-        "gemini"
+    let embedded_gemini = extract_embedded_gemini_key(sec_trimmed);
+    let (provider, effective_secret) = if let Some(clean_key) = embedded_gemini {
+        ("gemini", clean_key)
     } else {
-        raw_provider
+        (raw_provider, sec_trimmed.to_string())
     };
-    if matches!(provider, "google_sa" | "bigquery") && !sec_trimmed.is_empty() && !sec_trimmed.starts_with('{') {
+    if matches!(provider, "google_sa" | "bigquery")
+        && !effective_secret.is_empty()
+        && !effective_secret.starts_with('{')
+    {
         return json_err(
             StatusCode::BAD_REQUEST,
             "Google Service Account는 JSON 형식({...})이어야 합니다. Gemini API 키(AIza...)는 커넥터 유형에서 'Google Gemini API 키'를 선택하세요.",
@@ -925,15 +932,11 @@ pub async fn post_atlas_connection(
         return json_err(StatusCode::BAD_REQUEST, "설정 JSON 크기가 올바르지 않습니다");
     }
 
-    let (enc_ct, enc_nonce) = if let Some(sec_raw) = body.secret.as_deref().map(str::trim) {
-        if sec_raw.is_empty() {
-            (None, None)
-        } else {
-            let aad = format!("provider:{provider}");
-            match encrypt_connector_secret(&state.config.app_secret, &aad, sec_raw.as_bytes()) {
-                Ok((ct, nn)) => (Some(ct), Some(nn)),
-                Err(msg) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &msg),
-            }
+    let (enc_ct, enc_nonce) = if !effective_secret.is_empty() {
+        let aad = format!("provider:{provider}");
+        match encrypt_connector_secret(&state.config.app_secret, &aad, effective_secret.as_bytes()) {
+            Ok((ct, nn)) => (Some(ct), Some(nn)),
+            Err(msg) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &msg),
         }
     } else {
         (None, None)
@@ -1949,6 +1952,9 @@ async fn resolve_atlas_gemini_key(state: &AppState) -> Option<String> {
             if let Ok(pt) = decrypt_connector_secret(&state.config.app_secret, "provider:gemini", ct, nn) {
                 if let Ok(s) = String::from_utf8(pt) {
                     let t = s.trim().to_string();
+                    if let Some(emb) = extract_embedded_gemini_key(&t) {
+                        return Some(emb);
+                    }
                     if valid_gemini_key(&t) {
                         return Some(t);
                     }
@@ -1966,12 +1972,11 @@ async fn resolve_atlas_gemini_key(state: &AppState) -> Option<String> {
                     let aad = format!("provider:{}", full.provider);
                     if let Ok(pt) = decrypt_connector_secret(&state.config.app_secret, &aad, ct, nn) {
                         if let Ok(s) = String::from_utf8(pt) {
-                            let t = s.trim().to_string();
-                            if t.starts_with("AIza") && valid_gemini_key(&t) {
-                                if let Ok((new_ct, new_nn)) = encrypt_connector_secret(&state.config.app_secret, "provider:gemini", t.as_bytes()) {
+                            if let Some(clean_key) = extract_embedded_gemini_key(&s) {
+                                if let Ok((new_ct, new_nn)) = encrypt_connector_secret(&state.config.app_secret, "provider:gemini", clean_key.as_bytes()) {
                                     let _ = state.db.heal_atlas_connection_to_gemini(full.id, &new_ct, &new_nn).await;
                                 }
-                                return Some(t);
+                                return Some(clean_key);
                             }
                         }
                     }
@@ -1990,6 +1995,41 @@ async fn resolve_atlas_gemini_key(state: &AppState) -> Option<String> {
         }
     }
     None
+}
+
+async fn diagnose_atlas_gemini_status(state: &AppState) -> (Option<String>, String) {
+    if let Some(key) = resolve_atlas_gemini_key(state).await {
+        return (Some(key), String::new());
+    }
+    if let Ok(conns) = state.db.list_atlas_connections(1, true).await {
+        if let Some(gem) = conns.iter().find(|c| c.provider == "gemini") {
+            let err_note = if gem.last_error.is_empty() {
+                "키 형식을 확인해 주세요".to_string()
+            } else {
+                gem.last_error.clone()
+            };
+            return (
+                None,
+                format!(
+                    "등록된 Gemini 연결('{}')을 사용할 수 없습니다 ({}). [🔑 Gemini API 키 등록]에서 AIza... 키를 다시 저장해 주세요.",
+                    gem.label, err_note
+                ),
+            );
+        }
+        if let Some(other) = conns.iter().find(|c| c.provider != "notion" && c.has_secret) {
+            return (
+                None,
+                format!(
+                    "현재 등록된 '{}' 연결은 '{}' 유형이며 유효한 Google AI Studio Gemini 키(AIza...)가 아닙니다. [🔑 Gemini API 키 등록] 버튼으로 AIza... 키를 등록하면 Gemini AI 심층 요약·큐레이션이 즉시 활성화됩니다.",
+                    other.label, other.provider
+                ),
+            );
+        }
+    }
+    (
+        None,
+        "Gemini API 키(AIza...)가 아직 등록되지 않아 도메인 구조화 엔진으로 생성되었습니다. [🔑 Gemini API 키 등록]을 누르면 AI 심층 큐레이션이 활성화됩니다.".to_string(),
+    )
 }
 
 fn json_str_array(v: &Value) -> Vec<String> {
@@ -2045,12 +2085,14 @@ pub async fn get_atlas_rag_status(
         .list_atlas_rag_runs(viewer, 15)
         .await
         .unwrap_or_default();
-    let gemini_configured = resolve_atlas_gemini_key(&state).await.is_some();
+    let (gemini_opt, gemini_hint) = diagnose_atlas_gemini_status(&state).await;
+    let gemini_configured = gemini_opt.is_some();
 
     no_store_json(
         StatusCode::OK,
         json!({
             "gemini_configured": gemini_configured,
+            "gemini_hint": gemini_hint,
             "total_blocks": total_blocks,
             "embedded_blocks": embedded_blocks,
             "runs": runs,
@@ -2204,6 +2246,103 @@ pub struct RagQueryBody {
     pub use_gemini: Option<bool>,
 }
 
+fn build_dept_domain_seed(
+    depts: &[moa_db::atlas::AtlasDepartmentOverview],
+    cands: &[RagCandidateBlock],
+    sched_opt: Option<&ScheduleBriefing>,
+) -> Vec<DeptDomainCard> {
+    let mut cards: Vec<DeptDomainCard> = Vec::new();
+    let mut seen_assets_by_topic: std::collections::BTreeMap<&str, HashSet<i64>> =
+        std::collections::BTreeMap::new();
+    for c in cands {
+        for tag in &c.topic_tags {
+            seen_assets_by_topic
+                .entry(tag.as_str())
+                .or_default()
+                .insert(c.asset_id);
+        }
+    }
+
+    if let Some(sched) = sched_opt {
+        for ws in &sched.workstreams {
+            let status_badge = if ws.first_week_count > 0 {
+                format!("긴급 {}건", ws.first_week_count)
+            } else if ws.pending_decision_count > 0 {
+                format!("컨펌 {}건", ws.pending_decision_count)
+            } else {
+                "진행 중".to_string()
+            };
+            cards.push(DeptDomainCard {
+                domain_code: ws.stream_id.clone(),
+                domain_name: format!("{} ({})", ws.stream_name, ws.owner_hint),
+                filter_category: ws.stream_name.clone(),
+                status_badge,
+                asset_count: ws.pre_count + ws.post_count,
+                active_count: ws.post_count,
+                urgent_count: ws.first_week_count,
+                current_focus: ws.post_summary.clone(),
+                recent_or_past: ws.pre_summary.clone(),
+            });
+        }
+    }
+
+    for (topic_key, label, filter_cat) in [
+        ("lab_fee", "재무·운영 (기공료·정산)", "일반 기획·협업"),
+        ("revenue", "재무·매출 (월별 매출·수납)", "일반 기획·협업"),
+        ("marketing", "마케팅 (광고비·DB 단가)", "일반 기획·협업"),
+        ("hr_payroll", "인사·노무 (급여·포상·안전)", "대표님 결정요청"),
+    ] {
+        let cnt = seen_assets_by_topic
+            .get(topic_key)
+            .map(|s| s.len())
+            .unwrap_or(0);
+        if cnt > 0 && !cards.iter().any(|c| c.domain_name.contains(label)) {
+            cards.push(DeptDomainCard {
+                domain_code: format!("topic_{topic_key}"),
+                domain_name: label.to_string(),
+                filter_category: filter_cat.to_string(),
+                status_badge: format!("연관 문서 {cnt}건"),
+                asset_count: cnt,
+                active_count: cnt,
+                urgent_count: 0,
+                current_focus: format!("{label} 관련 원천 문서 {cnt}건이 데이터 지도에 색인되어 있습니다."),
+                recent_or_past: "월별 정산·집계 및 인수인계 참고 자료 포함".to_string(),
+            });
+        }
+    }
+
+    for d in depts {
+        if d.total_assets == 0 && d.current_focus_summary.trim().is_empty() {
+            continue;
+        }
+        if d.dept_code == "strategy" && !cards.is_empty() {
+            continue;
+        }
+        cards.push(DeptDomainCard {
+            domain_code: d.dept_code.clone(),
+            domain_name: d.dept_name.clone(),
+            filter_category: String::new(),
+            status_badge: if d.total_assets > 0 {
+                format!("자산 {}건", d.total_assets)
+            } else {
+                "수집 대기".to_string()
+            },
+            asset_count: d.total_assets.max(0) as usize,
+            active_count: d.total_assets.max(0) as usize,
+            urgent_count: 0,
+            current_focus: if d.current_focus_summary.is_empty() {
+                d.mission_summary.clone()
+            } else {
+                d.current_focus_summary.clone()
+            },
+            recent_or_past: d.past_work_summary.clone(),
+        });
+    }
+
+    cards.truncate(10);
+    cards
+}
+
 async fn execute_atlas_rag_run(
     state: &AppState,
     ctx: &RequestContext,
@@ -2221,7 +2360,7 @@ async fn execute_atlas_rag_run(
     let dept_clean = dept_opt.unwrap_or("").trim();
     let effective_dept = if !dept_clean.is_empty() {
         Some(dept_clean)
-    } else if !intent.inferred_dept.is_empty() {
+    } else if !intent.cross_dept_overview && !intent.inferred_dept.is_empty() {
         Some(intent.inferred_dept.as_str())
     } else {
         None
@@ -2229,7 +2368,7 @@ async fn execute_atlas_rag_run(
 
     let search_q = if intent.query_mode == "schedule_briefing" || run_kind == "dept_briefing" {
         format!(
-            "업무 마감일 인수인계 결정 요청 할 일 진행 중 {}",
+            "업무 마감일 최종 의사결정 마감일 인수인계 결정 요청 할 일 진행 중 완료 {}",
             intent.keywords.join(" ")
         )
     } else {
@@ -2243,7 +2382,7 @@ async fn execute_atlas_rag_run(
             &search_q,
             intent.target_topic.as_deref(),
             effective_dept,
-            260,
+            300,
         )
         .await
     {
@@ -2251,10 +2390,10 @@ async fn execute_atlas_rag_run(
         Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "RAG 후보 블록 조회 실패"),
     };
 
-    let gemini_key = if allow_gemini {
-        resolve_atlas_gemini_key(state).await
+    let (gemini_key, gemini_hint) = if allow_gemini {
+        diagnose_atlas_gemini_status(state).await
     } else {
-        None
+        (None, String::new())
     };
 
     let query_vec = if let Some(ref key) = gemini_key {
@@ -2370,8 +2509,23 @@ async fn execute_atlas_rag_run(
         }
     }
 
-    let (det_md, kakao_summary) =
+    let (det_md, mut kakao_summary) =
         build_adaptive_insight_and_kakao(&intent, &aggregation, schedule_opt.as_ref(), &citations);
+
+    let depts_overview = state
+        .db
+        .list_atlas_departments_overview(viewer)
+        .await
+        .unwrap_or_default();
+    let dept_seed = build_dept_domain_seed(&depts_overview, &core_cands, schedule_opt.as_ref());
+    let mut dashboard = build_curated_dashboard_spec(
+        &report_mode,
+        &intent,
+        &aggregation,
+        schedule_opt.as_ref(),
+        &citations,
+        &dept_seed,
+    );
 
     let mut ai_mode = "deterministic".to_string();
     let mut ai_model = "deterministic-sql-rust".to_string();
@@ -2380,8 +2534,8 @@ async fn execute_atlas_rag_run(
     if let Some(ref key) = gemini_key {
         if !citations.is_empty() || schedule_opt.is_some() {
             let mut prompt_ctx = String::new();
-            prompt_ctx.push_str(&format!("질문: {query}\n"));
-            let sys = if report_mode == "metric_aggregation" {
+            prompt_ctx.push_str(&format!("질문: {query}\n보고 모드: {report_mode}\n"));
+            if report_mode == "metric_aggregation" {
                 prompt_ctx.push_str(&format!(
                     "확정 병합 합계(절대 수정 금지): {} ({}행)\n",
                     format_krw_human(aggregation.grand_total_krw),
@@ -2407,35 +2561,48 @@ async fn execute_atlas_rag_run(
                         aggregation.missing_months.join(", ")
                     ));
                 }
-                "한국어 기업 데이터 인사이트 분석가입니다. 확정 병합 합계 숫자를 절대 바꾸거나 새 숫자를 암산하지 마세요. 제공된 근거 [1], [2] 번호를 인용하여 핵심 결론, 연도별 비교, 누락 공백 점검 사항을 5~8줄 마크다운으로 간결히 작성하세요."
             } else if let Some(ref sched) = schedule_opt {
                 prompt_ctx.push_str(&format!(
-                    "기준일: {} | 예정·진행 과업: {}건 (단기 1주차: {}건, 미결/컨펌대기: {}건)\n\n[예정·진행 과업 목록]\n",
+                    "기준일: {} | 선행(~1/3): {}건 | 예정·진행(1/4~): {}건 (1주차 긴급: {}건, 미결/컨펌대기: {}건)\n\n[업무 갈래별 선행→후속 흐름]\n",
                     sched.anchor_date,
+                    sched.prior_tasks.len(),
                     sched.upcoming_tasks.len(),
                     sched.first_week_count,
                     sched.pending_decisions.len()
                 ));
-                for t in sched.upcoming_tasks.iter().take(20) {
+                for ws in &sched.workstreams {
                     prompt_ctx.push_str(&format!(
-                        "- {} [{}] {} ({}) | 할일: {}\n",
+                        "- 갈래 '{}': {} | {} | {}\n",
+                        ws.stream_name, ws.pre_summary, ws.post_summary, ws.dependency_note
+                    ));
+                }
+                prompt_ctx.push_str("\n[1/4 이후 주요 예정 과업 및 선행 연결]\n");
+                for t in sched.upcoming_tasks.iter().take(20) {
+                    let pre_str: Vec<String> = t
+                        .predecessor_links
+                        .iter()
+                        .map(|p| format!("{}({})", p.title, p.due_end))
+                        .collect();
+                    prompt_ctx.push_str(&format!(
+                        "- {} [{}] {} ({}) | 요약: {} | 선행연관: {}\n",
                         t.due_raw,
                         t.status,
                         t.title,
                         t.category,
-                        t.action_items.join("; ")
+                        t.summary_line,
+                        if pre_str.is_empty() { "없음".to_string() } else { pre_str.join(", ") }
                     ));
                 }
-                if !sched.pending_decisions.is_empty() {
-                    prompt_ctx.push_str("\n[미결/대표님 컨펌 대기]\n");
-                    for d in sched.pending_decisions.iter().take(8) {
-                        prompt_ctx.push_str(&format!("- [{}] {} ({})\n", d.status, d.title, d.due_raw));
-                    }
+            }
+            if !dashboard.dept_domains.is_empty() {
+                prompt_ctx.push_str("\n[부서/도메인 현황]\n");
+                for d in dashboard.dept_domains.iter().take(8) {
+                    prompt_ctx.push_str(&format!(
+                        "- {} ({}): {}\n",
+                        d.domain_name, d.domain_code, d.current_focus
+                    ));
                 }
-                "한국어 전략기획실 온보딩·일정 브리핑 전문가입니다. 제공된 예정 과업, 마감일, 인수인계 문서만을 근거로 (1) 출근 첫 주 최우선 마감 과업, (2) 1월 중순~3월 프로젝트 갈래별 주요 업무 내용, (3) 대표님 컨펌 대기 및 선행 확인 사항을 마크다운으로 명확하고 실무적으로 정리하세요."
-            } else {
-                "한국어 기업 문서 분석가입니다. 제공된 근거 문서 [1], [2]의 실제 내용만을 인용해 질문에 대한 핵심 답변, 주요 세부 내용, 확인 필요 사항을 마크다운으로 간결하고 정확하게 요약하세요."
-            };
+            }
             prompt_ctx.push_str("\n근거 목록:\n");
             for c in citations.iter().take(8) {
                 prompt_ctx.push_str(&format!(
@@ -2444,15 +2611,24 @@ async fn execute_atlas_rag_run(
                     c.asset_title,
                     c.source_system,
                     c.location_label,
-                    c.snippet.chars().take(1500).collect::<String>()
+                    c.snippet.chars().take(1200).collect::<String>()
                 ));
             }
-            if let Ok((used_model, llm_text)) =
-                gemini_synthesize_grounded_insight(key, sys, &prompt_ctx).await
+
+            let sys_json = "한국어 기업 전략·데이터 대시보드 큐레이터입니다. 제공된 팩트(금액·날짜·과업명·근거번호)를 절대 임의로 변경하거나 창작하지 말고, 반드시 아래 JSON 스키마로만 응답하세요:\n{\n  \"headline\": \"한눈에 들어오는 1문장 핵심 제목\",\n  \"executive_summary\": \"대표/경영진 보고용 2~3문장 핵심 종합 요약\",\n  \"key_takeaways\": [\"실행 포인트 1\", \"실행 포인트 2\", \"리스크/확인 사항 3\"],\n  \"workstream_insights\": [{\"stream_name\": \"기존 갈래명과 정확히 일치\", \"pre_summary\": \"~1/3 선행 경과 요약\", \"post_summary\": \"1/4 이후 실행 방향\", \"dependency_note\": \"선행→후속 핵심 연계 포인트\"}],\n  \"dept_insights\": [{\"domain_code\": \"기존 domain_code\", \"status_badge\": \"짧은 상태\", \"current_focus\": \"현재 중점 업무 1문장\"}],\n  \"kakao_summary\": \"카톡 공유용 3~4줄 요약\"\n}";
+
+            if let Ok((used_model, llm_json)) =
+                gemini_synthesize_dashboard_json(key, sys_json, &prompt_ctx).await
             {
                 ai_mode = "gemini_hybrid".to_string();
                 ai_model = used_model;
-                insight_markdown = format!("{llm_text}\n\n---\n{det_md}");
+                let curated_md = apply_gemini_dashboard_overlay(
+                    &mut dashboard,
+                    schedule_opt.as_mut(),
+                    &mut kakao_summary,
+                    &llm_json,
+                );
+                insight_markdown = format!("{curated_md}\n\n---\n{det_md}");
                 if let Ok(Some(conn)) = state.db.find_latest_atlas_gemini_connection().await {
                     if conn.status == "ready" {
                         let _ = state
@@ -2461,6 +2637,16 @@ async fn execute_atlas_rag_run(
                             .await;
                     }
                 }
+            } else if let Ok((used_model, llm_text)) = gemini_synthesize_grounded_insight(
+                key,
+                "한국어 기업 데이터·전략 브리핑 분석가입니다. 제공된 근거 번호 [1], [2]를 인용해 핵심 결론, 일정·선후관계, 확인 필요 사항을 간결한 마크다운으로 정리하세요.",
+                &prompt_ctx,
+            )
+            .await
+            {
+                ai_mode = "gemini_hybrid".to_string();
+                ai_model = used_model;
+                insight_markdown = format!("{llm_text}\n\n---\n{det_md}");
             }
         }
     }
@@ -2483,6 +2669,8 @@ async fn execute_atlas_rag_run(
         intent: intent.clone(),
         aggregation,
         schedule: schedule_opt,
+        dashboard: Some(dashboard),
+        gemini_hint,
         insight_markdown,
         kakao_summary,
         citations,
@@ -2737,15 +2925,50 @@ pub async fn get_atlas_rag_run_html(
     let Ok(Some(run)) = state.db.get_atlas_rag_run(viewer, pub_id).await else {
         return no_store_html(StatusCode::NOT_FOUND, "분석 이력을 찾을 수 없습니다".to_string());
     };
-    let Ok(payload) = serde_json::from_value::<AtlasRagReportPayload>(run.result_json) else {
+    let Ok(mut payload) = serde_json::from_value::<AtlasRagReportPayload>(run.result_json) else {
         return no_store_html(StatusCode::INTERNAL_SERVER_ERROR, "보고서 파싱 실패".to_string());
     };
-    let html = build_rag_four_slide_html(&payload);
-    let mut res = no_store_html(StatusCode::OK, html);
-    res.headers_mut().insert(
-        CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; img-src data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"),
+    if payload.dashboard.is_none() {
+        let mode = if !payload.report_mode.is_empty() {
+            payload.report_mode.clone()
+        } else if payload.aggregation.total_aligned_rows > 0 {
+            "metric_aggregation".to_string()
+        } else if payload.schedule.is_some() {
+            "schedule_briefing".to_string()
+        } else {
+            "document_synthesis".to_string()
+        };
+        payload.dashboard = Some(build_curated_dashboard_spec(
+            &mode,
+            &payload.intent,
+            &payload.aggregation,
+            payload.schedule.as_ref(),
+            &payload.citations,
+            &[],
+        ));
+    }
+
+    if q.format.as_deref().map(str::trim) == Some("slides") {
+        let html = build_rag_four_slide_html(&payload);
+        let mut res = no_store_html(StatusCode::OK, html);
+        res.headers_mut().insert(
+            CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; img-src data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"),
+        );
+        return res;
+    }
+
+    let css_href = moa_web::assets::asset_url(&state.config.public_assets_dir, "atlas-dashboard.css");
+    let js_href = moa_web::assets::asset_url(&state.config.public_assets_dir, "atlas-dashboard.js");
+    let html = build_rag_interactive_dashboard_html(
+        &payload,
+        &css_href,
+        &js_href,
+        viewer.include_reference,
     );
+    let mut res = no_store_html(StatusCode::OK, html);
+    res.headers_mut()
+        .insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(ATLAS_CSP));
     res
 }
 

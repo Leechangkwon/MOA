@@ -32,6 +32,59 @@ pub struct RagQueryIntent {
     pub schedule_anchor_date: String,
     #[serde(default)]
     pub inferred_dept: String,
+    #[serde(default)]
+    pub cross_dept_overview: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PredecessorLink {
+    pub asset_public_id: String,
+    pub title: String,
+    pub due_raw: String,
+    pub due_end: String,
+    pub status: String,
+    pub relation_note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct WorkstreamChain {
+    pub stream_id: String,
+    pub stream_name: String,
+    pub owner_hint: String,
+    pub pre_count: usize,
+    pub completed_pre_count: usize,
+    pub post_count: usize,
+    pub first_week_count: usize,
+    pub pending_decision_count: usize,
+    pub pre_summary: String,
+    pub post_summary: String,
+    pub dependency_note: String,
+    pub pre_milestones: Vec<PredecessorLink>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DeptDomainCard {
+    pub domain_code: String,
+    pub domain_name: String,
+    pub filter_category: String,
+    pub status_badge: String,
+    pub asset_count: usize,
+    pub active_count: usize,
+    pub urgent_count: usize,
+    pub current_focus: String,
+    pub recent_or_past: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AiCuratedDashboardSpec {
+    pub headline: String,
+    pub executive_summary: String,
+    pub key_takeaways: Vec<String>,
+    pub dept_domains: Vec<DeptDomainCard>,
+    pub workstreams: Vec<WorkstreamChain>,
+    pub heatmap_rows: Vec<String>,
+    pub heatmap_cols: Vec<String>,
+    pub heatmap_matrix: Vec<Vec<usize>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -49,6 +102,14 @@ pub struct ScheduleTaskItem {
     pub summary_line: String,
     pub dept_code: String,
     pub source_system: String,
+    #[serde(default)]
+    pub assignee: String,
+    #[serde(default)]
+    pub period_bucket: String,
+    #[serde(default)]
+    pub is_urgent: bool,
+    #[serde(default)]
+    pub predecessor_links: Vec<PredecessorLink>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -59,6 +120,10 @@ pub struct ScheduleBriefing {
     pub pending_decisions: Vec<ScheduleTaskItem>,
     pub handover_docs: Vec<ScheduleTaskItem>,
     pub bucket_counts: Vec<(String, usize)>,
+    #[serde(default)]
+    pub prior_tasks: Vec<ScheduleTaskItem>,
+    #[serde(default)]
+    pub workstreams: Vec<WorkstreamChain>,
 }
 
 #[derive(Debug, Clone)]
@@ -312,13 +377,64 @@ pub async fn gemini_test_api_key(api_key: &str) -> Result<String, String> {
     Ok(format!("Gemini 연결 확인 (모델: {model}, {dims}차원)"))
 }
 
+pub fn extract_embedded_gemini_key(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    while i + 39 <= bytes.len() {
+        if &bytes[i..i + 4] == b"AIza" {
+            let mut end = i + 4;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'_' | b'-'))
+            {
+                end += 1;
+            }
+            let len = end - i;
+            if (35..=56).contains(&len) {
+                let cand = &raw[i..end];
+                if valid_gemini_key(cand) {
+                    return Some(cand.to_string());
+                }
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+const GEMINI_SYNTH_MODELS: &[&str] = &[
+    "gemini-3.6-flash",
+    "gemini-helium",
+    "gemini-4-neon",
+    "gemini-3.5-flash-lite",
+];
+
+fn extract_candidate_text(resp: &Value) -> String {
+    resp.get("candidates")
+        .and_then(|c| c.as_array())
+        .and_then(|a| a.first())
+        .and_then(|c| c.get("content"))
+        .and_then(|c| c.get("parts"))
+        .and_then(|p| p.as_array())
+        .map(|parts| {
+            parts
+                .iter()
+                .filter(|p| p.get("thought") != Some(&Value::Bool(true)))
+                .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                .collect::<Vec<_>>()
+                .join("")
+        })
+        .unwrap_or_default()
+}
+
 pub async fn gemini_synthesize_grounded_insight(
     api_key: &str,
     system_prompt: &str,
     user_prompt: &str,
 ) -> Result<(String, String), String> {
     let clean_prompt = redact_sensitive_for_llm(user_prompt);
-    for model in ["gemini-3.6-flash", "gemini-2.5-flash", "gemini-2.0-flash"] {
+    for model in GEMINI_SYNTH_MODELS {
         let url = format!(
             "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         );
@@ -334,27 +450,56 @@ pub async fn gemini_synthesize_grounded_insight(
         if status != 200 {
             return Err(format!("Gemini 생성 오류 (HTTP {status})"));
         }
-        let text = resp
-            .get("candidates")
-            .and_then(|c| c.as_array())
-            .and_then(|a| a.first())
-            .and_then(|c| c.get("content"))
-            .and_then(|c| c.get("parts"))
-            .and_then(|p| p.as_array())
-            .map(|parts| {
-                parts
-                    .iter()
-                    .filter(|p| p.get("thought") != Some(&Value::Bool(true)))
-                    .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
-                    .collect::<Vec<_>>()
-                    .join("")
-            })
-            .unwrap_or_default();
+        let text = extract_candidate_text(&resp);
         if !text.trim().is_empty() {
-            return Ok((model.to_string(), text.trim().to_string()));
+            return Ok(((*model).to_string(), text.trim().to_string()));
         }
     }
     Err("Gemini 요약 응답을 받지 못했습니다".to_string())
+}
+
+pub async fn gemini_synthesize_dashboard_json(
+    api_key: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+) -> Result<(String, Value), String> {
+    let clean_prompt = redact_sensitive_for_llm(user_prompt);
+    for model in GEMINI_SYNTH_MODELS {
+        let url = format!(
+            "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        );
+        let payload = json!({
+            "systemInstruction": { "parts": [{ "text": system_prompt }] },
+            "contents": [{ "role": "user", "parts": [{ "text": clean_prompt }] }],
+            "generationConfig": {
+                "maxOutputTokens": 4096,
+                "temperature": 0.15,
+                "responseMimeType": "application/json"
+            }
+        });
+        let (status, resp) = gemini_post_json(api_key, &url, &payload).await?;
+        if matches!(status, 404 | 400) {
+            continue;
+        }
+        if status != 200 {
+            return Err(format!("Gemini JSON 생성 오류 (HTTP {status})"));
+        }
+        let raw_text = extract_candidate_text(&resp);
+        let trimmed = raw_text.trim();
+        let json_str = trimmed
+            .strip_prefix("```json")
+            .or_else(|| trimmed.strip_prefix("```"))
+            .map(str::trim)
+            .and_then(|s| s.strip_suffix("```"))
+            .map(str::trim)
+            .unwrap_or(trimmed);
+        if let Ok(parsed) = serde_json::from_str::<Value>(json_str) {
+            if parsed.is_object() {
+                return Ok(((*model).to_string(), parsed));
+            }
+        }
+    }
+    Err("Gemini 구조화 JSON 응답을 받지 못했습니다".to_string())
 }
 
 fn expand_month_range(start_ym: &str, end_ym: &str) -> Vec<String> {
@@ -506,6 +651,10 @@ pub fn parse_atlas_query_intent(
     };
 
     let inferred_dept = infer_dept_from_query(query);
+    let cross_dept_overview = query.contains("부서별")
+        || query.contains("전사")
+        || query.contains("전체 부서")
+        || query.contains("부서 현황");
     let schedule_cues = [
         "일정", "스케줄", "출근", "예정", "마감", "기한", "할 일", "할일", "해야 할",
         "진행 중", "인수인계", "업무 내용", "업무내용", "업무 요약", "결정 요청",
@@ -584,6 +733,7 @@ pub fn parse_atlas_query_intent(
         query_mode,
         schedule_anchor_date,
         inferred_dept,
+        cross_dept_overview,
     }
 }
 
@@ -1329,7 +1479,7 @@ fn clean_md_links_and_text(raw: &str) -> String {
     out.replace("**", "").trim().to_string()
 }
 
-fn classify_task_category(title: &str) -> &'static str {
+fn classify_task_category(title: &str, body: &str) -> &'static str {
     if title.contains("산업바우처") || title.contains("수출바우처") {
         "산업·수출바우처"
     } else if title.contains("벤처확인") || title.contains("전담부서") || title.contains("연구개발전담") {
@@ -1341,9 +1491,13 @@ fn classify_task_category(title: &str) -> &'static str {
         || title.contains("[2단계]")
         || title.contains("[3단계]")
         || title.contains("[4단계]")
+        || title.contains("[1단계]")
         || title.contains("제조신고")
         || title.contains("신고 품목")
         || title.contains("조직도 초안")
+        || body.contains("메디행정사")
+        || body.contains("위탁제조")
+        || body.contains("제조업 허가")
     {
         "식약처 제조업허가"
     } else if title.contains("창업도약")
@@ -1411,6 +1565,64 @@ fn add_days_iso(ym_d: &str, days: i32) -> String {
     format!("{cy:04}-{cm:02}-{cd:02}")
 }
 
+fn is_generic_outline_bullet(s: &str) -> bool {
+    let t = s.trim();
+    if t.is_empty() {
+        return true;
+    }
+    if [
+        "기본 입력 항목",
+        "사업계획 요약",
+        "사업계획서 작성",
+        "바우처 사용계획서",
+        "홈페이지에 입력하고 임시저장",
+    ]
+    .contains(&t)
+    {
+        return true;
+    }
+    let ch_cnt = t.chars().count();
+    let starts_num = t
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_digit());
+    starts_num && ch_cnt <= 16 && !t.contains("확인") && !t.contains("제출") && !t.contains("발급")
+}
+
+fn period_bucket_for(due_end: &str, anchor: &str) -> String {
+    if due_end.is_empty() {
+        return "기한 미정".to_string();
+    }
+    if due_end < anchor {
+        return "선행 (~1/3)".to_string();
+    }
+    if anchor.starts_with("2027-01") {
+        if due_end <= "2027-01-10" {
+            "1월 1주차 (~1/10)".to_string()
+        } else if due_end <= "2027-01-17" {
+            "1월 2주차 (1/11~17)".to_string()
+        } else if due_end <= "2027-01-31" {
+            "1월 하순 (1/18~31)".to_string()
+        } else if due_end <= "2027-02-28" {
+            "2027-02".to_string()
+        } else {
+            "2027-03 이후".to_string()
+        }
+    } else {
+        due_end.get(..7).unwrap_or("기타").to_string()
+    }
+}
+
+fn strip_iso_time_suffix(raw: &str) -> String {
+    let t = raw.trim();
+    if let Some((date_part, _)) = t.split_once('T') {
+        if date_part.len() == 10 {
+            return date_part.to_string();
+        }
+    }
+    t.to_string()
+}
+
 pub fn extract_schedule_briefing(
     candidates: &[RagCandidateBlock],
     intent: &RagQueryIntent,
@@ -1423,12 +1635,17 @@ pub fn extract_schedule_briefing(
     let anchor_plus_7 = add_days_iso(&anchor, 6);
 
     let mut upcoming_tasks = Vec::new();
+    let mut prior_tasks = Vec::new();
     let mut pending_decisions = Vec::new();
     let mut handover_docs = Vec::new();
     let mut seen_assets = BTreeSet::new();
+    let mut explicit_relations: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
     for c in candidates {
-        if !intent.inferred_dept.is_empty() && c.dept_code != intent.inferred_dept {
+        if !intent.cross_dept_overview
+            && !intent.inferred_dept.is_empty()
+            && c.dept_code != intent.inferred_dept
+        {
             continue;
         }
         if !seen_assets.insert(c.asset_id) {
@@ -1438,18 +1655,34 @@ pub fn extract_schedule_briefing(
         let clean = strip_notion_boilerplate(&c.plain_text);
         let mut status = String::new();
         let mut due_raw = String::new();
+        let mut decision_due_raw = String::new();
         let mut priority = String::new();
-        let mut action_items = Vec::new();
-        let mut summary_line = String::new();
+        let mut assignee = String::new();
+        let mut raw_actions = Vec::new();
+        let mut narrative_lines: Vec<String> = Vec::new();
+        let mut rel_titles: Vec<String> = Vec::new();
 
         for line in clean.lines() {
             let t = line.trim();
-            if let Some(v) = t.strip_prefix("- **상태**:") {
+            if let Some(v) = t
+                .strip_prefix("- **상태**:")
+                .or_else(|| t.strip_prefix("- **진행 상태**:"))
+            {
                 status = v.trim().to_string();
             } else if let Some(v) = t.strip_prefix("- **업무 마감일**:") {
-                let dv = v.trim();
+                let dv = strip_iso_time_suffix(v);
                 if dv.contains("202") {
-                    due_raw = dv.to_string();
+                    due_raw = dv;
+                }
+            } else if let Some(v) = t
+                .strip_prefix("- **최종 의사결정 마감일(입력)**:")
+                .or_else(|| t.strip_prefix("- **희망 의사결정 마감일(입력)**:"))
+                .or_else(|| t.strip_prefix("- **마감일**:"))
+                .or_else(|| t.strip_prefix("- **기간**:"))
+            {
+                let dv = strip_iso_time_suffix(v);
+                if dv.contains("202") && decision_due_raw.is_empty() {
+                    decision_due_raw = dv;
                 }
             } else if let Some(v) = t.strip_prefix("- **우선순위**:") {
                 priority = v.trim().to_string();
@@ -1457,15 +1690,26 @@ pub fn extract_schedule_briefing(
                 if priority.is_empty() {
                     priority = v.trim().to_string();
                 }
-            } else if let Some(todo) = t.strip_prefix("- [ ] ") {
-                if action_items.len() < 3 {
+            } else if let Some(v) = t
+                .strip_prefix("- **담당 주체**:")
+                .or_else(|| t.strip_prefix("- **팀**:"))
+            {
+                if assignee.is_empty() {
+                    assignee = clean_md_links_and_text(v);
+                }
+            } else if let Some(v) = t.strip_prefix("- **관련 작업**:") {
+                let rel = clean_md_links_and_text(v);
+                if !rel.is_empty() {
+                    rel_titles.push(rel);
+                }
+            } else if let Some(todo) = t.strip_prefix("- [ ] ").or_else(|| t.strip_prefix("- [x] ")) {
+                if raw_actions.len() < 8 {
                     let cl = clean_md_links_and_text(todo);
                     if !cl.is_empty() {
-                        action_items.push(cl.chars().take(110).collect());
+                        raw_actions.push(cl.chars().take(120).collect::<String>());
                     }
                 }
-            } else if summary_line.is_empty()
-                && !t.is_empty()
+            } else if !t.is_empty()
                 && !t.starts_with('#')
                 && !t.starts_with("- **")
                 && !t.starts_with('|')
@@ -1477,25 +1721,52 @@ pub fn extract_schedule_briefing(
                     .trim_start_matches("- ")
                     .trim();
                 let cl = clean_md_links_and_text(stripped);
-                if cl.chars().count() >= 8 {
-                    summary_line = cl.chars().take(140).collect();
+                if cl.chars().count() >= 12 && !is_generic_outline_bullet(&cl) && narrative_lines.len() < 3 {
+                    narrative_lines.push(cl.chars().take(150).collect());
                 }
             }
         }
 
-        if matches!(status.as_str(), "완료" | "보관" | "컨펌 완료/결과 정리") {
-            continue;
+        if due_raw.is_empty() && !decision_due_raw.is_empty() {
+            due_raw = decision_due_raw;
         }
+        if !rel_titles.is_empty() {
+            explicit_relations.insert(c.asset_public_id.clone(), rel_titles);
+        }
+
+        let mut action_items: Vec<String> = raw_actions
+            .iter()
+            .filter(|a| !is_generic_outline_bullet(a))
+            .cloned()
+            .collect();
+        if action_items.is_empty() && !raw_actions.is_empty() {
+            action_items.push(format!(
+                "세부 작성 항목 {}건 점검 ({} 등)",
+                raw_actions.len(),
+                raw_actions.iter().take(2).cloned().collect::<Vec<_>>().join(" · ")
+            ));
+        }
+
+        let summary_line = if !narrative_lines.is_empty() {
+            narrative_lines.iter().take(2).cloned().collect::<Vec<_>>().join(" / ")
+        } else if let Some(first_act) = action_items.first() {
+            first_act.clone()
+        } else {
+            String::new()
+        };
 
         let dates = extract_iso_dates_in_line(&due_raw);
         let due_start = dates.first().cloned().unwrap_or_default();
         let due_end = dates.last().cloned().unwrap_or_default();
+        let category = classify_task_category(&c.asset_title, &clean).to_string();
+        let period_bucket = period_bucket_for(&due_end, &anchor);
+        let is_urgent = !due_end.is_empty() && due_end >= anchor && due_end <= anchor_plus_7;
 
         let item = ScheduleTaskItem {
             citation_no: 0,
             asset_public_id: c.asset_public_id.clone(),
             title: c.asset_title.clone(),
-            category: classify_task_category(&c.asset_title).to_string(),
+            category,
             status: status.clone(),
             due_raw: due_raw.clone(),
             due_start: due_start.clone(),
@@ -1505,8 +1776,13 @@ pub fn extract_schedule_briefing(
             summary_line,
             dept_code: c.dept_code.clone(),
             source_system: c.source_system.clone(),
+            assignee,
+            period_bucket,
+            is_urgent,
+            predecessor_links: Vec::new(),
         };
 
+        let is_closed = matches!(status.as_str(), "완료" | "보관" | "컨펌 완료/결과 정리");
         let is_handover = c.asset_title.contains("인수인계")
             || c.asset_title.contains("운영 안정화")
             || c.asset_title.contains("오버뷰")
@@ -1515,9 +1791,19 @@ pub fn extract_schedule_briefing(
             handover_docs.push(item.clone());
         }
 
-        let is_decision = status == "대표님 컨펌 대기"
-            || c.asset_title.contains("[결정 요청]")
-            || (!due_end.is_empty() && due_end < anchor && matches!(status.as_str(), "할 일" | "진행 중"));
+        if !due_end.is_empty() && due_end < anchor {
+            prior_tasks.push(item.clone());
+            if !is_closed && matches!(status.as_str(), "할 일" | "진행 중" | "대표님 컨펌 대기" | "") {
+                pending_decisions.push(item);
+            }
+            continue;
+        }
+
+        if is_closed {
+            continue;
+        }
+
+        let is_decision = status == "대표님 컨펌 대기" || c.asset_title.contains("[결정 요청]");
         if is_decision {
             pending_decisions.push(item.clone());
         }
@@ -1527,6 +1813,7 @@ pub fn extract_schedule_briefing(
         }
     }
 
+    prior_tasks.sort_by(|a, b| a.due_end.cmp(&b.due_end).then_with(|| a.title.cmp(&b.title)));
     upcoming_tasks.sort_by(|a, b| {
         a.due_end
             .cmp(&b.due_end)
@@ -1534,7 +1821,164 @@ pub fn extract_schedule_briefing(
             .then_with(|| a.title.cmp(&b.title))
     });
     pending_decisions.sort_by(|a, b| b.due_end.cmp(&a.due_end).then_with(|| a.title.cmp(&b.title)));
-    pending_decisions.truncate(12);
+    pending_decisions.truncate(16);
+
+    // Link pre-anchor predecessor tasks & explicit related-task links onto each post-anchor task
+    for task in &mut upcoming_tasks {
+        let mut links: Vec<PredecessorLink> = Vec::new();
+        let mut seen_link_ids: BTreeSet<String> = BTreeSet::new();
+
+        if let Some(rels) = explicit_relations.get(&task.asset_public_id) {
+            for rel_title in rels {
+                if let Some(matched) = prior_tasks
+                    .iter()
+                    .find(|p| p.title.contains(rel_title) || rel_title.contains(&p.title))
+                {
+                    if seen_link_ids.insert(matched.asset_public_id.clone()) {
+                        links.push(PredecessorLink {
+                            asset_public_id: matched.asset_public_id.clone(),
+                            title: matched.title.clone(),
+                            due_raw: matched.due_raw.clone(),
+                            due_end: matched.due_end.clone(),
+                            status: if matched.status.is_empty() { "선행".to_string() } else { matched.status.clone() },
+                            relation_note: "노션 관련 작업 연결".to_string(),
+                        });
+                    }
+                } else {
+                    links.push(PredecessorLink {
+                        asset_public_id: String::new(),
+                        title: rel_title.clone(),
+                        due_raw: String::new(),
+                        due_end: String::new(),
+                        status: "연관".to_string(),
+                        relation_note: "노션 관련 작업 참조".to_string(),
+                    });
+                }
+            }
+        }
+
+        // Same-workstream chronological predecessors (prior_tasks, most recent first, up to 3)
+        for p in prior_tasks.iter().rev() {
+            if links.len() >= 3 {
+                break;
+            }
+            if p.category == task.category && p.asset_public_id != task.asset_public_id {
+                if seen_link_ids.insert(p.asset_public_id.clone()) {
+                    links.push(PredecessorLink {
+                        asset_public_id: p.asset_public_id.clone(),
+                        title: p.title.clone(),
+                        due_raw: p.due_raw.clone(),
+                        due_end: p.due_end.clone(),
+                        status: if p.status.is_empty() { "선행".to_string() } else { p.status.clone() },
+                        relation_note: format!("동일 갈래({}) 선행 일정", task.category),
+                    });
+                }
+            }
+        }
+        task.predecessor_links = links;
+    }
+
+    // Build WorkstreamChain summaries
+    let mut stream_names: BTreeSet<String> = BTreeSet::new();
+    for t in &upcoming_tasks {
+        stream_names.insert(t.category.clone());
+    }
+    for p in &prior_tasks {
+        if upcoming_tasks.iter().any(|u| u.category == p.category) {
+            stream_names.insert(p.category.clone());
+        }
+    }
+
+    let mut workstreams = Vec::new();
+    for (idx, sname) in stream_names.into_iter().enumerate() {
+        let pres: Vec<&ScheduleTaskItem> = prior_tasks.iter().filter(|t| t.category == sname).collect();
+        let posts: Vec<&ScheduleTaskItem> = upcoming_tasks.iter().filter(|t| t.category == sname).collect();
+        let completed_pre = pres
+            .iter()
+            .filter(|t| matches!(t.status.as_str(), "완료" | "컨펌 완료/결과 정리"))
+            .count();
+        let fw_cnt = posts.iter().filter(|t| t.is_urgent).count();
+        let pend_cnt = pending_decisions.iter().filter(|t| t.category == sname).count();
+        let owner_hint = posts
+            .iter()
+            .chain(pres.iter())
+            .find(|t| !t.assignee.is_empty())
+            .map(|t| t.assignee.clone())
+            .unwrap_or_else(|| "전략기획본부".to_string());
+
+        let pre_milestones: Vec<PredecessorLink> = pres
+            .iter()
+            .rev()
+            .take(4)
+            .map(|p| PredecessorLink {
+                asset_public_id: p.asset_public_id.clone(),
+                title: p.title.clone(),
+                due_raw: p.due_raw.clone(),
+                due_end: p.due_end.clone(),
+                status: if p.status.is_empty() { "선행".to_string() } else { p.status.clone() },
+                relation_note: p.summary_line.clone(),
+            })
+            .collect();
+
+        let pre_summary = if pres.is_empty() {
+            "기준일 이전 선행 기록 없음 (신규 착수)".to_string()
+        } else {
+            let names: Vec<String> = pres
+                .iter()
+                .rev()
+                .take(2)
+                .map(|p| {
+                    let mmdd = p.due_end.get(5..).unwrap_or(&p.due_end).replace('-', "/");
+                    format!("{mmdd} {}", p.title.chars().take(24).collect::<String>())
+                })
+                .collect();
+            format!("선행 {}건 (완료 {}건): {}", pres.len(), completed_pre, names.join(" · "))
+        };
+        let post_summary = if posts.is_empty() {
+            "예정 과업 없음".to_string()
+        } else {
+            let names: Vec<String> = posts
+                .iter()
+                .take(2)
+                .map(|t| {
+                    let mmdd = t.due_end.get(5..).unwrap_or(&t.due_end).replace('-', "/");
+                    format!("{mmdd} {}", t.title.chars().take(24).collect::<String>())
+                })
+                .collect();
+            format!("예정 {}건 (긴급 {}건): {}", posts.len(), fw_cnt, names.join(" · "))
+        };
+        let dependency_note = if !pres.is_empty() && !posts.is_empty() {
+            format!(
+                "~1/3 선행 {}건 완료·점검 결과를 바탕으로 1/4 이후 {}건 순차 실행",
+                pres.len(),
+                posts.len()
+            )
+        } else if !posts.is_empty() {
+            format!("1/4 이후 {}건 단독/신규 일정으로 착수", posts.len())
+        } else {
+            "선행 확인 완료".to_string()
+        };
+
+        workstreams.push(WorkstreamChain {
+            stream_id: format!("ws_{idx}"),
+            stream_name: sname,
+            owner_hint,
+            pre_count: pres.len(),
+            completed_pre_count: completed_pre,
+            post_count: posts.len(),
+            first_week_count: fw_cnt,
+            pending_decision_count: pend_cnt,
+            pre_summary,
+            post_summary,
+            dependency_note,
+            pre_milestones,
+        });
+    }
+    workstreams.sort_by(|a, b| {
+        b.first_week_count
+            .cmp(&a.first_week_count)
+            .then_with(|| b.post_count.cmp(&a.post_count))
+    });
 
     let first_week_count = upcoming_tasks
         .iter()
@@ -1546,22 +1990,7 @@ pub fn extract_schedule_briefing(
 
     let mut buckets: BTreeMap<String, usize> = BTreeMap::new();
     for t in &upcoming_tasks {
-        let bkey = if anchor.starts_with("2027-01") {
-            if t.due_end.as_str() <= "2027-01-10" {
-                "1월 1주차 (~1/10)".to_string()
-            } else if t.due_end.as_str() <= "2027-01-17" {
-                "1월 2주차 (1/11~17)".to_string()
-            } else if t.due_end.as_str() <= "2027-01-31" {
-                "1월 하순 (1/18~31)".to_string()
-            } else if t.due_end.as_str() <= "2027-02-28" {
-                "2027-02".to_string()
-            } else {
-                "2027-03 이후".to_string()
-            }
-        } else {
-            t.due_end.get(..7).unwrap_or("기타").to_string()
-        };
-        *buckets.entry(bkey).or_default() += 1;
+        *buckets.entry(t.period_bucket.clone()).or_default() += 1;
     }
     let order = [
         "1월 1주차 (~1/10)",
@@ -1590,6 +2019,8 @@ pub fn extract_schedule_briefing(
         pending_decisions,
         handover_docs,
         bucket_counts,
+        prior_tasks,
+        workstreams,
     }
 }
 
@@ -1794,5 +2225,96 @@ mod tests {
         assert_eq!(sched.first_week_count, 1);
         assert_eq!(sched.upcoming_tasks[0].due_end, "2027-01-05");
         assert_eq!(sched.handover_docs.len(), 1);
+    }
+
+    #[test]
+    fn extracts_embedded_gemini_key_and_links_predecessor_workstreams() {
+        let extracted = extract_embedded_gemini_key("  GEMINI_API_KEY=\"AIzaSyDummyKeyForUnitTesting1234567890\" \n");
+        assert_eq!(
+            extracted.as_deref(),
+            Some("AIzaSyDummyKeyForUnitTesting1234567890")
+        );
+
+        let intent = parse_atlas_query_intent(
+            "부서별 업무 현황 정리해 줘 특히 기획실의 1월 4일 이후 일정과 이전 연관 일정 정리해 줘",
+            None,
+            None,
+        );
+        assert!(intent.cross_dept_overview);
+        assert_eq!(intent.schedule_anchor_date, "2027-01-04");
+
+        let pre_done = RagCandidateBlock {
+            block_id: 10,
+            asset_id: 69,
+            asset_public_id: "u69".to_string(),
+            source_system: "notion_page".to_string(),
+            asset_title: "계약금 462만 원 지급 (12/28)".to_string(),
+            dept_code: "strategy".to_string(),
+            folder_trail: "Notion".to_string(),
+            external_url: String::new(),
+            is_reference_archive: false,
+            block_index: 0,
+            block_kind: "notion_section".to_string(),
+            block_title: "Notion 본문".to_string(),
+            location_label: "Notion 본문".to_string(),
+            headers: vec![],
+            rows: vec![],
+            plain_text: "- **담당 주체**: (주)제로네이트\n- **상태**: 완료\n- **업무 마감일**: 2026-12-28\n메디행정사 제조업 허가 컨설팅 착수금 지급 완료".to_string(),
+            period_months: vec!["2026-12".to_string()],
+            topic_tags: vec![],
+            embedding: None,
+        };
+        let post_mfds = RagCandidateBlock {
+            block_id: 11,
+            asset_id: 68,
+            asset_public_id: "u68".to_string(),
+            source_system: "notion_page".to_string(),
+            asset_title: "위탁제조 가능 업체 탐색".to_string(),
+            dept_code: "strategy".to_string(),
+            folder_trail: "Notion".to_string(),
+            external_url: String::new(),
+            is_reference_archive: false,
+            block_index: 0,
+            block_kind: "notion_section".to_string(),
+            block_title: "Notion 본문".to_string(),
+            location_label: "Notion 본문".to_string(),
+            headers: vec![],
+            rows: vec![],
+            plain_text: "- **담당 주체**: 메디행정사사무소\n- **상태**: 할 일\n- **업무 마감일**: 2027-01-05\n행정사 측이 위탁제조 가능 업체 후보 리스트를 전달 예정\n- [ ] 후보 업체 리스트 수령".to_string(),
+            period_months: vec!["2027-01".to_string()],
+            topic_tags: vec![],
+            embedding: None,
+        };
+        let post_voucher = RagCandidateBlock {
+            block_id: 12,
+            asset_id: 160,
+            asset_public_id: "u160".to_string(),
+            source_system: "notion_page".to_string(),
+            asset_title: "[산업바우처] 사업계획서와 바우처 사용계획 작성".to_string(),
+            dept_code: "strategy".to_string(),
+            folder_trail: "Notion".to_string(),
+            external_url: String::new(),
+            is_reference_archive: false,
+            block_index: 0,
+            block_kind: "notion_section".to_string(),
+            block_title: "Notion 본문".to_string(),
+            location_label: "Notion 본문".to_string(),
+            headers: vec![],
+            rows: vec![],
+            plain_text: "- **상태**: 할 일\n- **업무 마감일**: 2026-12-29 ~ 2027-01-05\n해외영업팀에 받을 것: 전문인력 명단, 2026년 상담회 실적\n- [ ] 기본 입력 항목\n- [ ] 사업계획 요약".to_string(),
+            period_months: vec!["2026-12".to_string(), "2027-01".to_string()],
+            topic_tags: vec![],
+            embedding: None,
+        };
+
+        let sched = extract_schedule_briefing(&[pre_done, post_mfds, post_voucher], &intent);
+        assert_eq!(sched.prior_tasks.len(), 1);
+        assert_eq!(sched.upcoming_tasks.len(), 2);
+        let mfds_task = sched.upcoming_tasks.iter().find(|t| t.asset_public_id == "u68").unwrap();
+        assert_eq!(mfds_task.predecessor_links.len(), 1);
+        assert_eq!(mfds_task.predecessor_links[0].asset_public_id, "u69");
+        let voucher_task = sched.upcoming_tasks.iter().find(|t| t.asset_public_id == "u160").unwrap();
+        assert!(!voucher_task.summary_line.contains("기본 입력 항목"));
+        assert!(voucher_task.action_items[0].contains("세부 작성 항목"));
     }
 }

@@ -62,8 +62,11 @@
   border: 1px solid var(--primary, #0f6a5c);
   color: var(--primary-fg, #ffffff);
   border-radius: 10px;
-  padding: 0 14px;
+  padding: 8px 14px;
   font-weight: 600;
+  white-space: normal;
+  text-align: center;
+  overflow-wrap: anywhere;
 }
 
 .atlas-app .btn--quiet {
@@ -470,6 +473,8 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .atlas-field {
@@ -478,6 +483,8 @@
   gap: 4px;
   font-size: 13px;
   font-weight: 600;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .atlas-dialog__foot {
@@ -486,6 +493,55 @@
   justify-content: flex-end;
   gap: 8px;
   margin-top: 8px;
+}
+
+.atlas-notice {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--atlas-warn);
+  background: var(--atlas-warn-bg);
+  color: var(--atlas-warn);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.atlas-pill-nowrap {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.atlas-task-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.atlas-task-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line, #94a3b8);
+  background: var(--surface, #ffffff);
+}
+
+.atlas-task-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.atlas-pre-links {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--moa-atlas-tint);
+  color: var(--moa-atlas);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
 }
 
 @media (max-width: 1024px) {
@@ -498,6 +554,9 @@
 }
 
 @media (max-width: 720px) {
+  .atlas-task-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .atlas-header {
     padding: 14px;
   }
@@ -542,6 +601,7 @@
     font-size: 16px;
     width: 100%;
     max-width: 100%;
+    min-width: 0;
     box-sizing: border-box;
   }
   .atlas-input--grow {
@@ -563,7 +623,11 @@
     width: calc(100vw - 16px);
     max-width: calc(100vw - 16px);
     max-height: calc(100dvh - 24px);
+    inset: 0;
+    margin: auto;
+    box-sizing: border-box;
     padding: 16px;
+    overflow-x: hidden;
     overflow-y: auto;
   }
 }

@@ -31,6 +31,7 @@
     ragUseGemini: true,
     ragBusy: false,
     ragResult: null,
+    ragScheduleCategoryFilter: "ALL",
     loading: false,
     error: "",
   };
@@ -180,7 +181,7 @@
     try {
       setStatus("4슬라이드 보고서를 문서 리뷰(/review/)로 상신하는 중…", false);
       const htmlRes = await fetch(
-        "/atlas/api/rag/runs/" + encodeURIComponent(runId) + "/report.html?include_reference=" + refParam(),
+        "/atlas/api/rag/runs/" + encodeURIComponent(runId) + "/report.html?format=slides&include_reference=" + refParam(),
         { credentials: "same-origin" }
       );
       if (!htmlRes.ok) throw new Error("보고서 HTML 생성 실패");
@@ -1189,6 +1190,9 @@
       statusBar.appendChild(idxBtn);
     }
     wrap.appendChild(statusBar);
+    if (!st.gemini_configured && st.gemini_hint) {
+      wrap.appendChild(el("div", "atlas-notice", st.gemini_hint));
+    }
 
     const bar = el("div", "atlas-toolbar");
     const qIn = el("input", "atlas-input atlas-input--grow");
@@ -1232,8 +1236,8 @@
 
     const presets = el("div", "atlas-badges");
     [
+      "부서별 업무 현황 정리해 줘 특히 기획실의 1월 4일 이후 일정과 이전 연관 일정도 함께 정리해 줘",
       "25~26년 기공료 집계해서 보고해 줘",
-      "전략기획실 1월 4일 출근 이후 예정된 업무 일정 및 내용 요약해 줘",
       "24~26년 매출 수납 월별 추이",
       "마케팅 광고비 및 DB 단가 정리",
       "개원 준비 및 인수인계 매뉴얼 요약",
@@ -1266,17 +1270,23 @@
       const xlsxA = el("a", "btn btn--quiet btn--small", "📊 검증용 Excel(.xlsx) 다운로드");
       xlsxA.href = "/atlas/api/rag/runs/" + encodeURIComponent(runId) + "/export.xlsx?include_reference=" + refParam();
 
-      const slideA = el("a", "btn btn--quiet btn--small", "🖥 4슬라이드 보고서 열기");
-      slideA.href = "/atlas/api/rag/runs/" + encodeURIComponent(runId) + "/report.html?include_reference=" + refParam();
+      const dashA = el("a", "btn btn--small", "📊 인터랙티브 AI 대시보드 열기");
+      dashA.href = "/atlas/api/rag/runs/" + encodeURIComponent(runId) + "/report.html?include_reference=" + refParam();
+      dashA.target = "_blank";
+      dashA.rel = "noopener noreferrer";
+
+      const slideA = el("a", "btn btn--quiet btn--small", "🖥 4슬라이드 인쇄본");
+      slideA.href = "/atlas/api/rag/runs/" + encodeURIComponent(runId) + "/report.html?format=slides&include_reference=" + refParam();
       slideA.target = "_blank";
       slideA.rel = "noopener noreferrer";
 
-      const revBtn = el("button", "btn btn--small", "📤 문서 리뷰(/review/)로 상신");
+      const revBtn = el("button", "btn btn--quiet btn--small", "📤 문서 리뷰(/review/)로 상신");
       revBtn.type = "button";
       revBtn.addEventListener("click", function () {
         submitRagToReview(runId, rep, Boolean(resObj.used_reference_archive));
       });
 
+      delivBar.appendChild(dashA);
       delivBar.appendChild(copyBtn);
       delivBar.appendChild(xlsxA);
       delivBar.appendChild(slideA);
@@ -1360,39 +1370,74 @@
       const insBox = el("pre", "atlas-pre", rep.insight_markdown || "");
       wrap.appendChild(insBox);
 
-      if (isScheduleMode && ((rep.schedule.upcoming_tasks || []).length > 0)) {
-        wrap.appendChild(el("h3", "atlas-dept-card__title", "예정 업무 · 마감 타임라인 (클릭 시 원문 열기)"));
-        const tw = el("div", "atlas-table-wrap");
-        const tbl = el("table", "atlas-data-table");
-        const thd = el("thead");
-        const htr = el("tr");
-        ["마감 기한", "갈래", "상태", "과업명", "핵심 할 일 / 요약"].forEach(function (h) { htr.appendChild(el("th", "", h)); });
-        thd.appendChild(htr);
-        tbl.appendChild(thd);
-        const tb = el("tbody");
-        rep.schedule.upcoming_tasks.forEach(function (t) {
-          const tr = el("tr");
-          tr.appendChild(el("td", "", t.due_raw || t.due_end || "-"));
-          tr.appendChild(el("td", "", t.category || "-"));
-          tr.appendChild(el("td", "", t.status || "예정"));
-          const tdTitle = el("td");
-          const openBtn = el("button", "btn btn--quiet btn--small", t.title);
-          openBtn.type = "button";
-          openBtn.addEventListener("click", async function () {
-            state.tab = "explorer";
-            syncSidebarTabs();
-            await loadAssets();
-            await loadAssetDetail(t.asset_public_id);
-          });
-          tdTitle.appendChild(openBtn);
-          tr.appendChild(tdTitle);
-          const actTxt = (t.action_items && t.action_items.length > 0) ? t.action_items[0] : (t.summary_line || "");
-          tr.appendChild(el("td", "", actTxt));
-          tb.appendChild(tr);
+      const dash = rep.dashboard || {};
+      if ((dash.dept_domains || []).length > 0) {
+        wrap.appendChild(el("h3", "atlas-dept-card__title", "부서 · 업무 도메인 현황"));
+        const domGrid = el("div", "atlas-task-grid");
+        dash.dept_domains.slice(0, 6).forEach(function (d) {
+          const dc = el("article", "atlas-task-card");
+          const meta = el("div", "atlas-task-card__meta");
+          meta.appendChild(el("strong", "", d.domain_name));
+          meta.appendChild(el("span", "atlas-badge atlas-pill-nowrap", d.status_badge || (d.asset_count + "건")));
+          dc.appendChild(meta);
+          if (d.current_focus) dc.appendChild(el("p", "atlas-dept-card__summary", d.current_focus));
+          domGrid.appendChild(dc);
         });
-        tbl.appendChild(tb);
-        tw.appendChild(tbl);
-        wrap.appendChild(tw);
+        wrap.appendChild(domGrid);
+      }
+
+      if (isScheduleMode && ((rep.schedule.upcoming_tasks || []).length > 0)) {
+        wrap.appendChild(el("h3", "atlas-dept-card__title", "예정 업무 · 연관 선행 일정 (모바일 카드형)"));
+        const catSet = ["ALL"];
+        rep.schedule.upcoming_tasks.forEach(function (t) {
+          if (t.category && !catSet.includes(t.category)) catSet.push(t.category);
+        });
+        const filterRow = el("div", "atlas-badges");
+        catSet.forEach(function (cat) {
+          const fb = el("button", "btn btn--quiet btn--small atlas-pill-nowrap", cat === "ALL" ? "전체" : cat);
+          fb.type = "button";
+          fb.setAttribute("aria-pressed", state.ragScheduleCategoryFilter === cat ? "true" : "false");
+          fb.addEventListener("click", function () {
+            state.ragScheduleCategoryFilter = cat;
+            render();
+          });
+          filterRow.appendChild(fb);
+        });
+        wrap.appendChild(filterRow);
+
+        const taskGrid = el("div", "atlas-task-grid");
+        rep.schedule.upcoming_tasks
+          .filter(function (t) {
+            return state.ragScheduleCategoryFilter === "ALL" || t.category === state.ragScheduleCategoryFilter;
+          })
+          .forEach(function (t) {
+            const card = el("article", "atlas-task-card");
+            const meta = el("div", "atlas-task-card__meta");
+            meta.appendChild(el("span", "atlas-badge atlas-pill-nowrap", t.category || "기타"));
+            meta.appendChild(el("span", "atlas-badge atlas-pill-nowrap", t.status || "예정"));
+            meta.appendChild(el("span", "atlas-badge atlas-pill-nowrap", t.due_raw || t.due_end || "-"));
+            card.appendChild(meta);
+            card.appendChild(el("strong", "", t.title));
+            const actTxt = t.summary_line || ((t.action_items && t.action_items.length > 0) ? t.action_items[0] : "");
+            if (actTxt) card.appendChild(el("p", "atlas-dept-card__summary", actTxt));
+            if ((t.predecessor_links || []).length > 0) {
+              const preLine = t.predecessor_links
+                .map(function (p) { return (p.due_end ? p.due_end.slice(5) + " " : "") + p.title; })
+                .join(" · ");
+              card.appendChild(el("div", "atlas-pre-links", "🔗 이전 연관: " + preLine));
+            }
+            const openBtn = el("button", "btn btn--quiet btn--small", "원문 열기 ↗");
+            openBtn.type = "button";
+            openBtn.addEventListener("click", async function () {
+              state.tab = "explorer";
+              syncSidebarTabs();
+              await loadAssets();
+              await loadAssetDetail(t.asset_public_id);
+            });
+            card.appendChild(openBtn);
+            taskGrid.appendChild(card);
+          });
+        wrap.appendChild(taskGrid);
       }
 
       if ((agg.monthly_rollups || []).length > 0) {
@@ -1516,6 +1561,21 @@
       if (target) switchTab(target);
     });
   });
+
+  const urlParams = new URLSearchParams(window.location.search);
+  const deepAsset = urlParams.get("asset");
+  if (urlParams.get("ref") === "1" && state.canToggleReference) {
+    state.includeReference = true;
+  }
+  if (deepAsset) {
+    state.tab = "explorer";
+    syncSidebarTabs();
+    loadBootstrap().then(async function () {
+      await loadAssets();
+      await loadAssetDetail(deepAsset);
+    });
+    return;
+  }
 
   if (window.location.hash === "#coverage") state.tab = "coverage";
   else if (window.location.hash === "#explorer") state.tab = "explorer";

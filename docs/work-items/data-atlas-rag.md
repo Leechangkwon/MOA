@@ -61,10 +61,14 @@
 7. **3모드 적응형 RAG(`metric_aggregation` / `schedule_briefing` / `document_synthesis`) & `AIza...` 키 자동 복구 검증 (`2026-12-28`)**:
    - `"전략기획실 1월 4일 출근 이후 예정된 전략 기획실 업무 일정 및 내용 요약해 줘"` 라이브 실행: `report_mode = "schedule_briefing"`, `upcoming_tasks = 35건`, `first_week_count = 19건`, `pending_decisions = 12건`, `handover_docs = 7건`, 4슬라이드 HTML(`0원` 0건) 및 일정/인수인계 `.xlsx` 생성 통과
    - `test_atlas_mobile_browser.py`: `360x800`·`375x667`·`390x844`·`768x1024`·`1440x900` 및 HTTPS(`390x844`) 재검증 통과 (`BASELINE_COUNTS: 11,156,1,3,163,798`)
+8. **AI 큐레이션 3단 인터랙티브 대시보드 · 선행(`~1/3`)/후속(`1/4~`) 일정 연계 · 모바일 카드 UI (`2026-12-28`)**:
+   - `atlas_rag.rs` / `atlas_deliverables.rs` / `atlas_handlers.rs`: `extract_embedded_gemini_key` 추가, `GEMINI_SYNTH_MODELS` 최신화(`gemini-3.6-flash`, `gemini-helium`, `gemini-4-neon`, `gemini-3.5-flash-lite`), `gemini_synthesize_dashboard_json`(`responseMimeType: "application/json"`) 구조화 큐레이션 및 `diagnose_atlas_gemini_status`(`gemini_hint` 안내) 추가, `extract_schedule_briefing` 선행 완료/진행(`prior_tasks`) ↔ 후속(`upcoming_tasks`) `predecessor_links` · `WorkstreamChain` · `DeptDomainCard` 생성, `"기본 입력 항목"` 등 빈약한 목차 불릿 건너뛰기 및 `최종 의사결정 마감일(입력)` 파싱 지원
+   - `public/assets/atlas-dashboard.{css,js}` + `atlas.{css,js}`: 단일 브랜드 키 컬러(`#0f6a5c`), 3단 구성(1단 KPI+SVG 진행바·부서/도메인 카드 → 2단 선행→후속 연계 흐름도 SVG·시기×갈래 히트맵 SVG·긴급 비중 비교 막대 SVG → 3단 갈래/시기/검색 필터·요약/상세 토글·다크모드·체크리스트 진척률·PDF 인쇄), `/atlas/#rag` 모바일 카드형 UI(`atlas-pill-nowrap` 세로 쪼개짐 제거) 및 `?format=slides` `/review/` 4슬라이드 호환 유지
+   - 검증 결과: `node --check`(2종), `node tests/atlas/test_atlas_ui.mjs` 통과, `security_lint.sh`(`/mnt/e/MOA`, `/srv/moa`) 금지 패턴 0건, `cargo test -p moa-core` **60 passed; 0 failed**, `cargo test -p moa-server atlas` **2 passed; 0 failed**, `python tests/atlas/test_atlas_mobile_browser.py` 전 뷰포트(`360x800` Light/Dark, `375x667`, `390x844`, `768x1024`, `1440x900`, `https://moa.qaredi.com/atlas/` `390x844`) 및 대시보드 필터·체크리스트·다크모드·배지 줄바꿈 0건 통과 (`BASELINE_COUNTS: 11,156,1,4,163,798`)
 
 ### 미검증 항목
-- `Moaapi`를 `provider=gemini`로 재등록한 뒤 163블록 벡터 임베딩 전체 색인(`embed-sync`) 및 실제 회사 Notion / Google Workspace / BigQuery 자격증명 연동 왕복 테스트
-- 실물 휴대폰(물리 iOS Safari / Android 기기) 직접 터치·키보드 검증 (위 5번은 Headless Chrome 모바일 에뮬레이션으로 대체 검증함)
+- `Moaapi`(`atlas_connections id=4`, `google_sa` 69바이트)가 실제 `AIza...` Gemini API 키가 아니므로, 사용자가 `[🔑 Gemini API 키 등록]`으로 유효한 `AIza...` 키를 등록한 뒤 `gemini_hybrid` 라이브 JSON 큐레이션 및 `embed-sync` 전체 색인 왕복 테스트 필요
+- 실물 휴대폰(물리 iOS Safari / Android 기기) 직접 터치·키보드 검증 (위 5·8번은 Headless Chrome 모바일 에뮬레이션으로 대체 검증함)
 
 ## 서버 적용 (Phase 2)
 
