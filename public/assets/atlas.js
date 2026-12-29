@@ -1544,6 +1544,41 @@
     const depts = cData.departments || [];
     const isAdmin = Boolean(cData.is_admin);
 
+    // 0. Clear readiness banner so user immediately sees what is live vs needs token
+    const readyBar = el("div", "atlas-toolbar");
+    readyBar.appendChild(el("span", "atlas-badge", "✔ 파일 업로드(.zip/.txt/.csv/.md) · 직접 입력: 즉시 사용 가능"));
+    if (cData.notion_ready) {
+      readyBar.appendChild(el("span", "atlas-badge", "✔ 노션 API 연결됨"));
+    } else if (isAdmin) {
+      const nSetup = el("button", "btn btn--quiet btn--small", "⚠ 노션 API 토큰 미등록 · 지금 등록");
+      nSetup.type = "button";
+      nSetup.addEventListener("click", function () { openNewConnectionDialog("notion"); });
+      readyBar.appendChild(nSetup);
+    }
+    if (cData.telegram_ready) {
+      readyBar.appendChild(el("span", "atlas-badge", "✔ 텔레그램 Live 봇 연결됨"));
+    } else if (isAdmin) {
+      const tSetup = el("a", "btn btn--quiet btn--small", "⚠ 텔레그램 봇 미연결 · /hub/에서 설정 ↗");
+      tSetup.href = "/hub/";
+      readyBar.appendChild(tSetup);
+    }
+    wrap.appendChild(readyBar);
+
+    const inlineMsg = el("div", "atlas-notice", "");
+    inlineMsg.id = "atlas-collector-inline-msg";
+    inlineMsg.hidden = true;
+    wrap.appendChild(inlineMsg);
+
+    function showCollectorMsg(txt, isErr) {
+      setStatus(txt, isErr);
+      const box = document.getElementById("atlas-collector-inline-msg");
+      if (box) {
+        box.textContent = txt;
+        box.hidden = !txt;
+        box.setAttribute("data-error", isErr ? "1" : "0");
+      }
+    }
+
     // 1. Multi-Source Zero-Duplicate Uploader + Manual Paste Grid
     const topGrid = el("div", "atlas-collector-grid");
 
@@ -1599,12 +1634,20 @@
     upActions.appendChild(upBtn);
 
     if (isAdmin) {
-      const notionSyncBtn = el("button", "btn btn--quiet", "노션 API 동기화");
+      const notionSyncBtn = el(
+        "button",
+        "btn btn--quiet",
+        cData.notion_ready ? "노션 API 동기화" : "노션 API 토큰 등록"
+      );
       notionSyncBtn.type = "button";
-      notionSyncBtn.disabled = state.collectorBusy || !cData.notion_ready;
+      notionSyncBtn.disabled = state.collectorBusy;
       notionSyncBtn.addEventListener("click", async function () {
+        if (!cData.notion_ready) {
+          openNewConnectionDialog("notion");
+          return;
+        }
         state.collectorBusy = true;
-        setStatus("선택 부서로 노션 API 동기화를 실행하는 중…", false);
+        showCollectorMsg("선택 부서로 노션 API 동기화를 실행하는 중…", false);
         render();
         try {
           const res = await apiJson("/atlas/api/collector/notion-sync", {
@@ -1613,23 +1656,31 @@
           });
           state.collectorLastResult = res;
           state.collectorBusy = false;
-          setStatus("노션 API 수집 완료: 신규 " + res.counts.inserted + " · 갱신 " + res.counts.updated, false);
+          showCollectorMsg("노션 API 수집 완료: 신규 " + res.counts.inserted + " · 갱신 " + res.counts.updated, false);
           await loadBootstrap();
           await loadCollectorStatus();
         } catch (err) {
           state.collectorBusy = false;
-          setStatus(err.message, true);
+          showCollectorMsg(err.message, true);
           render();
         }
       });
       upActions.appendChild(notionSyncBtn);
 
-      const tgSyncBtn = el("button", "btn btn--quiet", "텔레그램 봇 동기화");
+      const tgSyncBtn = el(
+        "button",
+        "btn btn--quiet",
+        cData.telegram_ready ? "텔레그램 봇 동기화" : "텔레그램 연결 설정 (/hub/)"
+      );
       tgSyncBtn.type = "button";
-      tgSyncBtn.disabled = state.collectorBusy || !cData.telegram_ready;
+      tgSyncBtn.disabled = state.collectorBusy;
       tgSyncBtn.addEventListener("click", async function () {
+        if (!cData.telegram_ready) {
+          window.location.href = "/hub/";
+          return;
+        }
         state.collectorBusy = true;
-        setStatus("텔레그램 봇 최근 대화를 부서 아카이브로 수집하는 중…", false);
+        showCollectorMsg("텔레그램 봇 최근 대화를 부서 아카이브로 수집하는 중…", false);
         render();
         try {
           const res = await apiJson("/atlas/api/collector/telegram-sync", {
@@ -1638,12 +1689,12 @@
           });
           state.collectorLastResult = res;
           state.collectorBusy = false;
-          setStatus("텔레그램 동기화 완료: 수신 " + (res.updates_fetched || 0) + "건", false);
+          showCollectorMsg("텔레그램 동기화 완료: 수신 " + (res.updates_fetched || 0) + "건", false);
           await loadBootstrap();
           await loadCollectorStatus();
         } catch (err) {
           state.collectorBusy = false;
-          setStatus(err.message, true);
+          showCollectorMsg(err.message, true);
           render();
         }
       });
@@ -1659,11 +1710,11 @@
       ev.preventDefault();
       const files = Array.from(iFiles.files || []);
       if (files.length === 0) {
-        setStatus("업로드할 파일을 먼저 선택해 주세요.", true);
+        showCollectorMsg("먼저 위 '파일 선택'에서 .zip / .txt / .md / .csv 파일을 골라 주세요.", true);
         return;
       }
       state.collectorBusy = true;
-      setStatus("파일을 안전 검증·중복 검사 후 수집하는 중…", false);
+      showCollectorMsg("파일을 안전 검증·중복 검사 후 수집하는 중…", false);
       render();
       try {
         const fd = new FormData();
@@ -1680,7 +1731,7 @@
         if (!res.ok) throw new Error(data.error || "수집 업로드 실패 (HTTP " + res.status + ")");
         state.collectorLastResult = data;
         state.collectorBusy = false;
-        setStatus(
+        showCollectorMsg(
           "수집 완료: 신규 " + data.counts.inserted + " · 갱신 " + data.counts.updated +
           " · 변경없음 " + data.counts.skipped_unchanged + " · 중복/보안차단 " +
           (data.counts.skipped_cross_dept + data.counts.skipped_duplicate_content + data.counts.skipped_security),
@@ -1690,7 +1741,7 @@
         await loadCollectorStatus();
       } catch (err) {
         state.collectorBusy = false;
-        setStatus(err.message, true);
+        showCollectorMsg(err.message, true);
         render();
       }
     });
@@ -1926,13 +1977,22 @@
     return;
   }
 
-  if (window.location.hash === "#departments") state.tab = "departments";
-  else if (window.location.hash === "#coverage") state.tab = "coverage";
-  else if (window.location.hash === "#explorer") state.tab = "explorer";
-  else if (window.location.hash === "#collector") state.tab = "collector";
-  else if (window.location.hash === "#connectors") state.tab = "connectors";
-  else if (window.location.hash === "#rag") state.tab = "rag";
-  else state.tab = "workboard";
+  function applyHashTab() {
+    if (window.location.hash === "#departments") return "departments";
+    if (window.location.hash === "#coverage") return "coverage";
+    if (window.location.hash === "#explorer") return "explorer";
+    if (window.location.hash === "#collector") return "collector";
+    if (window.location.hash === "#connectors") return "connectors";
+    if (window.location.hash === "#rag") return "rag";
+    return "workboard";
+  }
+
+  window.addEventListener("hashchange", function () {
+    const next = applyHashTab();
+    if (next !== state.tab) switchTab(next);
+  });
+
+  state.tab = applyHashTab();
   syncSidebarTabs();
   loadBootstrap().then(function () {
     if (state.tab === "workboard") loadWorkboard();

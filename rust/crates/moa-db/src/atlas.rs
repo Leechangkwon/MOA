@@ -1457,12 +1457,9 @@ impl Database {
         sqlx::query_as::<_, AtlasCollectorDepartmentRow>(
             "SELECT d.dept_code, d.dept_name, d.domain, d.notion_root_id, d.notion_root_label, \
                     d.exclude_keywords, d.default_sensitivity, d.sort_order, d.last_collected_at, \
-                    COUNT(a.id) FILTER (WHERE NOT a.is_reference_archive)::BIGINT AS asset_count, \
-                    COUNT(r.canonical_key)::BIGINT AS registry_count \
+                    (SELECT COUNT(*) FROM public.atlas_assets a WHERE a.dept_code = d.dept_code AND NOT a.is_reference_archive)::BIGINT AS asset_count, \
+                    (SELECT COUNT(*) FROM public.atlas_collector_registry r WHERE r.owner_dept_code = d.dept_code)::BIGINT AS registry_count \
              FROM public.atlas_departments d \
-             LEFT JOIN public.atlas_assets a ON a.dept_code = d.dept_code \
-             LEFT JOIN public.atlas_collector_registry r ON r.owner_dept_code = d.dept_code \
-             GROUP BY d.dept_code \
              ORDER BY d.sort_order ASC, d.dept_code ASC",
         )
         .fetch_all(self.pool())
