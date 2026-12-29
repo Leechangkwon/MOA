@@ -70,22 +70,430 @@ function clearChildren(el) {
   }
 }
 
-function normalizeSheetMatrix(sheet) {
+const MIN_EXCEL_ROWS = 50;
+const MIN_EXCEL_COLS = 26;
+const MAX_EXCEL_ROWS = 5000;
+const MAX_EXCEL_COLS = 200;
+
+function colIndexFromLetters(letters) {
+  let out = 0;
+  const up = String(letters || "").toUpperCase();
+  for (let i = 0; i < up.length; i += 1) {
+    const code = up.charCodeAt(i) - 64;
+    if (code < 1 || code > 26) return -1;
+    out = out * 26 + code;
+  }
+  return out - 1;
+}
+
+function transformFormulaTokens(formula, mapper) {
+  const src = String(formula || "");
+  if (!src.startsWith("=")) return src;
+  let out = "";
+  let i = 0;
+  let inStr = false;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === '"') {
+      inStr = !inStr;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (!inStr) {
+      const prev = i > 0 ? src[i - 1] : "";
+      const prevBlocks = /[A-Za-z0-9_!']/.test(prev);
+      if (!prevBlocks) {
+        const rest = src.slice(i);
+        const m = /^(\$?)([A-Z]{1,3})(\$?)([0-9]{1,5})(?![A-Za-z0-9_(])/.exec(rest);
+        if (m) {
+          const absCol = m[1];
+          const colStr = m[2];
+          const absRow = m[3];
+          const rowNum = Number(m[4]);
+          const cIdx = colIndexFromLetters(colStr);
+          const rIdx = rowNum - 1;
+          if (cIdx >= 0 && cIdx < MAX_EXCEL_COLS && rIdx >= 0 && rIdx < MAX_EXCEL_ROWS) {
+            out += mapper({ absCol, colStr, cIdx, absRow, rIdx, raw: m[0] });
+            i += m[0].length;
+            continue;
+          }
+        }
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+function rewriteFormulaForShift(formula, axis, atIndex, delta) {
+  return transformFormulaTokens(formula, ({ absCol, cIdx, absRow, rIdx }) => {
+    let nr = rIdx;
+    let nc = cIdx;
+    if (axis === "row") {
+      if (delta > 0) {
+        if (nr >= atIndex) nr = Math.min(MAX_EXCEL_ROWS - 1, nr + delta);
+      } else if (delta < 0) {
+        const delEnd = atIndex + (-delta) - 1;
+        if (nr > delEnd) nr = Math.max(0, nr + delta);
+        else if (nr >= atIndex && nr <= delEnd) nr = Math.max(0, atIndex - 1);
+      }
+    } else if (axis === "col") {
+      if (delta > 0) {
+        if (nc >= atIndex) nc = Math.min(MAX_EXCEL_COLS - 1, nc + delta);
+      } else if (delta < 0) {
+        const delEnd = atIndex + (-delta) - 1;
+        if (nc > delEnd) nc = Math.max(0, nc + delta);
+        else if (nc >= atIndex && nc <= delEnd) nc = Math.max(0, atIndex - 1);
+      }
+    }
+    return `${absCol}${colLetter(nc)}${absRow}${nr + 1}`;
+  });
+}
+
+function shiftFormulaRelative(formula, dr, dc) {
+  return transformFormulaTokens(formula, ({ absCol, cIdx, absRow, rIdx }) => {
+    const nc = absCol ? cIdx : Math.max(0, Math.min(MAX_EXCEL_COLS - 1, cIdx + dc));
+    const nr = absRow ? rIdx : Math.max(0, Math.min(MAX_EXCEL_ROWS - 1, rIdx + dr));
+    return `${absCol}${colLetter(nc)}${absRow}${nr + 1}`;
+  });
+}
+
+function shiftCoordMap(obj, axis, atIndex, delta) {
+  const next = {};
+  if (!obj || typeof obj !== "object") return next;
+  const delCount = delta < 0 ? -delta : 0;
+  for (const [k, v] of Object.entries(obj)) {
+    const parts = k.split(",");
+    if (parts.length !== 2) continue;
+    let r = Number(parts[0]);
+    let c = Number(parts[1]);
+    if (!Number.isFinite(r) || !Number.isFinite(c)) continue;
+    if (axis === "row") {
+      if (delta > 0) {
+        if (r >= atIndex) r += delta;
+      } else if (delCount > 0) {
+        if (r >= atIndex && r < atIndex + delCount) continue;
+        if (r >= atIndex + delCount) r -= delCount;
+      }
+    } else {
+      if (delta > 0) {
+        if (c >= atIndex) c += delta;
+      } else if (delCount > 0) {
+        if (c >= atIndex && c < atIndex + delCount) continue;
+        if (c >= atIndex + delCount) c -= delCount;
+      }
+    }
+    if (r >= 0 && c >= 0) {
+      next[`${r},${c}`] = v;
+    }
+  }
+  return next;
+}
+
+function shiftIndexMap(obj, atIndex, delta) {
+  const next = {};
+  if (!obj || typeof obj !== "object") return next;
+  const delCount = delta < 0 ? -delta : 0;
+  for (const [k, v] of Object.entries(obj)) {
+    let idx = Number(k);
+    if (!Number.isFinite(idx)) continue;
+    if (delta > 0) {
+      if (idx >= atIndex) idx += delta;
+    } else if (delCount > 0) {
+      if (idx >= atIndex && idx < atIndex + delCount) continue;
+      if (idx >= atIndex + delCount) idx -= delCount;
+    }
+    if (idx >= 0) next[String(idx)] = v;
+  }
+  return next;
+}
+
+function shiftSheetAxis(sh, axis, atIndex, rawDelta) {
+  const { rows, colCount } = normalizeSheetMatrix(sh, false);
+  if (axis === "row") {
+    if (rawDelta > 0) {
+      const count = Math.min(rawDelta, Math.max(0, MAX_EXCEL_ROWS - rows.length));
+      if (count <= 0) return 0;
+      const clampedAt = Math.max(0, Math.min(rows.length, atIndex));
+      const blank = [];
+      for (let i = 0; i < count; i += 1) blank.push(new Array(colCount).fill(""));
+      rows.splice(clampedAt, 0, ...blank);
+      sh.formulas = shiftCoordMap(sh.formulas, "row", clampedAt, count);
+      sh.raw_nums = shiftCoordMap(sh.raw_nums, "row", clampedAt, count);
+      sh.styles = shiftCoordMap(sh.styles, "row", clampedAt, count);
+      sh.num_fmts = shiftCoordMap(sh.num_fmts, "row", clampedAt, count);
+      sh.row_heights = shiftIndexMap(sh.row_heights, clampedAt, count);
+      for (const fk of Object.keys(sh.formulas)) {
+        sh.formulas[fk] = rewriteFormulaForShift(sh.formulas[fk], "row", clampedAt, count);
+      }
+      if (Array.isArray(sh.merges)) {
+        sh.merges = sh.merges.map((m) => {
+          if (!Array.isArray(m) || m.length < 4) return m;
+          const [mr, mc, mrs, mcs] = m.map(Number);
+          if (mr >= clampedAt) return [mr + count, mc, mrs, mcs];
+          if (mr < clampedAt && mr + mrs > clampedAt) return [mr, mc, mrs + count, mcs];
+          return [mr, mc, mrs, mcs];
+        });
+      }
+      if (Number(sh.freeze_rows || 0) > clampedAt) {
+        sh.freeze_rows = Math.min(10, Number(sh.freeze_rows) + count);
+      }
+      return count;
+    }
+    if (rawDelta < 0) {
+      const reqDel = -rawDelta;
+      const clampedAt = Math.max(0, Math.min(rows.length - 1, atIndex));
+      const maxDel = Math.max(0, rows.length - 1);
+      const count = Math.min(reqDel, maxDel, rows.length - clampedAt);
+      if (count <= 0) {
+        rows[0] = new Array(colCount).fill("");
+        sh.formulas = shiftCoordMap(sh.formulas, "row", 0, -1);
+        sh.raw_nums = shiftCoordMap(sh.raw_nums, "row", 0, -1);
+        return 0;
+      }
+      rows.splice(clampedAt, count);
+      sh.formulas = shiftCoordMap(sh.formulas, "row", clampedAt, -count);
+      sh.raw_nums = shiftCoordMap(sh.raw_nums, "row", clampedAt, -count);
+      sh.styles = shiftCoordMap(sh.styles, "row", clampedAt, -count);
+      sh.num_fmts = shiftCoordMap(sh.num_fmts, "row", clampedAt, -count);
+      sh.row_heights = shiftIndexMap(sh.row_heights, clampedAt, -count);
+      for (const fk of Object.keys(sh.formulas)) {
+        sh.formulas[fk] = rewriteFormulaForShift(sh.formulas[fk], "row", clampedAt, -count);
+      }
+      if (Array.isArray(sh.merges)) {
+        sh.merges = sh.merges
+          .map((m) => {
+            if (!Array.isArray(m) || m.length < 4) return null;
+            const [mr, mc, mrs, mcs] = m.map(Number);
+            const mrEnd = mr + mrs - 1;
+            const delEnd = clampedAt + count - 1;
+            if (mr >= clampedAt && mrEnd <= delEnd) return null;
+            if (mr > delEnd) return [mr - count, mc, mrs, mcs];
+            if (mrEnd < clampedAt) return [mr, mc, mrs, mcs];
+            const overlap = Math.min(mrEnd, delEnd) - Math.max(mr, clampedAt) + 1;
+            const nextRs = mrs - overlap;
+            if (nextRs <= 0 || (nextRs === 1 && mcs === 1)) return null;
+            const nextR = mr >= clampedAt ? clampedAt : mr;
+            return [nextR, mc, nextRs, mcs];
+          })
+          .filter(Boolean);
+      }
+      if (Number(sh.freeze_rows || 0) > clampedAt) {
+        sh.freeze_rows = Math.max(0, Number(sh.freeze_rows) - count);
+      }
+      return -count;
+    }
+    return 0;
+  }
+
+  // axis === "col"
+  if (rawDelta > 0) {
+    const count = Math.min(rawDelta, Math.max(0, MAX_EXCEL_COLS - colCount));
+    if (count <= 0) return 0;
+    const clampedAt = Math.max(0, Math.min(colCount, atIndex));
+    const blank = new Array(count).fill("");
+    for (const r of rows) {
+      r.splice(clampedAt, 0, ...blank);
+    }
+    sh.formulas = shiftCoordMap(sh.formulas, "col", clampedAt, count);
+    sh.raw_nums = shiftCoordMap(sh.raw_nums, "col", clampedAt, count);
+    sh.styles = shiftCoordMap(sh.styles, "col", clampedAt, count);
+    sh.num_fmts = shiftCoordMap(sh.num_fmts, "col", clampedAt, count);
+    sh.col_widths = shiftIndexMap(sh.col_widths, clampedAt, count);
+    for (const fk of Object.keys(sh.formulas)) {
+      sh.formulas[fk] = rewriteFormulaForShift(sh.formulas[fk], "col", clampedAt, count);
+    }
+    if (Array.isArray(sh.merges)) {
+      sh.merges = sh.merges.map((m) => {
+        if (!Array.isArray(m) || m.length < 4) return m;
+        const [mr, mc, mrs, mcs] = m.map(Number);
+        if (mc >= clampedAt) return [mr, mc + count, mrs, mcs];
+        if (mc < clampedAt && mc + mcs > clampedAt) return [mr, mc, mrs, mcs + count];
+        return [mr, mc, mrs, mcs];
+      });
+    }
+    if (Number(sh.freeze_cols || 0) > clampedAt) {
+      sh.freeze_cols = Math.min(5, Number(sh.freeze_cols) + count);
+    }
+    return count;
+  }
+  if (rawDelta < 0) {
+    const reqDel = -rawDelta;
+    const clampedAt = Math.max(0, Math.min(colCount - 1, atIndex));
+    const maxDel = Math.max(0, colCount - 1);
+    const count = Math.min(reqDel, maxDel, colCount - clampedAt);
+    if (count <= 0) {
+      for (const r of rows) r[0] = "";
+      sh.formulas = shiftCoordMap(sh.formulas, "col", 0, -1);
+      sh.raw_nums = shiftCoordMap(sh.raw_nums, "col", 0, -1);
+      return 0;
+    }
+    for (const r of rows) {
+      r.splice(clampedAt, count);
+    }
+    sh.formulas = shiftCoordMap(sh.formulas, "col", clampedAt, -count);
+    sh.raw_nums = shiftCoordMap(sh.raw_nums, "col", clampedAt, -count);
+    sh.styles = shiftCoordMap(sh.styles, "col", clampedAt, -count);
+    sh.num_fmts = shiftCoordMap(sh.num_fmts, "col", clampedAt, -count);
+    sh.col_widths = shiftIndexMap(sh.col_widths, clampedAt, -count);
+    for (const fk of Object.keys(sh.formulas)) {
+      sh.formulas[fk] = rewriteFormulaForShift(sh.formulas[fk], "col", clampedAt, -count);
+    }
+    if (Array.isArray(sh.merges)) {
+      sh.merges = sh.merges
+        .map((m) => {
+          if (!Array.isArray(m) || m.length < 4) return null;
+          const [mr, mc, mrs, mcs] = m.map(Number);
+          const mcEnd = mc + mcs - 1;
+          const delEnd = clampedAt + count - 1;
+          if (mc >= clampedAt && mcEnd <= delEnd) return null;
+          if (mc > delEnd) return [mr, mc - count, mrs, mcs];
+          if (mcEnd < clampedAt) return [mr, mc, mrs, mcs];
+          const overlap = Math.min(mcEnd, delEnd) - Math.max(mc, clampedAt) + 1;
+          const nextCs = mcs - overlap;
+          if (nextCs <= 0 || (mrs === 1 && nextCs === 1)) return null;
+          const nextC = mc >= clampedAt ? clampedAt : mc;
+          return [mr, nextC, mrs, nextCs];
+        })
+        .filter(Boolean);
+    }
+    if (Number(sh.freeze_cols || 0) > clampedAt) {
+      sh.freeze_cols = Math.max(0, Number(sh.freeze_cols) - count);
+    }
+    return -count;
+  }
+  return 0;
+}
+
+function compactSheetForSave(sh) {
+  const rows = Array.isArray(sh.rows) && sh.rows.length > 0 ? sh.rows : [[""]];
+  let maxR = 0;
+  let maxC = 0;
+  for (let r = 0; r < rows.length; r += 1) {
+    const arr = rows[r];
+    if (!Array.isArray(arr)) continue;
+    for (let c = 0; c < arr.length; c += 1) {
+      if (arr[c] !== null && arr[c] !== undefined && String(arr[c]) !== "") {
+        if (r > maxR) maxR = r;
+        if (c > maxC) maxC = c;
+      }
+    }
+  }
+  const scanMap = (obj) => {
+    if (!obj || typeof obj !== "object") return;
+    for (const k of Object.keys(obj)) {
+      const parts = k.split(",");
+      if (parts.length !== 2) continue;
+      const r = Number(parts[0]);
+      const c = Number(parts[1]);
+      if (Number.isFinite(r) && Number.isFinite(c)) {
+        if (r > maxR) maxR = r;
+        if (c > maxC) maxC = c;
+      }
+    }
+  };
+  scanMap(sh.formulas);
+  scanMap(sh.raw_nums);
+  scanMap(sh.styles);
+  scanMap(sh.num_fmts);
+  if (Array.isArray(sh.merges)) {
+    for (const m of sh.merges) {
+      if (Array.isArray(m) && m.length >= 4) {
+        maxR = Math.max(maxR, Number(m[0]) + Number(m[2]) - 1);
+        maxC = Math.max(maxC, Number(m[1]) + Number(m[3]) - 1);
+      }
+    }
+  }
+  const keepR = Math.min(rows.length, Math.max(maxR + 1, Math.min(rows.length, 4)));
+  const origC = rows[0] ? rows[0].length : 1;
+  const keepC = Math.min(origC, Math.max(maxC + 1, Math.min(origC, 4)));
+  const cleanRawNums = {};
+  if (sh.raw_nums && typeof sh.raw_nums === "object") {
+    for (const [k, v] of Object.entries(sh.raw_nums)) {
+      if (Number.isFinite(Number(v)) && Math.abs(Number(v)) < 1e12) {
+        cleanRawNums[k] = v;
+      }
+    }
+  }
+  return {
+    name: sh.name || "Sheet1",
+    rows: rows.slice(0, keepR).map((r) => (Array.isArray(r) ? r.slice(0, keepC) : new Array(keepC).fill(""))),
+    formulas: sh.formulas || {},
+    raw_nums: cleanRawNums,
+    styles: sh.styles || {},
+    num_fmts: sh.num_fmts || {},
+    col_widths: sh.col_widths || {},
+    row_heights: sh.row_heights || {},
+    freeze_rows: Number(sh.freeze_rows || 0),
+    freeze_cols: Number(sh.freeze_cols || 0),
+    merges: Array.isArray(sh.merges) ? sh.merges : [],
+  };
+}
+
+function predictSeriesStep(values, stepIdx) {
+  const n = values.length;
+  if (n === 0) return "";
+  const last = String(values[n - 1] ?? "").trim();
+  // 1. ISO Year-Month (YYYY-MM)
+  const ymMatches = values.map((v) => /^(\d{4})-(\d{2})$/.exec(String(v ?? "").trim()));
+  if (ymMatches.every(Boolean)) {
+    const toMonths = (m) => Number(m[1]) * 12 + (Number(m[2]) - 1);
+    const step = n >= 2 ? toMonths(ymMatches[n - 1]) - toMonths(ymMatches[n - 2]) : 1;
+    const total = toMonths(ymMatches[n - 1]) + step * (stepIdx + 1);
+    const yy = Math.floor(total / 12);
+    const mm = ((total % 12) + 12) % 12 + 1;
+    return `${yy}-${String(mm).padStart(2, "0")}`;
+  }
+  // 2. Korean month (e.g. 1월, 2월)
+  const krMonth = values.map((v) => /^(\d{1,2})월$/.exec(String(v ?? "").trim()));
+  if (krMonth.every(Boolean)) {
+    const step = n >= 2 ? Number(krMonth[n - 1][1]) - Number(krMonth[n - 2][1]) : 1;
+    const nextM = (((Number(krMonth[n - 1][1]) - 1 + step * (stepIdx + 1)) % 12) + 12) % 12 + 1;
+    return `${nextM}월`;
+  }
+  // 3. Pure numeric linear progression when 2+ numbers selected
+  if (n >= 2) {
+    const nums = values.map((v) => {
+      const s = String(v ?? "").trim().replace(/^₩/, "").replaceAll(",", "");
+      return s !== "" && Number.isFinite(Number(s)) ? Number(s) : null;
+    });
+    if (nums.every((x) => x !== null)) {
+      const diff = nums[n - 1] - nums[n - 2];
+      const nextVal = nums[n - 1] + diff * (stepIdx + 1);
+      return String(Math.round(nextVal * 1e6) / 1e6);
+    }
+  }
+  // 4. Default cycle/repeat source values
+  return values[stepIdx % n];
+}
+
+function normalizeSheetMatrix(sheet, padToExcel = true) {
   const rawRows = Array.isArray(sheet.rows) && sheet.rows.length > 0 ? sheet.rows : [[""]];
-  let maxCols = 1;
+  let maxCols = padToExcel ? MIN_EXCEL_COLS : 1;
   for (const r of rawRows) {
     if (Array.isArray(r) && r.length > maxCols) {
       maxCols = r.length;
     }
   }
-  maxCols = Math.max(maxCols, 1);
-  const normRows = rawRows.map((r) => {
-    const arr = Array.isArray(r) ? r.map((v) => (v === null || v === undefined ? "" : String(v))) : [""];
+  maxCols = Math.min(MAX_EXCEL_COLS, Math.max(maxCols, 1));
+  const targetRows = Math.min(
+    MAX_EXCEL_ROWS,
+    padToExcel ? Math.max(rawRows.length, MIN_EXCEL_ROWS) : Math.max(rawRows.length, 1)
+  );
+  const normRows = rawRows.slice(0, MAX_EXCEL_ROWS).map((r) => {
+    const arr = Array.isArray(r)
+      ? r.slice(0, MAX_EXCEL_COLS).map((v) => (v === null || v === undefined ? "" : String(v)))
+      : [""];
     while (arr.length < maxCols) {
       arr.push("");
     }
     return arr;
   });
+  while (normRows.length < targetRows) {
+    normRows.push(new Array(maxCols).fill(""));
+  }
   sheet.rows = normRows;
   if (!sheet.formulas || typeof sheet.formulas !== "object") sheet.formulas = {};
   if (!sheet.raw_nums || typeof sheet.raw_nums !== "object") sheet.raw_nums = {};
@@ -246,6 +654,12 @@ function initSingleWorkbookEditor(root) {
     endC: 0,
     hasInitialClick: false,
     isDraggingSelection: false,
+    isDraggingRows: false,
+    isDraggingCols: false,
+    isDraggingFill: false,
+    fillTargetR: -1,
+    fillTargetC: -1,
+    ctxMenuEl: null,
     didDragRange: false,
     pendingMouseCell: null,
     editingCell: null,
@@ -492,16 +906,7 @@ function initSingleWorkbookEditor(root) {
 
   const serializeState = () => {
     if (hiddenJson) {
-      for (const sh of state.sheets) {
-        if (sh.raw_nums && typeof sh.raw_nums === "object") {
-          for (const k of Object.keys(sh.raw_nums)) {
-            if (Math.abs(Number(sh.raw_nums[k])) >= 1e12) {
-              delete sh.raw_nums[k];
-            }
-          }
-        }
-      }
-      hiddenJson.value = JSON.stringify({ sheets: state.sheets });
+      hiddenJson.value = JSON.stringify({ sheets: state.sheets.map(compactSheetForSave) });
     }
   };
 
@@ -545,7 +950,7 @@ function initSingleWorkbookEditor(root) {
           body: JSON.stringify({
             title: titleEl ? titleEl.value.trim() : "",
             change_note: noteEl ? noteEl.value.trim() : "",
-            workbook: { sheets: state.sheets },
+            workbook: { sheets: state.sheets.map(compactSheetForSave) },
             include_reference: incRef,
           }),
         });
@@ -804,7 +1209,44 @@ function initSingleWorkbookEditor(root) {
       "wb-cell--range-bottom",
       "wb-cell--range-left",
       "wb-cell--range-right",
+      "wb-cell--fill-preview",
     ];
+    for (const fh of gridHost.querySelectorAll(".wb-fill-handle")) {
+      fh.remove();
+    }
+    let fillMinR = -1;
+    let fillMaxR = -1;
+    let fillMinC = -1;
+    let fillMaxC = -1;
+    if (state.isDraggingFill && state.fillTargetR >= 0 && state.fillTargetC >= 0) {
+      const drDown = state.fillTargetR > maxR ? state.fillTargetR - maxR : 0;
+      const drUp = state.fillTargetR < minR ? minR - state.fillTargetR : 0;
+      const dcRight = state.fillTargetC > maxC ? state.fillTargetC - maxC : 0;
+      const dcLeft = state.fillTargetC < minC ? minC - state.fillTargetC : 0;
+      const vDist = Math.max(drDown, drUp);
+      const hDist = Math.max(dcRight, dcLeft);
+      if (vDist >= hDist && vDist > 0) {
+        fillMinC = minC;
+        fillMaxC = maxC;
+        fillMinR = Math.min(minR, state.fillTargetR);
+        fillMaxR = Math.max(maxR, state.fillTargetR);
+      } else if (hDist > 0) {
+        fillMinR = minR;
+        fillMaxR = maxR;
+        fillMinC = Math.min(minC, state.fillTargetC);
+        fillMaxC = Math.max(maxC, state.fillTargetC);
+      }
+    }
+
+    for (const rh of gridHost.querySelectorAll("th.wb-row-hdr")) {
+      const rr = Number(rh.getAttribute("data-r"));
+      rh.classList.toggle("wb-row-hdr--active", rr >= minR && rr <= maxR);
+    }
+    for (const ch of gridHost.querySelectorAll("th.wb-col-hdr")) {
+      const cc = Number(ch.getAttribute("data-c"));
+      ch.classList.toggle("wb-col-hdr--active", cc >= minC && cc <= maxC);
+    }
+
     for (const cell of gridHost.querySelectorAll("td.wb-cell")) {
       cell.classList.remove(...prevClasses);
       const cr = Number(cell.getAttribute("data-r"));
@@ -818,6 +1260,24 @@ function initSingleWorkbookEditor(root) {
         if (cr === maxR) cell.classList.add("wb-cell--range-bottom");
         if (cc === minC) cell.classList.add("wb-cell--range-left");
         if (cc === maxC) cell.classList.add("wb-cell--range-right");
+      }
+      if (fillMinR >= 0 && cr >= fillMinR && cr <= fillMaxR && cc >= fillMinC && cc <= fillMaxC) {
+        if (!(cr >= minR && cr <= maxR && cc >= minC && cc <= maxC)) {
+          cell.classList.add("wb-cell--fill-preview");
+        }
+      }
+      if (canEdit && !state.editingCell && cr === maxR && cc === maxC) {
+        const handle = document.createElement("span");
+        handle.className = "wb-fill-handle";
+        handle.title = "드래그하여 수식·연속 데이터 자동 채우기";
+        handle.addEventListener("mousedown", (hev) => {
+          hev.preventDefault();
+          hev.stopPropagation();
+          state.isDraggingFill = true;
+          state.fillTargetR = maxR;
+          state.fillTargetC = maxC;
+        });
+        cell.appendChild(handle);
       }
     }
 
@@ -1169,6 +1629,395 @@ function initSingleWorkbookEditor(root) {
     }
   };
 
+  const closeContextMenu = () => {
+    if (state.ctxMenuEl) {
+      state.ctxMenuEl.remove();
+      state.ctxMenuEl = null;
+    }
+  };
+
+  const copySelectionToClipboard = () => {
+    const sh = currentSheet();
+    const { minR, maxR, minC, maxC } = getSelectionBounds();
+    const lines = [];
+    for (let r = minR; r <= maxR; r += 1) {
+      const cols = [];
+      for (let c = minC; c <= maxC; c += 1) {
+        cols.push(sh.rows[r] && sh.rows[r][c] !== undefined ? String(sh.rows[r][c]) : "");
+      }
+      lines.push(cols.join("\t"));
+    }
+    const tsv = lines.join("\n");
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      navigator.clipboard.writeText(tsv).catch(() => {});
+    }
+    return tsv;
+  };
+
+  const clearSelectionCells = () => {
+    if (!canEdit) return;
+    const sh = currentSheet();
+    const { minR, maxR, minC, maxC } = getSelectionBounds();
+    let anyCleared = false;
+    for (let r = minR; r <= maxR; r += 1) {
+      for (let c = minC; c <= maxC; c += 1) {
+        const ckey = `${r},${c}`;
+        if ((sh.rows[r] && sh.rows[r][c]) || (sh.formulas && sh.formulas[ckey])) {
+          anyCleared = true;
+          break;
+        }
+      }
+      if (anyCleared) break;
+    }
+    if (!anyCleared) return;
+    pushUndoSnapshot();
+    for (let r = minR; r <= maxR; r += 1) {
+      for (let c = minC; c <= maxC; c += 1) {
+        const ckey = `${r},${c}`;
+        delete sh.formulas[ckey];
+        delete sh.raw_nums[ckey];
+        if (sh.rows[r]) sh.rows[r][c] = "";
+      }
+    }
+    recalculateWorkbook(state.sheets);
+    markDirty();
+    renderTabs();
+    renderGrid();
+    gridHost.focus({ preventScroll: true });
+  };
+
+  const pasteTextAtSelection = (clip, valuesOnly = false) => {
+    if (!canEdit || !clip) return;
+    const sh = currentSheet();
+    const { minR, minC } = getSelectionBounds();
+    const lines = clip.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+    if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+    if (lines.length === 0) return;
+
+    pushUndoSnapshot();
+    const splitLines = lines.map((ln) => ln.split("\t"));
+    const neededRows = Math.min(MAX_EXCEL_ROWS, minR + splitLines.length);
+    const curCols = sh.rows[0] ? sh.rows[0].length : MIN_EXCEL_COLS;
+    let neededCols = curCols;
+    for (const rowVals of splitLines) {
+      neededCols = Math.min(MAX_EXCEL_COLS, Math.max(neededCols, minC + rowVals.length));
+    }
+    while (sh.rows.length < neededRows) {
+      sh.rows.push(new Array(neededCols).fill(""));
+    }
+    for (const r of sh.rows) {
+      while (r.length < neededCols) r.push("");
+    }
+    for (let dr = 0; dr < splitLines.length; dr += 1) {
+      const rr = minR + dr;
+      if (rr >= MAX_EXCEL_ROWS) break;
+      for (let dc = 0; dc < splitLines[dr].length; dc += 1) {
+        const cc = minC + dc;
+        if (cc >= MAX_EXCEL_COLS) break;
+        const ckey = `${rr},${cc}`;
+        const rawTxt = splitLines[dr][dc];
+        const parsedVal = valuesOnly && String(rawTxt).trim().startsWith("=")
+          ? { isFormula: false, text: String(rawTxt), rawNum: null, fmt: sh.num_fmts[ckey] || "" }
+          : parseUserCellInput(rawTxt, sh.num_fmts[ckey] || "");
+        if (parsedVal.isFormula) {
+          delete sh.raw_nums[ckey];
+          sh.rows[rr][cc] = "";
+          sh.formulas[ckey] = parsedVal.formula;
+        } else {
+          delete sh.formulas[ckey];
+          if (parsedVal.rawNum !== null) {
+            sh.raw_nums[ckey] = parsedVal.rawNum;
+            if (parsedVal.fmt) sh.num_fmts[ckey] = parsedVal.fmt;
+          } else {
+            delete sh.raw_nums[ckey];
+          }
+          sh.rows[rr][cc] = parsedVal.text;
+        }
+      }
+    }
+    state.selR = minR;
+    state.selC = minC;
+    state.endR = Math.min(sh.rows.length - 1, minR + splitLines.length - 1);
+    state.endC = Math.min(neededCols - 1, minC + Math.max(...splitLines.map((l) => l.length)) - 1);
+    recalculateWorkbook(state.sheets);
+    markDirty();
+    renderTabs();
+    renderGrid();
+    gridHost.focus({ preventScroll: true });
+  };
+
+  const applyBulkAxisOp = (axis, mode, count) => {
+    if (!canEdit) return;
+    const sh = currentSheet();
+    const { rows, colCount } = normalizeSheetMatrix(sh, false);
+    const { minR, maxR, minC, maxC } = getSelectionBounds();
+    const n = Math.max(1, Math.min(axis === "row" ? 1000 : 100, Number(count || 1)));
+    pushUndoSnapshot();
+    if (axis === "row") {
+      if (mode === "before") {
+        shiftSheetAxis(sh, "row", minR, n);
+        state.selR = minR;
+        state.endR = Math.min(sh.rows.length - 1, minR + n - 1);
+      } else if (mode === "after") {
+        shiftSheetAxis(sh, "row", maxR + 1, n);
+        state.selR = maxR + 1;
+        state.endR = Math.min(sh.rows.length - 1, maxR + n);
+      } else if (mode === "end") {
+        const oldLen = rows.length;
+        shiftSheetAxis(sh, "row", oldLen, n);
+        state.selR = oldLen;
+        state.endR = oldLen;
+      } else if (mode === "delete") {
+        const delCnt = maxR - minR + 1;
+        shiftSheetAxis(sh, "row", minR, -delCnt);
+        state.selR = Math.min(minR, Math.max(0, sh.rows.length - 1));
+        state.endR = state.selR;
+      }
+    } else {
+      if (mode === "before") {
+        shiftSheetAxis(sh, "col", minC, n);
+        state.selC = minC;
+        state.endC = Math.min((sh.rows[0] ? sh.rows[0].length : 1) - 1, minC + n - 1);
+      } else if (mode === "after") {
+        shiftSheetAxis(sh, "col", maxC + 1, n);
+        state.selC = maxC + 1;
+        state.endC = Math.min((sh.rows[0] ? sh.rows[0].length : 1) - 1, maxC + n);
+      } else if (mode === "end") {
+        const oldCols = colCount;
+        shiftSheetAxis(sh, "col", oldCols, n);
+        state.selC = oldCols;
+        state.endC = oldCols;
+      } else if (mode === "delete") {
+        const delCnt = maxC - minC + 1;
+        shiftSheetAxis(sh, "col", minC, -delCnt);
+        const nextCols = sh.rows[0] ? sh.rows[0].length : 1;
+        state.selC = Math.min(minC, Math.max(0, nextCols - 1));
+        state.endC = state.selC;
+      }
+    }
+    recalculateWorkbook(state.sheets);
+    markDirty();
+    renderTabs();
+    renderGrid(false, true);
+    gridHost.focus({ preventScroll: true });
+  };
+
+  const openBulkInsertDialog = (axis) => {
+    const dlg = root.querySelector('[data-wb-bulk-dialog="true"]');
+    const form = root.querySelector('[data-wb-bulk-form="true"]');
+    const titleEl = root.querySelector('[data-wb-bulk-title="true"]');
+    const posSel = root.querySelector('[data-wb-bulk-pos="true"]');
+    const cntInp = root.querySelector('[data-wb-bulk-count="true"]');
+    if (!(dlg instanceof HTMLDialogElement) || !(form instanceof HTMLFormElement) || !(cntInp instanceof HTMLInputElement)) {
+      return;
+    }
+    const isRow = axis === "row";
+    if (titleEl) titleEl.textContent = isRow ? "여러 행 한꺼번에 추가 · 삽입" : "여러 열 한꺼번에 추가 · 삽입";
+    cntInp.max = isRow ? "1000" : "100";
+    cntInp.value = isRow ? "20" : "5";
+    if (posSel instanceof HTMLSelectElement) {
+      posSel.options[0].textContent = isRow ? "현재 선택 위에 삽입" : "현재 선택 왼쪽에 삽입";
+      posSel.options[1].textContent = isRow ? "현재 선택 아래에 삽입" : "현재 선택 오른쪽에 삽입";
+      posSel.options[2].textContent = isRow ? "시트 맨 아래에 추가" : "시트 맨 오른쪽에 추가";
+      posSel.value = "after";
+    }
+    form.onsubmit = (fev) => {
+      fev.preventDefault();
+      const cnt = Math.max(1, Math.min(isRow ? 1000 : 100, Number(cntInp.value || 1)));
+      const pos = posSel instanceof HTMLSelectElement ? posSel.value : "after";
+      dlg.close();
+      applyBulkAxisOp(axis, pos, cnt);
+    };
+    openNativeDialog(dlg);
+    cntInp.select();
+  };
+
+  const applyFillHandle = () => {
+    if (!canEdit || !state.isDraggingFill) return;
+    const tr = state.fillTargetR;
+    const tc = state.fillTargetC;
+    state.isDraggingFill = false;
+    state.fillTargetR = -1;
+    state.fillTargetC = -1;
+    if (tr < 0 || tc < 0) return;
+
+    const sh = currentSheet();
+    const { minR, maxR, minC, maxC } = getSelectionBounds();
+    const drDown = tr > maxR ? tr - maxR : 0;
+    const drUp = tr < minR ? minR - tr : 0;
+    const dcRight = tc > maxC ? tc - maxC : 0;
+    const dcLeft = tc < minC ? minC - tc : 0;
+    const vDist = Math.max(drDown, drUp);
+    const hDist = Math.max(dcRight, dcLeft);
+    if (vDist === 0 && hDist === 0) {
+      highlightSelection();
+      return;
+    }
+
+    pushUndoSnapshot();
+    const writeFilledCell = (srcR, srcC, dstR, dstC, seriesVals, stepIdx) => {
+      const sKey = `${srcR},${srcC}`;
+      const dKey = `${dstR},${dstC}`;
+      if (sh.styles && sh.styles[sKey]) sh.styles[dKey] = sh.styles[sKey];
+      if (sh.num_fmts && sh.num_fmts[sKey]) sh.num_fmts[dKey] = sh.num_fmts[sKey];
+      if (sh.formulas && sh.formulas[sKey]) {
+        delete sh.raw_nums[dKey];
+        sh.rows[dstR][dstC] = "";
+        sh.formulas[dKey] = shiftFormulaRelative(sh.formulas[sKey], dstR - srcR, dstC - srcC);
+        return;
+      }
+      const nextRaw = predictSeriesStep(seriesVals, stepIdx);
+      const parsedVal = parseUserCellInput(nextRaw, (sh.num_fmts && sh.num_fmts[dKey]) || "");
+      delete sh.formulas[dKey];
+      if (parsedVal.rawNum !== null) {
+        sh.raw_nums[dKey] = parsedVal.rawNum;
+        if (parsedVal.fmt) sh.num_fmts[dKey] = parsedVal.fmt;
+      } else {
+        delete sh.raw_nums[dKey];
+      }
+      sh.rows[dstR][dstC] = parsedVal.text;
+    };
+
+    if (vDist >= hDist) {
+      const srcH = maxR - minR + 1;
+      for (let c = minC; c <= maxC; c += 1) {
+        const seriesVals = [];
+        for (let r = minR; r <= maxR; r += 1) {
+          seriesVals.push(sh.rows[r] ? sh.rows[r][c] : "");
+        }
+        if (drDown > 0) {
+          for (let i = 0; i < drDown; i += 1) {
+            const dstR = maxR + 1 + i;
+            const srcR = minR + (i % srcH);
+            writeFilledCell(srcR, c, dstR, c, seriesVals, i);
+          }
+        } else if (drUp > 0) {
+          const revVals = seriesVals.slice().reverse();
+          for (let i = 0; i < drUp; i += 1) {
+            const dstR = minR - 1 - i;
+            const srcR = maxR - (i % srcH);
+            writeFilledCell(srcR, c, dstR, c, revVals, i);
+          }
+        }
+      }
+      state.selR = Math.min(minR, tr);
+      state.endR = Math.max(maxR, tr);
+      state.selC = minC;
+      state.endC = maxC;
+    } else {
+      const srcW = maxC - minC + 1;
+      for (let r = minR; r <= maxR; r += 1) {
+        const seriesVals = [];
+        for (let c = minC; c <= maxC; c += 1) {
+          seriesVals.push(sh.rows[r] ? sh.rows[r][c] : "");
+        }
+        if (dcRight > 0) {
+          for (let i = 0; i < dcRight; i += 1) {
+            const dstC = maxC + 1 + i;
+            const srcC = minC + (i % srcW);
+            writeFilledCell(r, srcC, r, dstC, seriesVals, i);
+          }
+        } else if (dcLeft > 0) {
+          const revVals = seriesVals.slice().reverse();
+          for (let i = 0; i < dcLeft; i += 1) {
+            const dstC = minC - 1 - i;
+            const srcC = maxC - (i % srcW);
+            writeFilledCell(r, srcC, r, dstC, revVals, i);
+          }
+        }
+      }
+      state.selR = minR;
+      state.endR = maxR;
+      state.selC = Math.min(minC, tc);
+      state.endC = Math.max(maxC, tc);
+    }
+
+    recalculateWorkbook(state.sheets);
+    markDirty();
+    renderTabs();
+    renderGrid();
+    gridHost.focus({ preventScroll: true });
+  };
+
+  const openContextMenu = (anchorEl, kind) => {
+    closeContextMenu();
+    if (!canEdit || !anchorEl) return;
+    const { minR, maxR, minC, maxC } = getSelectionBounds();
+    const rCnt = maxR - minR + 1;
+    const cCnt = maxC - minC + 1;
+
+    const menu = document.createElement("div");
+    menu.className = "wb-ctx-menu";
+    menu.setAttribute("role", "menu");
+    menu.addEventListener("mousedown", (ev) => ev.stopPropagation());
+
+    const addItem = (label, fn, danger = false) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = danger ? "wb-pop-item wb-pop-item--danger" : "wb-pop-item";
+      b.textContent = label;
+      b.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        closeContextMenu();
+        fn();
+      });
+      menu.appendChild(b);
+    };
+    const addSep = () => {
+      const hr = document.createElement("hr");
+      hr.className = "wb-pop-sep";
+      menu.appendChild(hr);
+    };
+
+    addItem("잘라내기 (Ctrl+X)", () => {
+      copySelectionToClipboard();
+      clearSelectionCells();
+    });
+    addItem("복사 (Ctrl+C)", () => copySelectionToClipboard());
+    addItem("값만 붙여넣기", async () => {
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.readText === "function") {
+          const txt = await navigator.clipboard.readText();
+          if (txt) pasteTextAtSelection(txt, true);
+        }
+      } catch {
+        /* ignore clipboard read permission error */
+      }
+    });
+    addItem("내용 지우기 (Del)", () => clearSelectionCells());
+
+    if (kind !== "col") {
+      addSep();
+      addItem(`위에 ${rCnt}행 삽입`, () => applyBulkAxisOp("row", "before", rCnt));
+      addItem(`아래에 ${rCnt}행 삽입`, () => applyBulkAxisOp("row", "after", rCnt));
+      addItem("아래에 +10행 추가", () => applyBulkAxisOp("row", "after", 10));
+      addItem("여러 행 삽입 (개수 지정)…", () => openBulkInsertDialog("row"));
+      addItem(`선택 ${rCnt}행 삭제`, () => applyBulkAxisOp("row", "delete", rCnt), true);
+    }
+
+    if (kind !== "row") {
+      addSep();
+      addItem(`왼쪽에 ${cCnt}열 삽입`, () => applyBulkAxisOp("col", "before", cCnt));
+      addItem(`오른쪽에 ${cCnt}열 삽입`, () => applyBulkAxisOp("col", "after", cCnt));
+      addItem("오른쪽에 +5열 추가", () => applyBulkAxisOp("col", "after", 5));
+      addItem("여러 열 삽입 (개수 지정)…", () => openBulkInsertDialog("col"));
+      addItem(`선택 ${cCnt}열 삭제`, () => applyBulkAxisOp("col", "delete", cCnt), true);
+    }
+
+    anchorEl.appendChild(menu);
+    const aRect = anchorEl.getBoundingClientRect();
+    const vpRect = gridHost.getBoundingClientRect();
+    menu.classList.toggle("wb-ctx-menu--up", aRect.bottom > vpRect.bottom - 260);
+    menu.classList.toggle("wb-ctx-menu--right", aRect.left > vpRect.right - 230);
+    state.ctxMenuEl = menu;
+  };
+
+  document.addEventListener("mousedown", (ev) => {
+    if (state.ctxMenuEl && !state.ctxMenuEl.contains(ev.target)) {
+      closeContextMenu();
+    }
+  });
+
   const VIRTUAL_ROW_THRESHOLD = 160;
   const V_ROW_PX = 32;
   const SPACER_UNITS = [16384, 8192, 4096, 2048, 1024, 512, 256, 128, 64, 32];
@@ -1253,6 +2102,18 @@ function initSingleWorkbookEditor(root) {
     const cornerTh = document.createElement("th");
     cornerTh.className = "wb-corner";
     cornerTh.textContent = "#";
+    cornerTh.title = "전체 선택 (Ctrl+A)";
+    cornerTh.addEventListener("mousedown", (ev) => {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      state.hasInitialClick = true;
+      state.selR = 0;
+      state.selC = 0;
+      state.endR = rows.length - 1;
+      state.endC = colCount - 1;
+      highlightSelection();
+      gridHost.focus({ preventScroll: true });
+    });
     headTr.appendChild(cornerTh);
 
     const sortColumn = (cIdx, desc) => {
@@ -1281,6 +2142,44 @@ function initSingleWorkbookEditor(root) {
     for (let c = 0; c < colCount; c += 1) {
       const th = document.createElement("th");
       th.className = c < freezeCols ? "wb-col-hdr wb-frozen-col" : "wb-col-hdr";
+      th.setAttribute("data-c", String(c));
+      th.addEventListener("mousedown", (ev) => {
+        if (ev.button !== 0 || ev.target.closest(".wb-col-resizer, .wb-col-filter-btn, .wb-col-filter-pop")) return;
+        ev.preventDefault();
+        state.hasInitialClick = true;
+        if (ev.shiftKey) {
+          state.selR = 0;
+          state.endR = rows.length - 1;
+          state.endC = c;
+        } else {
+          state.selR = 0;
+          state.endR = rows.length - 1;
+          state.selC = c;
+          state.endC = c;
+        }
+        state.isDraggingCols = true;
+        highlightSelection();
+        gridHost.focus({ preventScroll: true });
+      });
+      th.addEventListener("mouseenter", () => {
+        if (state.isDraggingCols && state.endC !== c) {
+          state.endC = c;
+          highlightSelection();
+        }
+      });
+      th.addEventListener("contextmenu", (ev) => {
+        if (!canEdit) return;
+        ev.preventDefault();
+        const { minC, maxC } = getSelectionBounds();
+        if (!(c >= minC && c <= maxC && state.selR === 0 && state.endR === rows.length - 1)) {
+          state.selR = 0;
+          state.endR = rows.length - 1;
+          state.selC = c;
+          state.endC = c;
+          highlightSelection();
+        }
+        openContextMenu(th, "col");
+      });
       const hdrInner = document.createElement("div");
       hdrInner.className = "wb-col-hdr-inner";
       const lblSpan = document.createElement("span");
@@ -1450,7 +2349,45 @@ function initSingleWorkbookEditor(root) {
 
       const rowHdr = document.createElement("th");
       rowHdr.className = "wb-row-hdr";
+      rowHdr.setAttribute("data-r", String(r));
       rowHdr.textContent = String(r + 1);
+      rowHdr.addEventListener("mousedown", (ev) => {
+        if (ev.button !== 0 || ev.target.closest(".wb-row-resizer")) return;
+        ev.preventDefault();
+        state.hasInitialClick = true;
+        if (ev.shiftKey) {
+          state.selC = 0;
+          state.endC = colCount - 1;
+          state.endR = r;
+        } else {
+          state.selR = r;
+          state.endR = r;
+          state.selC = 0;
+          state.endC = colCount - 1;
+        }
+        state.isDraggingRows = true;
+        highlightSelection();
+        gridHost.focus({ preventScroll: true });
+      });
+      rowHdr.addEventListener("mouseenter", () => {
+        if (state.isDraggingRows && state.endR !== r) {
+          state.endR = r;
+          highlightSelection();
+        }
+      });
+      rowHdr.addEventListener("contextmenu", (ev) => {
+        if (!canEdit) return;
+        ev.preventDefault();
+        const { minR, maxR } = getSelectionBounds();
+        if (!(r >= minR && r <= maxR && state.selC === 0 && state.endC === colCount - 1)) {
+          state.selR = r;
+          state.endR = r;
+          state.selC = 0;
+          state.endC = colCount - 1;
+          highlightSelection();
+        }
+        openContextMenu(rowHdr, "row");
+      });
       const rowResizer = document.createElement("div");
       rowResizer.className = "wb-row-resizer";
       rowResizer.title = "드래그하여 행 높이 조절";
@@ -1573,6 +2510,14 @@ function initSingleWorkbookEditor(root) {
         });
 
         td.addEventListener("mouseenter", () => {
+          if (state.isDraggingFill) {
+            if (state.fillTargetR !== r || state.fillTargetC !== c) {
+              state.fillTargetR = r;
+              state.fillTargetC = c;
+              highlightSelection();
+            }
+            return;
+          }
           if (state.isDraggingFormulaRef) {
             applyFormulaRangeInsertion(r, c, true);
             return;
@@ -1585,6 +2530,21 @@ function initSingleWorkbookEditor(root) {
               highlightSelection();
             }
           }
+        });
+
+        td.addEventListener("contextmenu", (ev) => {
+          if (!canEdit || state.editingCell === td) return;
+          ev.preventDefault();
+          const { minR, maxR, minC, maxC } = getSelectionBounds();
+          if (!(r >= minR && r <= maxR && c >= minC && c <= maxC)) {
+            state.hasInitialClick = true;
+            state.selR = r;
+            state.selC = c;
+            state.endR = r;
+            state.endC = c;
+            highlightSelection();
+          }
+          openContextMenu(td, "cell");
         });
 
         td.addEventListener("click", () => {
@@ -1619,6 +2579,55 @@ function initSingleWorkbookEditor(root) {
 
     clearChildren(gridHost);
     gridHost.appendChild(table);
+    if (canEdit) {
+      const expBar = document.createElement("div");
+      expBar.className = "wb-expand-bar";
+
+      const rGrp = document.createElement("div");
+      rGrp.className = "wb-expand-group";
+      const rBtn = document.createElement("button");
+      rBtn.type = "button";
+      rBtn.className = "btn btn--quiet btn--small";
+      rBtn.textContent = "하단에 행 추가";
+      const rInp = document.createElement("input");
+      rInp.type = "number";
+      rInp.className = "wb-expand-input";
+      rInp.min = "1";
+      rInp.max = "1000";
+      rInp.value = "50";
+      rInp.setAttribute("aria-label", "하단에 추가할 행 개수");
+      rBtn.addEventListener("click", () => applyBulkAxisOp("row", "end", Number(rInp.value || 50)));
+      rGrp.appendChild(rBtn);
+      rGrp.appendChild(rInp);
+      rGrp.appendChild(document.createTextNode("행"));
+
+      const cGrp = document.createElement("div");
+      cGrp.className = "wb-expand-group";
+      const cBtn = document.createElement("button");
+      cBtn.type = "button";
+      cBtn.className = "btn btn--quiet btn--small";
+      cBtn.textContent = "우측에 열 추가";
+      const cInp = document.createElement("input");
+      cInp.type = "number";
+      cInp.className = "wb-expand-input";
+      cInp.min = "1";
+      cInp.max = "50";
+      cInp.value = "10";
+      cInp.setAttribute("aria-label", "우측에 추가할 열 개수");
+      cBtn.addEventListener("click", () => applyBulkAxisOp("col", "end", Number(cInp.value || 10)));
+      cGrp.appendChild(cBtn);
+      cGrp.appendChild(cInp);
+      cGrp.appendChild(document.createTextNode("열"));
+
+      const dimMeta = document.createElement("span");
+      dimMeta.className = "wb-expand-meta";
+      dimMeta.textContent = `현재 ${rows.length.toLocaleString("ko-KR")}행 × ${colCount}열 (A~${colLetter(colCount - 1)}) · 우클릭으로 다중 삽입·삭제`;
+
+      expBar.appendChild(rGrp);
+      expBar.appendChild(cGrp);
+      expBar.appendChild(dimMeta);
+      gridHost.appendChild(expBar);
+    }
     gridHost.scrollTop = targetScrollTop;
     gridHost.scrollLeft = prevScrollLeft;
     highlightSelection();
@@ -1702,7 +2711,12 @@ function initSingleWorkbookEditor(root) {
   });
 
   window.addEventListener("mouseup", () => {
+    if (state.isDraggingFill) {
+      applyFillHandle();
+    }
     state.isDraggingSelection = false;
+    state.isDraggingRows = false;
+    state.isDraggingCols = false;
     state.isDraggingFormulaRef = false;
   });
 
@@ -2341,51 +3355,33 @@ function initSingleWorkbookEditor(root) {
         markDirty();
         renderGrid();
       } else if (action === "add-row") {
-        pushUndoSnapshot();
-        rows.push(new Array(colCount).fill(""));
-        state.selR = rows.length - 1;
-        state.endR = state.selR;
-        markDirty();
-        renderGrid();
+        applyBulkAxisOp("row", "end", 1);
+      } else if (action === "add-rows-10") {
+        applyBulkAxisOp("row", "end", 10);
+      } else if (action === "add-rows-50") {
+        applyBulkAxisOp("row", "end", 50);
       } else if (action === "insert-row-above") {
-        pushUndoSnapshot();
-        rows.splice(state.selR, 0, new Array(colCount).fill(""));
-        markDirty();
-        renderGrid();
+        applyBulkAxisOp("row", "before", maxR - minR + 1);
+      } else if (action === "insert-row-below") {
+        applyBulkAxisOp("row", "after", maxR - minR + 1);
+      } else if (action === "insert-rows-bulk") {
+        openBulkInsertDialog("row");
       } else if (action === "delete-row") {
-        pushUndoSnapshot();
-        if (rows.length <= 1) {
-          rows[0] = new Array(colCount).fill("");
-        } else {
-          rows.splice(state.selR, 1);
-          if (state.selR >= rows.length) state.selR = rows.length - 1;
-          state.endR = state.selR;
-        }
-        markDirty();
-        renderGrid();
+        applyBulkAxisOp("row", "delete", maxR - minR + 1);
       } else if (action === "add-col") {
-        pushUndoSnapshot();
-        for (const r of rows) r.push("");
-        state.selC = colCount;
-        state.endC = colCount;
-        markDirty();
-        renderGrid();
+        applyBulkAxisOp("col", "end", 1);
+      } else if (action === "add-cols-5") {
+        applyBulkAxisOp("col", "end", 5);
+      } else if (action === "add-cols-10") {
+        applyBulkAxisOp("col", "end", 10);
       } else if (action === "insert-col-left") {
-        pushUndoSnapshot();
-        for (const r of rows) r.splice(state.selC, 0, "");
-        markDirty();
-        renderGrid();
+        applyBulkAxisOp("col", "before", maxC - minC + 1);
+      } else if (action === "insert-col-right") {
+        applyBulkAxisOp("col", "after", maxC - minC + 1);
+      } else if (action === "insert-cols-bulk") {
+        openBulkInsertDialog("col");
       } else if (action === "delete-col") {
-        pushUndoSnapshot();
-        if (colCount <= 1) {
-          for (const r of rows) r[0] = "";
-        } else {
-          for (const r of rows) r.splice(state.selC, 1);
-          if (state.selC >= colCount - 1) state.selC = Math.max(0, colCount - 2);
-          state.endC = state.selC;
-        }
-        markDirty();
-        renderGrid();
+        applyBulkAxisOp("col", "delete", maxC - minC + 1);
       } else if (action === "add-sheet" || action === "rename-sheet") {
         const sheetDlg = root.querySelector('[data-wb-sheet-dialog="true"]');
         const sheetDlgForm = root.querySelector('[data-wb-sheet-dlg-form="true"]');
@@ -2409,7 +3405,7 @@ function initSingleWorkbookEditor(root) {
           pushUndoSnapshot();
           if (isAdd) {
             const blankRows = [];
-            for (let r = 0; r < 10; r += 1) blankRows.push(new Array(6).fill(""));
+            for (let r = 0; r < MIN_EXCEL_ROWS; r += 1) blankRows.push(new Array(MIN_EXCEL_COLS).fill(""));
             state.sheets.push({ name: cleanName, rows: blankRows });
             state.activeSheetIdx = state.sheets.length - 1;
             state.selR = 0;
@@ -2502,22 +3498,46 @@ function initSingleWorkbookEditor(root) {
       return;
     }
 
-    // Ctrl+C copies selected cell or range as Excel-compatible TSV
+    // Ctrl+C / Ctrl+X / Ctrl+A / Ctrl+B / Ctrl+I
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "c") {
-      const sh = currentSheet();
+      ev.preventDefault();
+      copySelectionToClipboard();
+      return;
+    }
+    if (canEdit && (ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "x") {
+      ev.preventDefault();
+      copySelectionToClipboard();
+      clearSelectionCells();
+      return;
+    }
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "a") {
+      ev.preventDefault();
+      const shAll = currentSheet();
+      state.selR = 0;
+      state.selC = 0;
+      state.endR = Math.max(0, shAll.rows.length - 1);
+      state.endC = Math.max(0, (shAll.rows[0] ? shAll.rows[0].length : 1) - 1);
+      highlightSelection();
+      return;
+    }
+    if (canEdit && (ev.ctrlKey || ev.metaKey) && (ev.key.toLowerCase() === "b" || ev.key.toLowerCase() === "i")) {
+      ev.preventDefault();
+      const tok = ev.key.toLowerCase() === "b" ? "b" : "i";
+      const shFmt = currentSheet();
       const { minR, maxR, minC, maxC } = getSelectionBounds();
-      const lines = [];
+      pushUndoSnapshot();
       for (let r = minR; r <= maxR; r += 1) {
-        const cols = [];
         for (let c = minC; c <= maxC; c += 1) {
-          cols.push(sh.rows[r] && sh.rows[r][c] !== undefined ? String(sh.rows[r][c]) : "");
+          toggleStyleToken(shFmt, `${r},${c}`, tok);
         }
-        lines.push(cols.join("\t"));
       }
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-        ev.preventDefault();
-        navigator.clipboard.writeText(lines.join("\n")).catch(() => {});
-      }
+      markDirty();
+      renderGrid();
+      return;
+    }
+    if (ev.key === "Escape" && state.ctxMenuEl) {
+      ev.preventDefault();
+      closeContextMenu();
       return;
     }
 
@@ -2532,12 +3552,94 @@ function initSingleWorkbookEditor(root) {
     const colLen = sh.rows[0] ? sh.rows[0].length : 1;
     const { anchorMap } = buildMergeMaps(sh);
     const span = anchorMap.get(`${state.selR},${state.selC}`) || [1, 1];
+    const hasVal = (rr, cc) => Boolean(sh.rows[rr] && sh.rows[rr][cc] !== undefined && String(sh.rows[rr][cc]).trim() !== "");
 
-    if (ev.key === "ArrowDown") {
+    const jumpAxis = (rStart, cStart, dr, dc) => {
+      let nr = rStart;
+      let nc = cStart;
+      const curFilled = hasVal(nr, nc);
+      const nextR = nr + dr;
+      const nextC = nc + dc;
+      if (nextR < 0 || nextR >= rowLen || nextC < 0 || nextC >= colLen) return [nr, nc];
+      if (curFilled && hasVal(nextR, nextC)) {
+        while (nr + dr >= 0 && nr + dr < rowLen && nc + dc >= 0 && nc + dc < colLen && hasVal(nr + dr, nc + dc)) {
+          nr += dr;
+          nc += dc;
+        }
+      } else {
+        nr += dr;
+        nc += dc;
+        while (nr + dr >= 0 && nr + dr < rowLen && nc + dc >= 0 && nc + dc < colLen && !hasVal(nr, nc)) {
+          nr += dr;
+          nc += dc;
+        }
+      }
+      return [nr, nc];
+    };
+
+    if (ev.key === "Tab") {
       ev.preventDefault();
       if (ev.shiftKey) {
+        state.selC = Math.max(0, state.selC - 1);
+      } else {
+        if (canEdit && state.selC + span[1] >= colLen && colLen < MAX_EXCEL_COLS) {
+          shiftSheetAxis(sh, "col", colLen, 5);
+          state.selC = colLen;
+          state.endR = state.selR;
+          state.endC = state.selC;
+          renderGrid(false, true);
+          return;
+        }
+        state.selC = Math.min(colLen - 1, state.selC + span[1]);
+      }
+      state.endR = state.selR;
+      state.endC = state.selC;
+      highlightSelection();
+    } else if (ev.key === "Home") {
+      ev.preventDefault();
+      if (ev.ctrlKey || ev.metaKey) {
+        state.selR = 0;
+        state.selC = 0;
+      } else {
+        state.selC = 0;
+      }
+      if (!ev.shiftKey) {
+        state.endR = state.selR;
+        state.endC = state.selC;
+      }
+      renderGrid(false, true);
+    } else if (ev.key === "End" && (ev.ctrlKey || ev.metaKey)) {
+      ev.preventDefault();
+      const comp = compactSheetForSave(sh);
+      const lastR = Math.max(0, comp.rows.length - 1);
+      const lastC = Math.max(0, (comp.rows[0] ? comp.rows[0].length : 1) - 1);
+      if (ev.shiftKey) {
+        state.endR = lastR;
+        state.endC = lastC;
+      } else {
+        state.selR = lastR;
+        state.selC = lastC;
+        state.endR = lastR;
+        state.endC = lastC;
+      }
+      renderGrid(false, true);
+    } else if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      if (ev.ctrlKey || ev.metaKey) {
+        const [jr] = jumpAxis(ev.shiftKey ? state.endR : state.selR, ev.shiftKey ? state.endC : state.selC, 1, 0);
+        if (ev.shiftKey) state.endR = jr;
+        else { state.selR = jr; state.endR = jr; state.endC = state.selC; }
+      } else if (ev.shiftKey) {
         state.endR = Math.min(rowLen - 1, state.endR + 1);
       } else {
+        if (canEdit && state.selR + span[0] >= rowLen && rowLen < MAX_EXCEL_ROWS) {
+          shiftSheetAxis(sh, "row", rowLen, 20);
+          state.selR = rowLen;
+          state.endR = state.selR;
+          state.endC = state.selC;
+          renderGrid(false, true);
+          return;
+        }
         state.selR = Math.min(rowLen - 1, state.selR + span[0]);
         state.endR = state.selR;
         state.endC = state.selC;
@@ -2549,7 +3651,11 @@ function initSingleWorkbookEditor(root) {
       }
     } else if (ev.key === "ArrowUp") {
       ev.preventDefault();
-      if (ev.shiftKey) {
+      if (ev.ctrlKey || ev.metaKey) {
+        const [jr] = jumpAxis(ev.shiftKey ? state.endR : state.selR, ev.shiftKey ? state.endC : state.selC, -1, 0);
+        if (ev.shiftKey) state.endR = jr;
+        else { state.selR = jr; state.endR = jr; state.endC = state.selC; }
+      } else if (ev.shiftKey) {
         state.endR = Math.max(0, state.endR - 1);
       } else {
         state.selR = Math.max(0, state.selR - 1);
@@ -2563,9 +3669,21 @@ function initSingleWorkbookEditor(root) {
       }
     } else if (ev.key === "ArrowRight") {
       ev.preventDefault();
-      if (ev.shiftKey) {
+      if (ev.ctrlKey || ev.metaKey) {
+        const [, jc] = jumpAxis(ev.shiftKey ? state.endR : state.selR, ev.shiftKey ? state.endC : state.selC, 0, 1);
+        if (ev.shiftKey) state.endC = jc;
+        else { state.selC = jc; state.endR = state.selR; state.endC = jc; }
+      } else if (ev.shiftKey) {
         state.endC = Math.min(colLen - 1, state.endC + 1);
       } else {
+        if (canEdit && state.selC + span[1] >= colLen && colLen < MAX_EXCEL_COLS) {
+          shiftSheetAxis(sh, "col", colLen, 5);
+          state.selC = colLen;
+          state.endR = state.selR;
+          state.endC = state.selC;
+          renderGrid(false, true);
+          return;
+        }
         state.selC = Math.min(colLen - 1, state.selC + span[1]);
         state.endR = state.selR;
         state.endC = state.selC;
@@ -2573,7 +3691,11 @@ function initSingleWorkbookEditor(root) {
       highlightSelection();
     } else if (ev.key === "ArrowLeft") {
       ev.preventDefault();
-      if (ev.shiftKey) {
+      if (ev.ctrlKey || ev.metaKey) {
+        const [, jc] = jumpAxis(ev.shiftKey ? state.endR : state.selR, ev.shiftKey ? state.endC : state.selC, 0, -1);
+        if (ev.shiftKey) state.endC = jc;
+        else { state.selC = jc; state.endR = state.selR; state.endC = jc; }
+      } else if (ev.shiftKey) {
         state.endC = Math.max(0, state.endC - 1);
       } else {
         state.selC = Math.max(0, state.selC - 1);
@@ -2587,26 +3709,7 @@ function initSingleWorkbookEditor(root) {
       startInlineEdit(td, state.selR, state.selC, null);
     } else if ((ev.key === "Delete" || ev.key === "Backspace") && canEdit) {
       ev.preventDefault();
-      const { minR, maxR, minC, maxC } = getSelectionBounds();
-      let anyCleared = false;
-      for (let r = minR; r <= maxR; r += 1) {
-        for (let c = minC; c <= maxC; c += 1) {
-          const ckey = `${r},${c}`;
-          if ((sh.rows[r] && sh.rows[r][c]) || (sh.formulas && sh.formulas[ckey])) {
-            delete sh.formulas[ckey];
-            delete sh.raw_nums[ckey];
-            sh.rows[r][c] = "";
-            anyCleared = true;
-          }
-        }
-      }
-      if (anyCleared) {
-        recalculateWorkbook(state.sheets);
-        markDirty();
-        renderTabs();
-        renderGrid();
-        gridHost.focus({ preventScroll: true });
-      }
+      clearSelectionCells();
     } else if (canEdit && ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
       const td = gridHost.querySelector(`td.wb-cell[data-r="${state.selR}"][data-c="${state.selC}"]`);
       startInlineEdit(td, state.selR, state.selC, "");
@@ -2618,53 +3721,7 @@ function initSingleWorkbookEditor(root) {
     const clip = ev.clipboardData ? ev.clipboardData.getData("text/plain") : "";
     if (!clip) return;
     ev.preventDefault();
-    const sh = currentSheet();
-    const { minR, minC } = getSelectionBounds();
-    const lines = clip.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
-    if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
-
-    while (sh.rows.length < minR + lines.length) {
-      sh.rows.push(new Array(sh.rows[0] ? sh.rows[0].length : 4).fill(""));
-    }
-    let maxNeededCols = sh.rows[0] ? sh.rows[0].length : 4;
-    const splitLines = lines.map((ln) => ln.split("\t"));
-    for (const rowVals of splitLines) {
-      maxNeededCols = Math.max(maxNeededCols, minC + rowVals.length);
-    }
-    for (const r of sh.rows) {
-      while (r.length < maxNeededCols) r.push("");
-    }
-    for (let dr = 0; dr < splitLines.length; dr += 1) {
-      for (let dc = 0; dc < splitLines[dr].length; dc += 1) {
-        const rr = minR + dr;
-        const cc = minC + dc;
-        const ckey = `${rr},${cc}`;
-        const parsedVal = parseUserCellInput(splitLines[dr][dc], sh.num_fmts[ckey] || "");
-        if (parsedVal.isFormula) {
-          delete sh.raw_nums[ckey];
-          sh.rows[rr][cc] = "";
-          sh.formulas[ckey] = parsedVal.formula;
-        } else {
-          delete sh.formulas[ckey];
-          if (parsedVal.rawNum !== null) {
-            sh.raw_nums[ckey] = parsedVal.rawNum;
-            if (parsedVal.fmt) sh.num_fmts[ckey] = parsedVal.fmt;
-          } else {
-            delete sh.raw_nums[ckey];
-          }
-          sh.rows[rr][cc] = parsedVal.text;
-        }
-      }
-    }
-    state.selR = minR;
-    state.selC = minC;
-    state.endR = minR + splitLines.length - 1;
-    state.endC = minC + Math.max(...splitLines.map((l) => l.length)) - 1;
-    recalculateWorkbook(state.sheets);
-    markDirty();
-    renderTabs();
-    renderGrid();
-    gridHost.focus({ preventScroll: true });
+    pasteTextAtSelection(clip, false);
   });
 
   if (saveForm && hiddenJson) {
@@ -3181,13 +4238,19 @@ export function mountMoaWorkbookEditor(hostEl, opts) {
     ]);
 
     addGroup([
-      buildMenuDetails("행·열 ▾", "행/열 삽입·삭제", [
-        { label: "맨 아래 행 추가", action: "add-row" },
-        { label: "현재 위에 행 삽입", action: "insert-row-above" },
+      buildMenuDetails("행·열 ▾", "행/열 삽입·삭제 (선택 개수만큼 일괄 적용)", [
+        { label: "위에 행 삽입 (선택 개수)", action: "insert-row-above" },
+        { label: "아래에 행 삽입 (선택 개수)", action: "insert-row-below" },
+        { label: "맨 아래 +10행 추가", action: "add-rows-10" },
+        { label: "맨 아래 +50행 추가", action: "add-rows-50" },
+        { label: "여러 행 삽입 (개수 지정)…", action: "insert-rows-bulk" },
         { label: "선택 행 삭제", action: "delete-row", cls: "wb-pop-item wb-pop-item--danger" },
         { sep: true },
-        { label: "맨 오른쪽 열 추가", action: "add-col" },
-        { label: "현재 왼쪽에 열 삽입", action: "insert-col-left" },
+        { label: "왼쪽에 열 삽입 (선택 개수)", action: "insert-col-left" },
+        { label: "오른쪽에 열 삽입 (선택 개수)", action: "insert-col-right" },
+        { label: "맨 오른쪽 +5열 추가", action: "add-cols-5" },
+        { label: "맨 오른쪽 +10열 추가", action: "add-cols-10" },
+        { label: "여러 열 삽입 (개수 지정)…", action: "insert-cols-bulk" },
         { label: "선택 열 삭제", action: "delete-col", cls: "wb-pop-item wb-pop-item--danger" },
       ], false),
       buildMenuDetails("틀고정 ▾", "틀 고정", [
@@ -3416,6 +4479,66 @@ export function mountMoaWorkbookEditor(hostEl, opts) {
     fxFoot.appendChild(fxClose);
     fxDlg.appendChild(fxFoot);
     root.appendChild(fxDlg);
+
+    const bulkDlg = buildMoaEl("dialog", "modal modal--form");
+    bulkDlg.setAttribute("data-wb-bulk-dialog", "true");
+    const bHead = buildMoaEl("div", "modal__head");
+    const bTitle = buildMoaEl("h3", "modal__title", "여러 행 한꺼번에 추가 · 삽입");
+    bTitle.setAttribute("data-wb-bulk-title", "true");
+    const bX = buildMoaEl("button", "btn btn--icon", "✕");
+    bX.type = "button";
+    bX.setAttribute("aria-label", "닫기");
+    bX.addEventListener("click", () => bulkDlg.close());
+    bHead.appendChild(bTitle);
+    bHead.appendChild(bX);
+    bulkDlg.appendChild(bHead);
+
+    const bForm = buildMoaEl("form", "form");
+    bForm.method = "dialog";
+    bForm.setAttribute("data-wb-bulk-form", "true");
+    const bBody = buildMoaEl("div", "modal__body");
+
+    const fPos = buildMoaEl("div", "field");
+    fPos.appendChild(buildMoaEl("label", "field__label", "삽입 위치"));
+    const pSel = document.createElement("select");
+    pSel.setAttribute("data-wb-bulk-pos", "true");
+    [
+      ["before", "현재 선택 앞에 삽입"],
+      ["after", "현재 선택 뒤에 삽입"],
+      ["end", "시트 맨 끝에 추가"],
+    ].forEach(([val, txt]) => {
+      const o = document.createElement("option");
+      o.value = val;
+      o.textContent = txt;
+      pSel.appendChild(o);
+    });
+    fPos.appendChild(pSel);
+    bBody.appendChild(fPos);
+
+    const fCnt = buildMoaEl("div", "field");
+    fCnt.appendChild(buildMoaEl("label", "field__label", "추가할 개수"));
+    const cInp = document.createElement("input");
+    cInp.type = "number";
+    cInp.min = "1";
+    cInp.max = "1000";
+    cInp.value = "20";
+    cInp.required = true;
+    cInp.setAttribute("data-wb-bulk-count", "true");
+    fCnt.appendChild(cInp);
+    bBody.appendChild(fCnt);
+    bForm.appendChild(bBody);
+
+    const bFoot = buildMoaEl("div", "modal__foot");
+    const bClose = buildMoaEl("button", "btn btn--quiet", "닫기");
+    bClose.type = "button";
+    bClose.addEventListener("click", () => bulkDlg.close());
+    const bOk = buildMoaEl("button", "btn", "추가하기");
+    bOk.type = "submit";
+    bFoot.appendChild(bClose);
+    bFoot.appendChild(bOk);
+    bForm.appendChild(bFoot);
+    bulkDlg.appendChild(bForm);
+    root.appendChild(bulkDlg);
   }
 
   hostEl.appendChild(root);

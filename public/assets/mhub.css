@@ -69,7 +69,7 @@ body[data-service="hub"] .main {
 
 body[data-service="hub"] .shell-tools {
   margin: 0;
-  height: 38px;
+  height: 44px;
 }
 
 body[data-service="hub"] .mhub-drawer__body {
@@ -80,7 +80,7 @@ body[data-service="hub"] .mhub-drawer__body {
 .mhub-grid {
   display: grid;
   grid-template-columns: 300px minmax(0, 1fr) 310px;
-  height: calc(100dvh - 72px);
+  height: calc(100dvh - 78px);
   min-height: 540px;
   border: 1px solid var(--line);
   border-radius: var(--r-card, 14px);

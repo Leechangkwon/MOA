@@ -914,8 +914,8 @@ pub async fn put_atlas_asset_workbook(
     }
 
     let raw_json_str = body.workbook.to_string();
-    if raw_json_str.len() > 4 * 1024 * 1024 {
-        return json_err(StatusCode::PAYLOAD_TOO_LARGE, "워크북 크기가 4MB를 초과했습니다");
+    if raw_json_str.len() > 8 * 1024 * 1024 {
+        return json_err(StatusCode::PAYLOAD_TOO_LARGE, "워크북 크기가 8MB를 초과했습니다");
     }
     let Some(sheets) = body.workbook.get("sheets").and_then(|v| v.as_array()) else {
         return json_err(StatusCode::BAD_REQUEST, "workbook.sheets 배열이 필요합니다");
@@ -977,14 +977,14 @@ pub async fn put_atlas_asset_workbook(
             .and_then(|v| v.as_array())
             .cloned()
             .unwrap_or_default();
-        if rows_arr.len() > 2000 {
-            return json_err(StatusCode::BAD_REQUEST, "시트당 최대 2,000행까지 저장할 수 있습니다");
+        if rows_arr.len() > 5000 {
+            return json_err(StatusCode::BAD_REQUEST, "시트당 최대 5,000행까지 저장할 수 있습니다");
         }
         let mut matrix: Vec<Vec<String>> = Vec::with_capacity(rows_arr.len());
         for rv in &rows_arr {
             if let Some(ca) = rv.as_array() {
-                if ca.len() > 100 {
-                    return json_err(StatusCode::BAD_REQUEST, "시트당 최대 100열까지 저장할 수 있습니다");
+                if ca.len() > 200 {
+                    return json_err(StatusCode::BAD_REQUEST, "시트당 최대 200열까지 저장할 수 있습니다");
                 }
                 matrix.push(
                     ca.iter()

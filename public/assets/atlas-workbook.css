@@ -529,6 +529,108 @@
     var(--rng-l, 0 0 0 transparent),
     var(--rng-r, 0 0 0 transparent);
 }
+
+.wb-cell--fill-preview {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--primary);
+}
+
+.wb-row-hdr,
+.wb-col-hdr,
+.wb-corner {
+  cursor: pointer;
+}
+
+.wb-row-hdr--active,
+.wb-col-hdr--active {
+  background: var(--accent-soft);
+  color: var(--primary);
+  font-weight: 700;
+}
+
+/* Excel-style bottom-right drag fill handle */
+.wb-fill-handle {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  width: 9px;
+  height: 9px;
+  background: var(--primary);
+  border: 1.5px solid var(--surface);
+  border-radius: 1px;
+  cursor: crosshair;
+  z-index: 8;
+}
+
+/* Zero-inline-style right-click Excel context menu anchored inside clicked cell/header */
+.wb-ctx-menu {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 2px);
+  min-width: 210px;
+  z-index: 310;
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.wb-ctx-menu--up {
+  top: auto;
+  bottom: calc(100% + 2px);
+}
+
+.wb-ctx-menu--right {
+  left: auto;
+  right: 0;
+}
+
+/* Google Sheets-style quick expand footer bar inside grid viewport */
+.wb-expand-bar {
+  position: sticky;
+  left: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--surface-2);
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--fg-2);
+}
+
+.wb-expand-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wb-expand-input {
+  width: 64px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+  text-align: center;
+}
+
+.wb-expand-meta {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--muted);
+}
 .wb-cell--range-top { --rng-t: inset 0 2px 0 0 var(--primary); }
 .wb-cell--range-bottom { --rng-b: inset 0 -2px 0 0 var(--primary); }
 .wb-cell--range-left { --rng-l: inset 2px 0 0 0 var(--primary); }
@@ -847,13 +949,13 @@
     border-radius: 10px;
   }
   body.atlas-sheet-focus .wb-grid-viewport {
-    height: calc(100dvh - 298px);
+    height: calc(100dvh - 318px);
     max-height: none;
     min-height: 360px;
     border-radius: 10px;
   }
   body.atlas-sheet-focus .wb-doc-textarea {
-    height: calc(100dvh - 216px);
+    height: calc(100dvh - 222px);
     min-height: 380px;
     border-radius: 10px;
   }

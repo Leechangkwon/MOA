@@ -20,7 +20,7 @@ body[data-service="atlas"] .main {
 
 body[data-service="atlas"] .shell-tools {
   margin: 0;
-  height: 38px;
+  height: 44px;
 }
 
 .atlas-app {
@@ -490,7 +490,7 @@ body[data-service="atlas"] .shell-tools {
 /* Google Sheets-style full-bleed editor canvas on desktop >= 721px (zero dead padding / no duplicate headers) */
 @media (min-width: 721px) {
   body.atlas-sheet-focus .main {
-    padding: 6px 12px 10px;
+    padding: 8px 12px 10px;
     gap: 6px;
   }
   body.atlas-sheet-focus .atlas-app {
@@ -521,7 +521,7 @@ body[data-service="atlas"] .shell-tools {
 }
 
 @media (max-width: 959.98px) {
-  .atlas-desktop-only {
+  .atlas-app .atlas-desktop-only {
     display: none;
   }
 }
