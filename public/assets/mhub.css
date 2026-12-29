@@ -344,7 +344,18 @@ body[data-service="hub"] .usage-guide-launch {
 
 .mhub-dec-card--confirmed {
   border-left: 4px solid var(--mhub-ok-fg);
-  opacity: 0.9;
+  opacity: 0.88;
+}
+
+.mhub-dec-card--resolved {
+  border-left: 4px solid var(--line);
+  opacity: 0.72;
+}
+
+.mhub-pill--resolved {
+  background: var(--surface-2);
+  color: var(--muted);
+  border: 1px solid var(--line);
 }
 
 .mhub-dec-card__top {

@@ -1083,10 +1083,15 @@
         const card = el("article", "mhub-dec-card mhub-dec-card--" + (d.status || "pending"));
         const top = el("div", "mhub-dec-card__top");
         const badges = el("div", "mhub-dec-card__badges");
-        const stLabel = d.status === "overdue" ? "마감 경과" : (d.status === "confirmed" ? "컨펌됨" : "결정 필요");
+        const stLabel =
+          d.status === "overdue"
+            ? "마감 경과"
+            : (d.status === "confirmed"
+              ? "컨펌됨"
+              : (d.status === "resolved" ? "정리됨" : "결정 필요"));
         badges.appendChild(el("span", "mhub-pill mhub-pill--" + (d.status || "pending"), stLabel));
         badges.appendChild(el("span", "mhub-pill mhub-pill--neutral", d.room_name));
-        if ((d.repeat_count || 1) > 1) {
+        if ((d.repeat_count || 1) > 1 && (d.status === "overdue" || d.status === "pending")) {
           badges.appendChild(el("span", "mhub-pill mhub-pill--warn", d.repeat_count + "회 반복 보고"));
         }
         top.appendChild(badges);
@@ -1099,18 +1104,25 @@
         }
 
         const factsRow = el("div", "mhub-dec-card__facts");
-        if (Array.isArray(d.amounts) && d.amounts.length > 0) {
-          factsRow.appendChild(el("span", "mhub-fact-tag mhub-fact-tag--money", "금액: " + d.amounts.join(" · ")));
+        if (d.total_amount_label) {
+          factsRow.appendChild(el("span", "mhub-fact-tag mhub-fact-tag--money", d.total_amount_label));
+        } else if (Array.isArray(d.amounts) && d.amounts.length > 0) {
+          factsRow.appendChild(el("span", "mhub-fact-tag mhub-fact-tag--money", d.amounts.slice(0, 2).join(" · ")));
         }
-        if (d.deadline_text) {
-          factsRow.appendChild(el("span", "mhub-fact-tag", d.deadline_text));
+        if (d.deadline_short || d.deadline_text) {
+          factsRow.appendChild(el("span", "mhub-fact-tag", "마감: " + (d.deadline_short || d.deadline_text)));
+        }
+        if (d.recommendation) {
+          factsRow.appendChild(el("span", "mhub-fact-tag mhub-fact-tag--ok", "권고: " + d.recommendation));
+        } else if (d.options_brief) {
+          factsRow.appendChild(el("span", "mhub-fact-tag", "선택: " + d.options_brief));
         }
         if (d.confirmed_note) {
-          factsRow.appendChild(el("span", "mhub-fact-tag mhub-fact-tag--ok", "확인: " + d.confirmed_note));
+          factsRow.appendChild(el("span", "mhub-fact-tag mhub-fact-tag--ok", d.confirmed_note));
         }
         if (factsRow.childNodes.length > 0) card.appendChild(factsRow);
 
-        if (d.status !== "confirmed" && Array.isArray(d.missing_info) && d.missing_info.length > 0) {
+        if ((d.status === "overdue" || d.status === "pending") && Array.isArray(d.missing_info) && d.missing_info.length > 0) {
           const missRow = el("div", "mhub-miss-row");
           missRow.appendChild(el("span", "mhub-miss-label", "보강 포인트:"));
           d.missing_info.forEach(function (mi) {

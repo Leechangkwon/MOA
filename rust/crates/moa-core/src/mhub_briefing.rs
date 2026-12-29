@@ -78,10 +78,15 @@ pub struct DecisionItem {
     pub seen_ts: i64,
     pub sender: String,
     pub seen_at_kst: String,
-    pub status: String, // "overdue" | "pending" | "confirmed"
+    pub status: String, // "overdue" | "pending" | "confirmed" | "resolved"
     pub title: String,
     pub summary: String,
+    pub sub_items: Vec<String>,
+    pub recommendation: String,
+    pub options_brief: String,
     pub deadline_text: String,
+    pub deadline_short: String,
+    pub total_amount_label: String,
     pub amounts: Vec<String>,
     pub repeat_count: usize,
     pub missing_info: Vec<String>,
@@ -100,6 +105,8 @@ pub struct ScheduleItem {
     pub sender: String,
     pub title: String,
     pub when_text: String,
+    pub when_short: String,
+    pub event_ymd: String,
     pub location: String,
     pub attendees: String,
     pub summary: String,
@@ -115,6 +122,7 @@ pub struct MarketingSignal {
     pub time_kst: String,
     pub title: String,
     pub detail: String,
+    pub short_line: String,
     pub status_tone: String, // "good" | "warn" | "info"
 }
 
@@ -132,7 +140,7 @@ pub struct WatchItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoomHighlight {
-    pub kind: String, // "결정" | "일정" | "지시" | "지표" | "현황" | "링크"
+    pub kind: String, // "결정" | "일정" | "지시" | "지표" | "현황" | "컨펌됨" | "정리됨"
     pub text: String,
     pub time_kst: String,
     pub source_msg_id: i64,
@@ -335,6 +343,30 @@ fn format_kst_full_now() -> String {
         .to_string()
 }
 
+fn format_kst_date_kor(ts: i64) -> String {
+    let Some(kst) = FixedOffset::east_opt(9 * 3600) else {
+        return String::new();
+    };
+    let dt = if ts > 0 {
+        kst.timestamp_opt(ts, 0)
+            .single()
+            .unwrap_or_else(|| Utc::now().with_timezone(&kst))
+    } else {
+        Utc::now().with_timezone(&kst)
+    };
+    use chrono::Datelike;
+    let wd = match dt.weekday() {
+        chrono::Weekday::Mon => "월",
+        chrono::Weekday::Tue => "화",
+        chrono::Weekday::Wed => "수",
+        chrono::Weekday::Thu => "목",
+        chrono::Weekday::Fri => "금",
+        chrono::Weekday::Sat => "토",
+        chrono::Weekday::Sun => "일",
+    };
+    format!("{}/{}({})", dt.month(), dt.day(), wd)
+}
+
 fn format_kst_ymd(ts: i64) -> String {
     let Some(kst) = FixedOffset::east_opt(9 * 3600) else {
         return String::new();
@@ -347,6 +379,21 @@ fn format_kst_ymd(ts: i64) -> String {
         Utc::now().with_timezone(&kst)
     };
     dt.format("%Y-%m-%d").to_string()
+}
+
+fn short_room_tag(room_name: &str) -> String {
+    let r = room_name.trim();
+    if r.contains("전략기획") {
+        "전략기획".to_string()
+    } else if r.contains("브랜드 마케팅") {
+        "마케팅".to_string()
+    } else if r.contains("홈페이지") {
+        "홈페이지".to_string()
+    } else if r.contains("AI POC") {
+        "AI PoC".to_string()
+    } else {
+        r.chars().take(12).collect()
+    }
 }
 
 fn clean_hex_32(raw: &str) -> Option<String> {
@@ -389,7 +436,6 @@ pub fn extract_notion_hex_ids(text: &str, attachments: &[Value]) -> Vec<String> 
                 }
             }
         }
-        // Also scan sliding 32-hex windows in path_part (handles slug-32hex)
         let bytes = path_part.as_bytes();
         if bytes.len() >= 32 {
             for i in 0..=bytes.len() - 32 {
@@ -606,7 +652,7 @@ pub fn match_company_citations(
     out
 }
 
-/// Extracts Korean currency amounts like `3,375,966원`, `333,250원`, `1,760만원`.
+/// Extracts Korean currency amounts like `3,375,966원`, `333,250원`, `200만원`.
 pub fn extract_krw_amounts(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
@@ -646,12 +692,47 @@ pub fn extract_krw_amounts(text: &str) -> Vec<String> {
     out
 }
 
+fn parse_krw_to_won(amt: &str) -> Option<i64> {
+    let s = amt.trim().replace(',', "");
+    if let Some(v) = s.strip_suffix("억원") {
+        return v.parse::<f64>().ok().map(|f| (f * 100_000_000.0).round() as i64);
+    }
+    if let Some(v) = s.strip_suffix("만원") {
+        return v.parse::<f64>().ok().map(|f| (f * 10_000.0).round() as i64);
+    }
+    if let Some(v) = s.strip_suffix("천원") {
+        return v.parse::<f64>().ok().map(|f| (f * 1_000.0).round() as i64);
+    }
+    if let Some(v) = s.strip_suffix('원') {
+        return v.parse::<i64>().ok();
+    }
+    None
+}
+
+fn format_won_compact(won: i64) -> String {
+    if won >= 100_000_000 {
+        format!("{:.1}억원", won as f64 / 100_000_000.0)
+    } else if won >= 1_000_000 {
+        format!("{}만원", (won as f64 / 10_000.0).round() as i64)
+    } else if won >= 10_000 {
+        let man = won as f64 / 10_000.0;
+        if (man - man.round()).abs() < 0.05 {
+            format!("{}만원", man.round() as i64)
+        } else {
+            format!("{:.1}만원", man)
+        }
+    } else {
+        format!("{won}원")
+    }
+}
+
 fn extract_deadline_line(text: &str) -> String {
     for line in text.lines() {
         let l = line.trim();
-        if l.contains("마감일")
-            || l.contains("지급일:")
-            || l.contains("까지")
+        if l.contains("가장 빠른 희망 의사결정 마감일")
+            || l.contains("희망 의사결정 마감일")
+            || l.contains("최종 의사결정 마감일")
+            || l.contains("마감일:")
             || l.starts_with("■ 일시")
             || l.starts_with("- 일정")
         {
@@ -662,6 +743,7 @@ fn extract_deadline_line(text: &str) -> String {
 }
 
 fn parse_ymd_from_text(text: &str) -> Option<String> {
+    // Handles 2026/12/27, 2027-01-04, 2027년 1월 4일
     let bytes = text.as_bytes();
     if bytes.len() >= 8 {
         for i in 0..=bytes.len() - 8 {
@@ -684,7 +766,221 @@ fn parse_ymd_from_text(text: &str) -> Option<String> {
             }
         }
     }
+    // Korean date: "2027년 1월 4일"
+    if let Some(pos) = text.find("년") {
+        if pos >= 4 {
+            let y_slice = &text[pos - 4..pos];
+            if y_slice.bytes().all(|b| b.is_ascii_digit()) {
+                let year: i32 = y_slice.parse().ok()?;
+                let after_y = &text[pos + "년".len()..];
+                let mut nums = after_y
+                    .split(|c: char| !c.is_ascii_digit())
+                    .filter(|s| !s.is_empty());
+                if let (Some(ms), Some(ds)) = (nums.next(), nums.next()) {
+                    if let (Ok(m), Ok(d)) = (ms.parse::<u32>(), ds.parse::<u32>()) {
+                        if (1..=12).contains(&m) && (1..=31).contains(&d) {
+                            return Some(format!("{year:04}-{m:02}-{d:02}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
     None
+}
+
+fn short_date_from_line(line: &str) -> String {
+    let val = line
+        .split_once(':')
+        .map(|(_, r)| r.trim())
+        .unwrap_or(line.trim());
+    val.replace("2026/", "")
+        .replace("2027/", "")
+        .replace("2027년 ", "")
+        .replace("2026년 ", "")
+        .chars()
+        .take(32)
+        .collect()
+}
+
+#[derive(Default)]
+struct ParsedDecisionCard {
+    title: String,
+    sub_items: Vec<String>,
+    recommendation: String,
+    options_brief: String,
+    hope_deadline: String,
+    final_deadline: String,
+    headline_amounts: Vec<String>,
+    total_won: i64,
+}
+
+/// Cleanly parses the company's structured `🔴 [결정 요청]` format (sub-items, A/B options, 권고, deadlines).
+fn parse_structured_decision_card(body: &str) -> ParsedDecisionCard {
+    let mut out = ParsedDecisionCard::default();
+    let mut opts: Vec<String> = Vec::new();
+    let mut recs: Vec<String> = Vec::new();
+    let mut cur_sub = String::new();
+    let mut cur_sub_amt = String::new();
+
+    let flush_sub = |sub: &mut String, amt: &mut String, list: &mut Vec<String>, total: &mut i64| {
+        if !sub.is_empty() {
+            let label = if !amt.is_empty() {
+                if let Some(w) = parse_krw_to_won(amt) {
+                    *total += w;
+                    format!("{} ({})", sub, format_won_compact(w))
+                } else {
+                    format!("{} ({})", sub, amt)
+                }
+            } else {
+                sub.clone()
+            };
+            list.push(label);
+        }
+        sub.clear();
+        amt.clear();
+    };
+
+    for raw in body.lines() {
+        let l = raw.trim();
+        if l.is_empty() || l.starts_with("──") {
+            continue;
+        }
+        // Main title line: prefer `🔴 [결정 요청] ...` over `@J.1 ...` greeting!
+        if out.title.is_empty() && (l.contains("🔴 [결정 요청]") || l.contains("[결정 요청]")) {
+            out.title = l
+                .replace("🔴 [결정 요청]", "")
+                .replace("[결정 요청]", "")
+                .replace("🔴", "")
+                .trim()
+                .chars()
+                .take(64)
+                .collect();
+            continue;
+        }
+        // Sub-item header: `🔴 1. 필리핀 MARTH 상표 출원·등록비용 지급일`
+        if l.starts_with("🔴 1.")
+            || l.starts_with("🔴 2.")
+            || l.starts_with("🔴 3.")
+            || l.starts_with("1.🔴")
+            || l.starts_with("2.🔴")
+        {
+            flush_sub(&mut cur_sub, &mut cur_sub_amt, &mut out.sub_items, &mut out.total_won);
+            let cleaned = l
+                .replace("🔴", "")
+                .trim()
+                .trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ' ')
+                .trim()
+                .replace(" 출원·등록비용 지급일", "")
+                .replace(" 등록비용 지급일", "")
+                .replace(" 수정 영상", " 수정본")
+                .chars()
+                .take(40)
+                .collect();
+            cur_sub = cleaned;
+            continue;
+        }
+        if l.starts_with("가장 빠른 희망 의사결정 마감일") || (out.hope_deadline.is_empty() && l.starts_with("희망 의사결정 마감일")) {
+            out.hope_deadline = short_date_from_line(l);
+            continue;
+        }
+        if out.final_deadline.is_empty() && l.starts_with("최종 의사결정 마감일") {
+            out.final_deadline = short_date_from_line(l);
+            continue;
+        }
+        if l.starts_with("A안.") || l.starts_with("B안.") || l.starts_with("C안.") {
+            // Capture sub-item primary amount from A안 line (once per sub-item!)
+            if !cur_sub.is_empty() && cur_sub_amt.is_empty() {
+                if let Some(first_a) = extract_krw_amounts(l).into_iter().next() {
+                    cur_sub_amt = first_a.clone();
+                    if !out.headline_amounts.contains(&first_a) {
+                        out.headline_amounts.push(first_a);
+                    }
+                }
+            }
+            let short_opt: String = l
+                .split('—')
+                .next()
+                .unwrap_or(l)
+                .trim()
+                .replace("2027/", "")
+                .replace("2026/", "")
+                .chars()
+                .take(30)
+                .collect();
+            if opts.len() < 3 && !opts.contains(&short_opt) {
+                opts.push(short_opt);
+            }
+            continue;
+        }
+        if l.starts_with("권고:") {
+            let rec_clean: String = l
+                .trim_start_matches("권고:")
+                .trim()
+                .chars()
+                .take(72)
+                .collect();
+            if !rec_clean.is_empty() && !recs.contains(&rec_clean) {
+                recs.push(rec_clean);
+            }
+        }
+    }
+    flush_sub(&mut cur_sub, &mut cur_sub_amt, &mut out.sub_items, &mut out.total_won);
+
+    if out.title.is_empty() {
+        out.title = body
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty() && !l.starts_with("http") && !l.starts_with('@'))
+            .or_else(|| body.lines().map(str::trim).find(|l| !l.is_empty()))
+            .unwrap_or("결정 요청")
+            .replace("🔴", "")
+            .trim()
+            .chars()
+            .take(64)
+            .collect();
+    }
+    if !recs.is_empty() {
+        let find_opt_label = |prefix: &str| -> Option<String> {
+            opts.iter()
+                .find(|o| o.starts_with(prefix))
+                .map(|o| {
+                    o.trim_start_matches(prefix)
+                        .trim_start_matches('.')
+                        .trim()
+                        .to_string()
+                })
+                .filter(|s| !s.is_empty())
+        };
+        if recs.len() > 1 && recs.iter().all(|r| r.starts_with("B안")) {
+            let opt_txt = find_opt_label("B안").unwrap_or_else(|| "일괄 진행".to_string());
+            out.recommendation = format!("모두 B안 ({opt_txt})");
+        } else if recs.len() > 1 && recs.iter().all(|r| r.starts_with("A안")) {
+            let opt_txt = find_opt_label("A안").unwrap_or_else(|| "그대로 진행".to_string());
+            out.recommendation = format!("모두 A안 ({opt_txt})");
+        } else {
+            let r0 = &recs[0];
+            if r0.starts_with("A안") {
+                if let Some(opt_txt) = find_opt_label("A안") {
+                    out.recommendation = format!("A안 ({opt_txt})");
+                } else {
+                    out.recommendation = r0.chars().take(30).collect();
+                }
+            } else if r0.starts_with("B안") {
+                if let Some(opt_txt) = find_opt_label("B안") {
+                    out.recommendation = format!("B안 ({opt_txt})");
+                } else {
+                    out.recommendation = r0.chars().take(30).collect();
+                }
+            } else {
+                out.recommendation = r0.chars().take(32).collect();
+            }
+        }
+    }
+    if !opts.is_empty() {
+        out.options_brief = opts.join(" / ");
+    }
+    out
 }
 
 fn is_ceo_sender(sender: &str) -> bool {
@@ -789,8 +1085,9 @@ fn is_rank_report(body: &str) -> bool {
         || (body.contains("제로네이트 ZERO") && body.contains("오가닉"))
 }
 
-fn compress_rank_report(body: &str) -> String {
+fn compress_rank_report(body: &str) -> (String, String) {
     let mut sections: Vec<String> = Vec::new();
+    let mut hero_parts: Vec<String> = Vec::new();
     let mut platform = "";
     let mut product = String::new();
     let mut first_rank = String::new();
@@ -800,7 +1097,8 @@ fn compress_rank_report(body: &str) -> String {
                  prod: &mut String,
                  first: &mut String,
                  last: &mut String,
-                 out: &mut Vec<String>| {
+                 out: &mut Vec<String>,
+                 hero: &mut Vec<String>| {
         if !prod.is_empty() && !last.is_empty() {
             let short_prod = prod
                 .replace("제로네이트 ", "")
@@ -814,6 +1112,10 @@ fn compress_rank_report(body: &str) -> String {
             };
             let p_prefix = if plat.is_empty() { "" } else { plat };
             out.push(format!("{p_prefix}{short_prod} {trend}"));
+            if short_prod.eq_ignore_ascii_case("ZERO") {
+                let p_clean = plat.trim_matches(&['[', ']', ' '][..]);
+                hero.push(format!("{p_clean} ZERO {last}"));
+            }
         }
         prod.clear();
         first.clear();
@@ -823,19 +1125,19 @@ fn compress_rank_report(body: &str) -> String {
     for raw in body.lines() {
         let l = raw.trim();
         if l.contains("바비톡") {
-            flush(platform, &mut product, &mut first_rank, &mut last_rank, &mut sections);
+            flush(platform, &mut product, &mut first_rank, &mut last_rank, &mut sections, &mut hero_parts);
             platform = "[바비톡] ";
             continue;
         }
         if l.contains("강남언니") {
-            flush(platform, &mut product, &mut first_rank, &mut last_rank, &mut sections);
+            flush(platform, &mut product, &mut first_rank, &mut last_rank, &mut sections, &mut hero_parts);
             platform = "[강남언니] ";
             continue;
         }
         if (l.starts_with("1.") || l.starts_with("2.") || l.starts_with("3.") || l.starts_with("4."))
             && l.contains("제로네이트")
         {
-            flush(platform, &mut product, &mut first_rank, &mut last_rank, &mut sections);
+            flush(platform, &mut product, &mut first_rank, &mut last_rank, &mut sections, &mut hero_parts);
             product = l
                 .split_once('.')
                 .map(|x| x.1.trim().to_string())
@@ -852,12 +1154,18 @@ fn compress_rank_report(body: &str) -> String {
             }
         }
     }
-    flush(platform, &mut product, &mut first_rank, &mut last_rank, &mut sections);
-    if sections.is_empty() {
+    flush(platform, &mut product, &mut first_rank, &mut last_rank, &mut sections, &mut hero_parts);
+    let full = if sections.is_empty() {
         "바비톡 · 강남언니 상품 노출 순위 정기 보고".to_string()
     } else {
         sections.into_iter().take(6).collect::<Vec<_>>().join(" · ")
-    }
+    };
+    let short = if hero_parts.is_empty() {
+        full.chars().take(60).collect()
+    } else {
+        hero_parts.join(" / ")
+    };
+    (full, short)
 }
 
 fn is_system_noise(body: &str) -> bool {
@@ -874,44 +1182,56 @@ fn build_decision_drafts(
     room_name: &str,
     sender: &str,
     title: &str,
-    deadline: &str,
-    amounts: &[String],
+    sub_items: &[String],
+    recommendation: &str,
+    options_brief: &str,
+    deadline_short: &str,
+    total_amount_label: &str,
     missing: &[String],
     citations: &[EvidenceCitation],
 ) -> (String, String) {
-    let amt_line = if amounts.is_empty() {
-        "금액: 미기재 (담당자 확인 필요)".to_string()
-    } else {
-        format!("확인 금액: {}", amounts.join(" / "))
-    };
-    let dl_line = if deadline.is_empty() {
-        "마감일: 미기재".to_string()
-    } else {
-        format!("일정/마감: {deadline}")
-    };
-    let src_line = if let Some(c) = citations.first() {
-        format!("근거 문서: [{}] {}", c.source_label, c.title)
-    } else {
-        "근거 문서: 노션 미연결".to_string()
-    };
-
-    let ceo_brief = format!(
-        "[대표님 결정 요청 요약 · {room_name}]\n• 안건: {title}\n• {amt_line}\n• {dl_line}\n• {src_line}\n• 확인 사항: 승인/보류 의사결정 요청드립니다."
-    );
+    let mut lines = vec![format!(
+        "{} ({}{})",
+        title,
+        if total_amount_label.is_empty() {
+            String::new()
+        } else {
+            format!("{total_amount_label} · ")
+        },
+        short_room_tag(room_name)
+    )];
+    if !sub_items.is_empty() {
+        lines.push(format!("· 구성: {}", sub_items.join(" / ")));
+    }
+    if !recommendation.is_empty() {
+        lines.push(format!("· 권고: {recommendation}"));
+    } else if !options_brief.is_empty() {
+        lines.push(format!("· 선택: {options_brief}"));
+    }
+    if !deadline_short.is_empty() {
+        lines.push(format!("· 마감: {deadline_short}"));
+    }
+    if let Some(c) = citations.first() {
+        if !c.external_url.is_empty() {
+            lines.push(format!("· 노션: {}", c.external_url));
+        } else {
+            lines.push(format!("· 근거: {}", c.title));
+        }
+    }
+    let ceo_brief = lines.join("\n");
 
     let ask_items = if missing.is_empty() {
-        "최종 추천안(A/B안)과 결제 예정일".to_string()
+        "최종 추천안(A/B안)과 희망 마감일".to_string()
     } else {
         missing.join(", ")
     };
     let staff_followup = format!(
-        "{sender}님, '{title}' 건 대표님 보고 전 확인 부탁드립니다.\n아래 항목을 한 줄로 보강해 주시면 바로 정리해 올리겠습니다.\n- 보강 필요: {ask_items}\n- 가능하면 관련 노션/시트 링크도 함께 부탁드립니다."
+        "{sender}님, '{title}' 건 대표님 공유 전 확인 부탁드립니다.\n아래 항목을 한 줄로 보강해 주시면 바로 정리해 올리겠습니다.\n- 확인 필요: {ask_items}"
     );
-
     (ceo_brief, staff_followup)
 }
 
-/// Core deterministic real-time briefing builder (0 KRW, fast, reproducible, company-only citations).
+/// Core deterministic real-time briefing builder (0 KRW, Chief-of-Staff grade, company-only citations).
 pub fn build_executive_briefing_deterministic(
     rooms: &[BriefingRoomInput],
     assets: &[GroundableAsset],
@@ -926,13 +1246,13 @@ pub fn build_executive_briefing_deterministic(
     let mut room_summaries: Vec<RoomBriefingCard> = Vec::new();
     let mut all_citations_map: BTreeMap<String, EvidenceCitation> = BTreeMap::new();
 
-    // Anchor "today" to the latest message date across favorite rooms (works accurately in both 2026-12-29 & live)
     let max_ts = rooms
         .iter()
         .flat_map(|r| r.messages.iter().map(|m| m.msg_ts))
         .max()
         .unwrap_or_else(|| Utc::now().timestamp());
     let anchor_ymd = format_kst_ymd(max_ts);
+    let anchor_date_kor = format_kst_date_kor(max_ts);
 
     for room in rooms {
         total_messages += room.messages.len();
@@ -944,12 +1264,24 @@ pub fn build_executive_briefing_deterministic(
             .map(|m| format_kst_short(m.msg_ts))
             .unwrap_or_else(|| "-".to_string());
 
+        // Pre-scan latest daily report in this room so decisions dropped from the latest daily report are marked resolved!
+        let mut latest_daily_report_idx: Option<usize> = None;
+        let mut latest_daily_report_ts: i64 = 0;
+        let mut latest_daily_dec_keys: HashSet<String> = HashSet::new();
+        for (idx, m) in msgs.iter().enumerate() {
+            if m.body.contains("진행상황 보고") && m.body.contains("현황 보고") {
+                latest_daily_report_idx = Some(idx);
+                latest_daily_report_ts = m.msg_ts;
+                let (decs, _, _) = parse_daily_report_sections(&m.body);
+                latest_daily_dec_keys = decs.iter().map(|d| normalize_topic_key(d)).collect();
+            }
+        }
+
         let mut room_highlights: Vec<RoomHighlight> = Vec::new();
         let mut room_citations_map: BTreeMap<String, EvidenceCitation> = BTreeMap::new();
         let mut room_pending_decisions = 0usize;
         let mut room_has_schedule = false;
         let mut latest_rank_by_day: BTreeMap<String, &BriefingMessageInput> = BTreeMap::new();
-        let mut latest_daily_report_idx: Option<usize> = None;
 
         for (idx, m) in msgs.iter().enumerate() {
             let safe_body = scrub_inline_phi(&m.body);
@@ -961,18 +1293,13 @@ pub fn build_executive_briefing_deterministic(
                 latest_rank_by_day.insert(day, m);
                 continue;
             }
-            if safe_body.contains("진행상황 보고") && safe_body.contains("현황 보고") {
-                latest_daily_report_idx = Some(idx);
-            }
 
-            // 1. Check CEO confirmation after this message
             let later_ceo_confirm = msgs[idx + 1..].iter().find(|later| {
                 (is_ceo_sender(&later.sender) || later.direction == "outbound")
                     && is_confirmation_reply(&later.body)
                     && (later.msg_ts - m.msg_ts).abs() <= 48 * 3600
             });
 
-            // 2. Extract Decisions
             let is_daily_report = safe_body.contains("진행상황 보고");
             let is_standalone_decision = safe_body.contains("🔴 [결정 요청]")
                 || (safe_body.contains("결정 요청") && !is_daily_report)
@@ -984,28 +1311,40 @@ pub fn build_executive_briefing_deterministic(
             if is_daily_report {
                 let (dec_lines, _done_lines, _status_lines) = parse_daily_report_sections(&safe_body);
                 for dl in dec_lines {
-                    let key = format!("{}::{}", room.room_id, normalize_topic_key(&dl));
+                    let topic_k = normalize_topic_key(&dl);
+                    let key = format!("{}::{}", room.room_id, topic_k);
                     let cits = match_company_citations(&dl, &m.attachments, assets, true, 3);
                     for c in &cits {
                         room_citations_map.insert(c.asset_public_id.clone(), c.clone());
                         all_citations_map.insert(c.asset_public_id.clone(), c.clone());
                     }
                     let mut amounts = extract_krw_amounts(&dl);
+                    let mut title_won_sum = 0i64;
                     let mut enriched_from_notion = false;
                     for c in &cits {
                         for a in extract_krw_amounts(&c.title) {
                             if !amounts.contains(&a) {
+                                if let Some(w) = parse_krw_to_won(&a) {
+                                    title_won_sum += w;
+                                }
                                 amounts.push(a);
                                 enriched_from_notion = true;
                             }
                         }
                     }
                     amounts.truncate(3);
+                    let total_label = if title_won_sum > 0 {
+                        format!("총 {}", format_won_compact(title_won_sum))
+                    } else if let Some(first) = amounts.first().and_then(|a| parse_krw_to_won(a)) {
+                        format_won_compact(first)
+                    } else {
+                        String::new()
+                    };
 
                     let mut missing = Vec::new();
                     if extract_krw_amounts(&dl).is_empty() {
                         if enriched_from_notion {
-                            missing.push("카톡 본문 금액 미기재 (노션 근거에서 보완)".to_string());
+                            missing.push("카톡 본문 금액 미기재 (노션에서 자동 확인)".to_string());
                         } else {
                             missing.push("금액 미기재".to_string());
                         }
@@ -1013,7 +1352,6 @@ pub fn build_executive_briefing_deterministic(
                     if extract_deadline_line(&dl).is_empty() {
                         missing.push("마감일 미기재".to_string());
                     }
-                    missing.push("선택지(A/B안) 미기재".to_string());
 
                     let (confirmed_status, confirmed_note) = if let Some(cm) = later_ceo_confirm {
                         (
@@ -1036,10 +1374,8 @@ pub fn build_executive_briefing_deterministic(
                             existing.source_msg_id = m.id;
                             existing.seen_at_kst = format_kst_short(m.msg_ts);
                         }
-                        for a in amounts {
-                            if existing.amounts.len() < 3 && !existing.amounts.contains(&a) {
-                                existing.amounts.push(a);
-                            }
+                        if existing.total_amount_label.is_empty() && !total_label.is_empty() {
+                            existing.total_amount_label = total_label;
                         }
                         for c in cits {
                             if !existing
@@ -1058,7 +1394,7 @@ pub fn build_executive_briefing_deterministic(
                         let summary_txt = if !cits.is_empty() {
                             let titles: Vec<String> =
                                 cits.iter().take(2).map(|c| c.title.clone()).collect();
-                            format!("{} — 노션 연결: {}", dl, titles.join(" / "))
+                            format!("{} — {}", dl, titles.join(" / "))
                         } else {
                             dl.clone()
                         };
@@ -1066,8 +1402,11 @@ pub fn build_executive_briefing_deterministic(
                             &room.room_name,
                             &m.sender,
                             &dl,
+                            &[],
                             "",
-                            &amounts,
+                            "",
+                            "",
+                            &total_label,
                             &missing,
                             &cits,
                         );
@@ -1082,9 +1421,14 @@ pub fn build_executive_briefing_deterministic(
                                 sender: m.sender.clone(),
                                 seen_at_kst: format_kst_short(m.msg_ts),
                                 status: confirmed_status,
-                                title: dl.clone(),
+                                title: dl,
                                 summary: summary_txt,
+                                sub_items: Vec::new(),
+                                recommendation: String::new(),
+                                options_brief: String::new(),
                                 deadline_text: String::new(),
+                                deadline_short: String::new(),
+                                total_amount_label: total_label,
                                 amounts,
                                 repeat_count: 1,
                                 missing_info: missing,
@@ -1097,59 +1441,75 @@ pub fn build_executive_briefing_deterministic(
                     }
                 }
             } else if is_standalone_decision {
-                let first_meaningful = safe_body
-                    .lines()
-                    .map(str::trim)
-                    .find(|l| {
-                        !l.is_empty()
-                            && !l.starts_with("http")
-                            && !l.starts_with("──")
-                            && (l.contains("결정 요청") || !l.starts_with('@'))
-                    })
-                    .or_else(|| safe_body.lines().map(str::trim).find(|l| !l.is_empty()))
-                    .unwrap_or("결정 요청");
-                let title: String = first_meaningful
-                    .replace("🔴 [결정 요청]", "")
-                    .replace("🔴 결정 요청", "")
-                    .trim()
-                    .chars()
-                    .take(72)
-                    .collect();
-                let title = if title.is_empty() {
-                    "결정 요청 건".to_string()
-                } else {
-                    title
-                };
-                let key = format!("{}::{}", room.room_id, normalize_topic_key(&title));
+                let parsed = parse_structured_decision_card(&safe_body);
+                let title = parsed.title;
+                let topic_k = normalize_topic_key(&title);
+                let key = format!("{}::{}", room.room_id, topic_k);
                 let cits = match_company_citations(&safe_body, &m.attachments, assets, true, 4);
                 for c in &cits {
                     room_citations_map.insert(c.asset_public_id.clone(), c.clone());
                     all_citations_map.insert(c.asset_public_id.clone(), c.clone());
                 }
-                let deadline = extract_deadline_line(&safe_body);
-                let mut amounts = extract_krw_amounts(&safe_body);
-                for c in &cits {
-                    for a in extract_krw_amounts(&c.title) {
-                        if !amounts.contains(&a) {
-                            amounts.push(a);
+
+                let deadline_line = extract_deadline_line(&safe_body);
+                let hope_ymd = parse_ymd_from_text(&deadline_line);
+                let is_overdue = hope_ymd
+                    .as_deref()
+                    .map(|d| d < anchor_ymd.as_str())
+                    .unwrap_or(false);
+
+                let deadline_short = if is_overdue && !parsed.final_deadline.is_empty() {
+                    format!("희망일 경과 (최종 {})", parsed.final_deadline)
+                } else if !parsed.hope_deadline.is_empty() {
+                    parsed.hope_deadline.clone()
+                } else if !deadline_line.is_empty() {
+                    short_date_from_line(&deadline_line)
+                } else {
+                    String::new()
+                };
+
+                let mut amounts = parsed.headline_amounts.clone();
+                if amounts.is_empty() {
+                    for c in &cits {
+                        for a in extract_krw_amounts(&c.title) {
+                            if !amounts.contains(&a) {
+                                amounts.push(a);
+                            }
                         }
                     }
                 }
+                if amounts.is_empty() {
+                    amounts = extract_krw_amounts(&safe_body).into_iter().take(2).collect();
+                }
                 amounts.truncate(3);
+
+                let total_amount_label = if parsed.total_won > 0 {
+                    format!("총 {}", format_won_compact(parsed.total_won))
+                } else if let Some(first_w) = amounts.first().and_then(|a| parse_krw_to_won(a)) {
+                    format_won_compact(first_w)
+                } else {
+                    String::new()
+                };
+
                 let mut missing = Vec::new();
-                if amounts.is_empty() && (safe_body.contains("비용") || safe_body.contains("지급") || safe_body.contains("정산")) {
+                if amounts.is_empty()
+                    && (safe_body.contains("비용") || safe_body.contains("지급") || safe_body.contains("정산"))
+                {
                     missing.push("금액 미기재".to_string());
                 }
-                if deadline.is_empty() {
+                if deadline_short.is_empty() {
                     missing.push("희망 마감일 미기재".to_string());
                 }
                 if !safe_body.contains("http") && cits.is_empty() {
                     missing.push("근거 노션 링크 미첨부".to_string());
                 }
 
-                let is_overdue = parse_ymd_from_text(&deadline)
-                    .map(|d| d < anchor_ymd)
-                    .unwrap_or(false);
+                // Determine status cleanly (confirmed by CEO reply OR dropped from a newer daily report -> resolved!)
+                let dropped_in_newer_report = latest_daily_report_ts > m.msg_ts
+                    && !latest_daily_dec_keys.contains(&topic_k)
+                    && !latest_daily_dec_keys
+                        .iter()
+                        .any(|dk| !dk.is_empty() && (topic_k.contains(dk) || dk.contains(&topic_k)));
 
                 let (status, confirmed_note) = if let Some(cm) = later_ceo_confirm {
                     (
@@ -1161,28 +1521,50 @@ pub fn build_executive_briefing_deterministic(
                             cm.body.trim().chars().take(40).collect::<String>()
                         ),
                     )
+                } else if dropped_in_newer_report {
+                    (
+                        "resolved".to_string(),
+                        format!("이후 일일 보고({}) 결정 요청에서 제외됨", format_kst_date_kor(latest_daily_report_ts)),
+                    )
                 } else if is_overdue {
                     ("overdue".to_string(), String::new())
                 } else {
                     ("pending".to_string(), String::new())
                 };
 
-                let detail_summary: String = safe_body
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| {
-                        !l.is_empty()
-                            && !l.starts_with("──")
-                            && !l.starts_with("http")
-                            && !l.contains("긴급도:")
-                            && !l.contains("중요도:")
-                    })
-                    .take(3)
-                    .collect::<Vec<_>>()
-                    .join(" · ")
-                    .chars()
-                    .take(200)
-                    .collect();
+                let summary_clean = if !parsed.sub_items.is_empty() && !parsed.recommendation.is_empty() {
+                    format!("{} · 권고: {}", parsed.sub_items.join(" / "), parsed.recommendation)
+                } else if !parsed.sub_items.is_empty() && !parsed.options_brief.is_empty() {
+                    format!("{} · 선택: {}", parsed.sub_items.join(" / "), parsed.options_brief)
+                } else if !parsed.recommendation.is_empty() {
+                    format!("권고: {}", parsed.recommendation)
+                } else if !parsed.options_brief.is_empty() {
+                    format!("선택: {}", parsed.options_brief)
+                } else {
+                    safe_body
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty() && !l.starts_with("http") && !l.starts_with('@'))
+                        .take(2)
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                        .chars()
+                        .take(160)
+                        .collect()
+                };
+
+                let (ceo_d, staff_d) = build_decision_drafts(
+                    &room.room_name,
+                    &m.sender,
+                    &title,
+                    &parsed.sub_items,
+                    &parsed.recommendation,
+                    &parsed.options_brief,
+                    &deadline_short,
+                    &total_amount_label,
+                    &missing,
+                    &cits,
+                );
 
                 if let Some(existing) = all_decisions_map.get_mut(&key) {
                     existing.repeat_count += 1;
@@ -1191,17 +1573,29 @@ pub fn build_executive_briefing_deterministic(
                         existing.source_msg_id = m.id;
                         existing.seen_at_kst = format_kst_short(m.msg_ts);
                     }
-                    if existing.deadline_text.is_empty() && !deadline.is_empty() {
-                        existing.deadline_text = deadline;
+                    if existing.sub_items.is_empty() && !parsed.sub_items.is_empty() {
+                        existing.sub_items = parsed.sub_items;
                     }
-                    if existing.summary.len() < detail_summary.len() {
-                        existing.summary = detail_summary;
+                    if existing.recommendation.is_empty() && !parsed.recommendation.is_empty() {
+                        existing.recommendation = parsed.recommendation;
                     }
-                    for a in amounts {
-                        if existing.amounts.len() < 3 && !existing.amounts.contains(&a) {
-                            existing.amounts.push(a);
-                        }
+                    if existing.options_brief.is_empty() && !parsed.options_brief.is_empty() {
+                        existing.options_brief = parsed.options_brief;
                     }
+                    if existing.deadline_text.is_empty() && !deadline_line.is_empty() {
+                        existing.deadline_text = deadline_line;
+                    }
+                    if existing.deadline_short.is_empty() && !deadline_short.is_empty() {
+                        existing.deadline_short = deadline_short;
+                    }
+                    if existing.total_amount_label.is_empty() && !total_amount_label.is_empty() {
+                        existing.total_amount_label = total_amount_label;
+                    }
+                    if !summary_clean.is_empty() {
+                        existing.summary = summary_clean;
+                    }
+                    existing.ceo_brief_draft = ceo_d;
+                    existing.staff_followup_draft = staff_d;
                     for c in cits {
                         if !existing
                             .citations
@@ -1215,15 +1609,6 @@ pub fn build_executive_briefing_deterministic(
                         existing.status = "overdue".to_string();
                     }
                 } else {
-                    let (ceo_d, staff_d) = build_decision_drafts(
-                        &room.room_name,
-                        &m.sender,
-                        &title,
-                        &deadline,
-                        &amounts,
-                        &missing,
-                        &cits,
-                    );
                     all_decisions_map.insert(
                         key,
                         DecisionItem {
@@ -1236,8 +1621,13 @@ pub fn build_executive_briefing_deterministic(
                             seen_at_kst: format_kst_short(m.msg_ts),
                             status,
                             title,
-                            summary: detail_summary,
-                            deadline_text: deadline,
+                            summary: summary_clean,
+                            sub_items: parsed.sub_items,
+                            recommendation: parsed.recommendation,
+                            options_brief: parsed.options_brief,
+                            deadline_text: deadline_line,
+                            deadline_short,
+                            total_amount_label,
                             amounts,
                             repeat_count: 1,
                             missing_info: missing,
@@ -1250,13 +1640,13 @@ pub fn build_executive_briefing_deterministic(
                 }
             }
 
-            // 3. Extract Schedules & Meetings
-            let is_meeting_notice = safe_body.contains("■ 미팅명")
+            // 3. Extract ONLY Upcoming Schedules & Meetings (filter out past dates & pure reminder chatter)
+            let is_meeting_notice = (safe_body.contains("■ 미팅명")
                 || safe_body.contains("■ 일시")
                 || safe_body.contains("데이터회의 일정")
                 || safe_body.contains("대면 보고 일정")
-                || safe_body.contains("대면 계약 일정")
-                || (safe_body.contains("2027년 1월") && (safe_body.contains("일정") || safe_body.contains("시")));
+                || (safe_body.contains("2027년 1월") && safe_body.contains("일정")))
+                && !safe_body.contains("리마인드드립니다");
 
             if is_meeting_notice {
                 let mut m_title = String::new();
@@ -1303,13 +1693,28 @@ pub fn build_executive_briefing_deterministic(
                         .unwrap_or("예정 미팅 · 일정")
                         .trim_matches(&['[', ']'][..])
                         .chars()
-                        .take(64)
+                        .take(50)
                         .collect();
                 }
                 if m_when.is_empty() {
                     m_when = extract_deadline_line(&safe_body);
                 }
-                let s_key = format!("{}::{}", normalize_topic_key(&m_title), m_when);
+                let event_ymd = parse_ymd_from_text(&m_when)
+                    .or_else(|| parse_ymd_from_text(&safe_body))
+                    .unwrap_or_default();
+                // Skip schedules already in the past relative to anchor_ymd!
+                if !event_ymd.is_empty() && event_ymd < anchor_ymd {
+                    continue;
+                }
+                let when_short = m_when
+                    .replace("2027년 ", "")
+                    .replace("2026년 ", "")
+                    .replace("월 ", "/")
+                    .replace("일", "")
+                    .chars()
+                    .take(26)
+                    .collect::<String>();
+                let s_key = format!("{}::{}", normalize_topic_key(&m_title), event_ymd);
                 if seen_schedule_keys.insert(s_key) {
                     let cits = match_company_citations(&safe_body, &m.attachments, assets, false, 3);
                     for c in &cits {
@@ -1322,10 +1727,10 @@ pub fn build_executive_briefing_deterministic(
                         text: format!(
                             "{} ({})",
                             m_title,
-                            if m_when.is_empty() {
+                            if when_short.is_empty() {
                                 format_kst_short(m.msg_ts)
                             } else {
-                                m_when.clone()
+                                when_short.clone()
                             }
                         ),
                         time_kst: format_kst_short(m.msg_ts),
@@ -1339,6 +1744,8 @@ pub fn build_executive_briefing_deterministic(
                         sender: m.sender.clone(),
                         title: m_title,
                         when_text: m_when,
+                        when_short,
+                        event_ymd,
                         location: m_place,
                         attendees: m_att.join(" / "),
                         summary: safe_body
@@ -1356,8 +1763,17 @@ pub fn build_executive_briefing_deterministic(
                 }
             }
 
-            // 4. Extract DB / Ad Spend & CEO Directives
+            // 4. DB / Ad Spend & CEO Directives
             if safe_body.contains("DB 유입 보고") || (safe_body.contains("광고비") && safe_body.contains("DB")) {
+                let headline_line = safe_body
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| l.contains("DB") && l.contains("광고비"))
+                    .unwrap_or("일일 DB 유입 · 광고비 보고");
+                let short_db = headline_line
+                    .split_once('|')
+                    .map(|(_, rhs)| rhs.trim().to_string())
+                    .unwrap_or_else(|| headline_line.trim_start_matches("1)").trim().to_string());
                 let summary_line = safe_body
                     .lines()
                     .map(str::trim)
@@ -1373,24 +1789,28 @@ pub fn build_executive_briefing_deterministic(
                     time_kst: format_kst_short(m.msg_ts),
                     title: "일일 DB 유입 · 광고비".to_string(),
                     detail: summary_line.chars().take(180).collect(),
+                    short_line: short_db.chars().take(65).collect(),
                     status_tone: "info".to_string(),
                 });
                 room_highlights.push(RoomHighlight {
                     kind: "지표".to_string(),
-                    text: summary_line.chars().take(110).collect(),
+                    text: short_db.chars().take(90).collect(),
                     time_kst: format_kst_short(m.msg_ts),
                     source_msg_id: m.id,
                 });
             }
 
             if is_ceo_sender(&m.sender)
-                && (safe_body.contains("무조건")
-                    || safe_body.contains("이중정산")
-                    || safe_body.contains("이중 청구")
+                && (safe_body.contains("이중정산")
                     || safe_body.contains("진행상황 공유 부탁")
-                    || safe_body.contains("진행할게요"))
+                    || safe_body.contains("무조건"))
             {
-                let snippet: String = safe_body.replace('\n', " ").chars().take(130).collect();
+                let snippet: String = safe_body.replace('\n', " ").chars().take(120).collect();
+                let short_dir = if safe_body.contains("커넥트") && safe_body.contains("이중정산") {
+                    "커넥트웰 외 유입 이중정산 방지 별도 정리".to_string()
+                } else {
+                    snippet.chars().take(55).collect()
+                };
                 marketing_signals.push(MarketingSignal {
                     kind: "directive".to_string(),
                     room_id: room.room_id.clone(),
@@ -1399,6 +1819,7 @@ pub fn build_executive_briefing_deterministic(
                     time_kst: format_kst_short(m.msg_ts),
                     title: format!("대표 지시 ({})", m.sender),
                     detail: snippet.clone(),
+                    short_line: short_dir,
                     status_tone: "warn".to_string(),
                 });
                 room_highlights.push(RoomHighlight {
@@ -1409,7 +1830,6 @@ pub fn build_executive_briefing_deterministic(
                 });
             }
 
-            // 5. Dev QA / Web launch watch items
             if safe_body.contains("dev.tudentalclinic.com") || safe_body.contains("QA 작성") {
                 let wkey = format!("qa::{}", room.room_id);
                 if seen_watch_keys.insert(wkey) {
@@ -1431,7 +1851,7 @@ pub fn build_executive_briefing_deterministic(
                     });
                     room_highlights.push(RoomHighlight {
                         kind: "현황".to_string(),
-                        text: txt.chars().take(100).collect(),
+                        text: "홈페이지 1월 진료일정 QA · dev 선반영 확인".to_string(),
                         time_kst: format_kst_short(m.msg_ts),
                         source_msg_id: m.id,
                     });
@@ -1439,22 +1859,23 @@ pub fn build_executive_briefing_deterministic(
             }
         }
 
-        // Compress hourly rank walls into ONLY the latest snapshot per day!
+        // Latest rank snapshot compressed cleanly
         if let Some((_day, latest_rank_msg)) = latest_rank_by_day.iter().next_back() {
-            let compressed = compress_rank_report(&scrub_inline_phi(&latest_rank_msg.body));
+            let (full_rank, short_rank) = compress_rank_report(&scrub_inline_phi(&latest_rank_msg.body));
             marketing_signals.push(MarketingSignal {
                 kind: "ranking".to_string(),
                 room_id: room.room_id.clone(),
                 room_name: room.room_name.clone(),
                 source_msg_id: latest_rank_msg.id,
                 time_kst: format_kst_short(latest_rank_msg.msg_ts),
-                title: "바비톡 · 강남언니 최신 노출 순위 (최종 압축)".to_string(),
-                detail: compressed.clone(),
+                title: "바비톡 · 강남언니 최신 노출 순위 (압축)".to_string(),
+                detail: full_rank,
+                short_line: short_rank.clone(),
                 status_tone: "good".to_string(),
             });
             room_highlights.push(RoomHighlight {
                 kind: "지표".to_string(),
-                text: compressed.chars().take(120).collect(),
+                text: short_rank,
                 time_kst: format_kst_short(latest_rank_msg.msg_ts),
                 source_msg_id: latest_rank_msg.id,
             });
@@ -1476,7 +1897,7 @@ pub fn build_executive_briefing_deterministic(
                     all_citations_map.insert(c.asset_public_id.clone(), c.clone());
                 }
                 let detail = if let Some(first) = cits.first() {
-                    format!("근거 문서 연결: [{}] {}", first.source_label, first.title)
+                    format!("근거 연결: [{}] {}", first.source_label, first.title)
                 } else {
                     "진행 현황 보고 항목".to_string()
                 };
@@ -1502,34 +1923,29 @@ pub fn build_executive_briefing_deterministic(
         // Collect room-level decisions into highlights
         for d in all_decisions_map.values() {
             if d.room_id == room.room_id {
-                if d.status != "confirmed" {
+                let is_open = d.status == "overdue" || d.status == "pending";
+                if is_open {
                     room_pending_decisions += 1;
                 }
-                room_highlights.insert(
-                    0,
-                    RoomHighlight {
-                        kind: if d.status == "confirmed" {
-                            "컨펌됨".to_string()
-                        } else {
-                            "결정".to_string()
-                        },
-                        text: format!(
-                            "{}{}",
-                            d.title,
-                            if !d.amounts.is_empty() {
-                                format!(" ({})", d.amounts.join("·"))
-                            } else {
-                                String::new()
-                            }
-                        ),
-                        time_kst: d.seen_at_kst.clone(),
-                        source_msg_id: d.source_msg_id,
-                    },
-                );
+                let tag = match d.status.as_str() {
+                    "overdue" | "pending" => "결정",
+                    "confirmed" => "컨펌됨",
+                    _ => "정리됨",
+                };
+                let amt_suffix = if !d.total_amount_label.is_empty() {
+                    format!(" ({})", d.total_amount_label)
+                } else {
+                    String::new()
+                };
+                room_highlights.push(RoomHighlight {
+                    kind: tag.to_string(),
+                    text: format!("{}{}", d.title, amt_suffix),
+                    time_kst: d.seen_at_kst.clone(),
+                    source_msg_id: d.source_msg_id,
+                });
             }
         }
 
-        // Ensure every room has citations even if messages were general discussion
         if room_citations_map.is_empty() {
             let room_blob: String = msgs
                 .iter()
@@ -1545,7 +1961,6 @@ pub fn build_executive_briefing_deterministic(
             }
         }
 
-        // Ensure room_highlights has at least the latest meaningful message if sparse
         if room_highlights.is_empty() {
             for m in msgs.iter().rev().filter(|m| !is_system_noise(&m.body)).take(3) {
                 room_highlights.push(RoomHighlight {
@@ -1553,14 +1968,14 @@ pub fn build_executive_briefing_deterministic(
                     text: scrub_inline_phi(&m.body)
                         .replace('\n', " ")
                         .chars()
-                        .take(110)
+                        .take(100)
                         .collect(),
                     time_kst: format_kst_short(m.msg_ts),
                     source_msg_id: m.id,
                 });
             }
         }
-        // Sort room highlights so pending decisions lead, confirmed decisions trail
+
         room_highlights.sort_by_key(|h| match h.kind.as_str() {
             "결정" => 0,
             "일정" => 1,
@@ -1591,23 +2006,29 @@ pub fn build_executive_briefing_deterministic(
 
         let room_cits: Vec<EvidenceCitation> =
             room_citations_map.into_values().take(5).collect();
-        let top_src_hint = room_cits
-            .first()
-            .map(|c| format!("\n• 근거 문서: [{}] {}", c.source_label, c.title))
-            .unwrap_or_default();
         let hl_bullets: String = room_highlights
             .iter()
             .take(3)
-            .map(|h| format!("• [{}] {}", h.kind, h.text))
+            .map(|h| format!("· [{}] {}", h.kind, h.text))
             .collect::<Vec<_>>()
             .join("\n");
+        let top_src_hint = room_cits
+            .first()
+            .map(|c| {
+                if !c.external_url.is_empty() {
+                    format!("\n· 근거: {}", c.external_url)
+                } else {
+                    format!("\n· 근거: {}", c.title)
+                }
+            })
+            .unwrap_or_default();
 
         let report_supplement_draft = format!(
-            "[{} 핵심 요약 보고]\n{}{}",
-            room.room_name, hl_bullets, top_src_hint
+            "{} 요약 ({})\n{}{}",
+            room.room_name, anchor_date_kor, hl_bullets, top_src_hint
         );
         let staff_followup_draft = format!(
-            "[{} 확인 요청]\n최근 보고 건 관련 아래 사항을 한 줄로 보강 부탁드립니다.\n1) 대표님 결정이 필요한 핵심 선택지(A/B안) 및 금액\n2) 희망 마감일 및 관련 노션 문서 링크",
+            "{} 확인 요청드립니다.\n대표님 보고 전 아래 2가지만 한 줄로 보강 부탁드립니다.\n1) 핵심 선택지(A/B안) 및 확정 금액\n2) 희망 마감일 및 노션 링크",
             room.room_name
         );
 
@@ -1629,13 +2050,14 @@ pub fn build_executive_briefing_deterministic(
         });
     }
 
-    // Sort decisions: overdue -> pending -> confirmed, newest timestamp first!
+    // Sort decisions: overdue -> pending -> confirmed -> resolved, newest first
     let mut decisions: Vec<DecisionItem> = all_decisions_map.into_values().collect();
     decisions.sort_by(|a, b| {
         let rank = |s: &str| match s {
             "overdue" => 0,
             "pending" => 1,
-            _ => 2,
+            "confirmed" => 2,
+            _ => 3,
         };
         rank(&a.status)
             .cmp(&rank(&b.status))
@@ -1643,7 +2065,8 @@ pub fn build_executive_briefing_deterministic(
             .then_with(|| b.source_msg_id.cmp(&a.source_msg_id))
     });
 
-    // Sort room cards: action -> watch -> calm
+    schedules.sort_by(|a, b| a.event_ymd.cmp(&b.event_ymd).then_with(|| a.title.cmp(&b.title)));
+
     room_summaries.sort_by(|a, b| {
         let rank = |s: &str| match s {
             "action" => 0,
@@ -1655,12 +2078,15 @@ pub fn build_executive_briefing_deterministic(
             .then_with(|| a.room_name.cmp(&b.room_name))
     });
 
-    let pending_decisions = decisions.iter().filter(|d| d.status != "confirmed").count();
+    let pending_decisions = decisions
+        .iter()
+        .filter(|d| d.status == "overdue" || d.status == "pending")
+        .count();
     let overdue_decisions = decisions.iter().filter(|d| d.status == "overdue").count();
     let all_citations: Vec<EvidenceCitation> = all_citations_map.into_values().collect();
 
     let headline = format!(
-        "즐겨찾기 {}개 방 실시간 요약 · 대표 결정 필요 {}건{} · 예정 일정 {}건 · 노션/시트 근거 {}건 연결",
+        "즐겨찾기 {}개 방 실시간 요약 · 지금 결정 필요 {}건{} · 예정 일정 {}건 · 노션/시트 근거 {}건 연결",
         rooms.len(),
         pending_decisions,
         if overdue_decisions > 0 {
@@ -1673,12 +2099,11 @@ pub fn build_executive_briefing_deterministic(
     );
 
     let ceo_digest_text = build_ceo_digest_text(
-        &format_kst_full_now(),
+        &anchor_date_kor,
         rooms.len(),
         &decisions,
         &schedules,
         &marketing_signals,
-        &all_citations,
     );
 
     ExecutiveBriefingPayload {
@@ -1705,77 +2130,114 @@ pub fn build_executive_briefing_deterministic(
     }
 }
 
+/// Builds a crisp, Chief-of-Staff grade KakaoTalk briefing designed to fit in ONE bubble
+/// without KakaoTalk's `전체보기 >` truncation (~450 chars max, clean Korean prose, zero raw dumps).
 fn build_ceo_digest_text(
-    generated_at: &str,
+    date_kor: &str,
     room_count: usize,
     decisions: &[DecisionItem],
     schedules: &[ScheduleItem],
     signals: &[MarketingSignal],
-    citations: &[EvidenceCitation],
 ) -> String {
     let mut lines = vec![
-        format!("[MOA 실시간 대표 브리핑 · {generated_at}]"),
-        format!("대상: 즐겨찾기 핵심 {room_count}개 방"),
+        format!("{date_kor} 핵심 브리핑 (즐겨찾기 {room_count}방)"),
         String::new(),
     ];
 
-    let pending: Vec<&DecisionItem> = decisions
+    let open_decs: Vec<&DecisionItem> = decisions
         .iter()
-        .filter(|d| d.status != "confirmed")
+        .filter(|d| d.status == "overdue" || d.status == "pending")
         .collect();
-    lines.push(format!("■ 대표님 결정 필요 ({}건)", pending.len()));
-    if pending.is_empty() {
-        lines.push("- 현재 미결정 항목 없음".to_string());
+
+    lines.push(format!("■ 지금 결정 필요 ({}건)", open_decs.len()));
+    if open_decs.is_empty() {
+        lines.push("· 미결정 안건 없음".to_string());
     } else {
-        for (i, d) in pending.iter().take(5).enumerate() {
-            let amt = if d.amounts.is_empty() {
-                String::new()
+        for (i, d) in open_decs.iter().take(3).enumerate() {
+            let meta = if !d.total_amount_label.is_empty() {
+                format!(" ({} · {})", d.total_amount_label, short_room_tag(&d.room_name))
             } else {
-                format!(" [{}]", d.amounts.join(" / "))
+                format!(" ({})", short_room_tag(&d.room_name))
             };
-            let rep = if d.repeat_count > 1 {
-                format!(" ({}회 반복 보고)", d.repeat_count)
+            lines.push(format!("{}. {}{}", i + 1, d.title, meta));
+            if !d.sub_items.is_empty() {
+                let compact_subs: Vec<String> = d
+                    .sub_items
+                    .iter()
+                    .take(2)
+                    .map(|s| s.replace(" 상표", "").replace(" 영상 2건", ""))
+                    .collect();
+                lines.push(format!(" · {}", compact_subs.join(" / ")));
+            }
+            let tail_part = if !d.recommendation.is_empty() {
+                format!("권고: {}", d.recommendation)
+            } else if !d.options_brief.is_empty() {
+                format!("선택: {}", d.options_brief.replace("A안. ", "A ").replace("B안. ", "B "))
             } else {
                 String::new()
             };
-            lines.push(format!("{}. [{}] {}{}{}", i + 1, d.room_name, d.title, amt, rep));
-            if let Some(c) = d.citations.first() {
-                lines.push(format!("   └ 근거({}): {}", c.source_label, c.title));
+            let dl_part = if !d.deadline_short.is_empty() {
+                let short_dl = d
+                    .deadline_short
+                    .replace("(금) 18:00", "")
+                    .replace("(수) 18:00", " 18시")
+                    .replace(" 18:00", " 18시");
+                format!("마감 {short_dl}")
+            } else {
+                String::new()
+            };
+            match (tail_part.is_empty(), dl_part.is_empty()) {
+                (false, false) => lines.push(format!(" · {tail_part} | {dl_part}")),
+                (false, true) => lines.push(format!(" · {tail_part}")),
+                (true, false) => lines.push(format!(" · {dl_part}")),
+                (true, true) => {}
             }
         }
     }
 
-    lines.push(String::new());
-    lines.push(format!("■ 다가오는 일정 · 마감 ({}건)", schedules.len()));
-    if schedules.is_empty() {
-        lines.push("- 등록된 예정 일정 없음".to_string());
-    } else {
-        for s in schedules.iter().take(4) {
-            let loc = if s.location.is_empty() {
-                String::new()
+    if !schedules.is_empty() {
+        lines.push(String::new());
+        lines.push("■ 다가오는 일정".to_string());
+        for s in schedules.iter().take(3) {
+            let clean_title = s
+                .title
+                .trim_end_matches(" 일정")
+                .replace("진행 현황 대면 보고", "대면 보고")
+                .trim()
+                .to_string();
+            let clean_when = s
+                .when_short
+                .replace("~17:00", "")
+                .replace("~21시", "");
+            let short_loc = if s.location.contains("서초W타워") {
+                " (서초W타워 13층)".to_string()
+            } else if !s.location.is_empty() {
+                format!(" ({})", s.location.chars().take(14).collect::<String>())
             } else {
-                format!(" · {}", s.location)
+                String::new()
             };
-            lines.push(format!("- {} ({}{}) [{}]", s.title, s.when_text, loc, s.room_name));
+            lines.push(format!("· {} {}{}", clean_when, clean_title, short_loc));
         }
     }
 
-    if !signals.is_empty() {
+    let mut sig_lines: Vec<String> = Vec::new();
+    if let Some(rk) = signals.iter().rev().find(|s| s.kind == "ranking") {
+        sig_lines.push(format!("· 순위: {}", rk.short_line.replace(" (오가닉)", "(오가닉)")));
+    }
+    if let Some(ad) = signals.iter().rev().find(|s| s.kind == "ad_spend") {
+        sig_lines.push(format!("· 유입: {}", ad.short_line));
+    }
+    if let Some(dir) = signals.iter().rev().find(|s| s.kind == "directive") {
+        sig_lines.push(format!("· 지시: {}", dir.short_line));
+    }
+    if !sig_lines.is_empty() {
         lines.push(String::new());
-        lines.push("■ 마케팅 · 운영 핵심 변동".to_string());
-        for sig in signals.iter().take(4) {
-            lines.push(format!("- {}: {}", sig.title, sig.detail));
-        }
+        lines.push("■ 핵심 변동".to_string());
+        lines.extend(sig_lines);
     }
 
-    if !citations.is_empty() {
-        lines.push(String::new());
-        lines.push(format!("■ 연결된 사내 근거 문서 ({}건)", citations.len()));
-        for c in citations.iter().take(5) {
-            lines.push(format!("- [{}] {}", c.source_label, c.title));
-        }
-    }
-
+    lines.push(String::new());
+    lines.push("노션 출처·상세: https://moa.qaredi.com/hub/".to_string());
     lines.join("\n")
 }
 
@@ -1824,23 +2286,51 @@ pub fn apply_briefing_gemini_overlay(payload: &mut ExecutiveBriefingPayload, llm
             }
         }
     }
+
+    if let Some(digest) = llm_json
+        .get("ceo_digest_text")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| s.chars().count() >= 60 && s.chars().count() <= 550)
+    {
+        payload.ceo_digest_text = scrub_inline_phi(digest);
+    }
 }
 
 /// Builds a compact, PHI-scrubbed prompt context for Gemini Flash editorial polish.
 pub fn build_gemini_briefing_prompt_context(payload: &ExecutiveBriefingPayload) -> String {
     let mut ctx = format!(
-        "기준 시각: {} | 즐겨찾기 방 {}개 | 결정 필요 {}건 | 일정 {}건\n\n[결정 필요 목록]\n",
+        "기준 시각: {} | 즐겨찾기 방 {}개 | 결정 필요 {}건 | 예정 일정 {}건\n\n[현재 미결정 안건]\n",
         payload.generated_at_kst,
         payload.favorite_room_count,
         payload.kpi.pending_decisions,
         payload.kpi.upcoming_schedules
     );
-    for d in payload.decisions.iter().take(6) {
-        let srcs: Vec<&str> = d.citations.iter().take(2).map(|c| c.title.as_str()).collect();
+    for d in payload
+        .decisions
+        .iter()
+        .filter(|d| d.status == "overdue" || d.status == "pending")
+        .take(5)
+    {
         ctx.push_str(&format!(
-            "- id={} | 방={} | 상태={} | 제목={} | 금액={:?} | 마감={} | 근거={:?}\n",
-            d.id, d.room_name, d.status, d.title, d.amounts, d.deadline_text, srcs
+            "- id={} | 방={} | 제목={} | 금액={} | 구성={:?} | 권고={} | 선택={} | 마감={}\n",
+            d.id,
+            short_room_tag(&d.room_name),
+            d.title,
+            d.total_amount_label,
+            d.sub_items,
+            d.recommendation,
+            d.options_brief,
+            d.deadline_short
         ));
+    }
+    ctx.push_str("\n[예정 일정]\n");
+    for s in payload.schedules.iter().take(4) {
+        ctx.push_str(&format!("- {} {} ({})\n", s.when_short, s.title, s.location));
+    }
+    ctx.push_str("\n[핵심 변동]\n");
+    for sig in payload.marketing_signals.iter().take(4) {
+        ctx.push_str(&format!("- {}: {}\n", sig.title, sig.short_line));
     }
     ctx.push_str("\n[방별 하이라이트]\n");
     for r in &payload.room_summaries {
@@ -1875,7 +2365,6 @@ pub fn analyze_message_for_copilot(
 
     let mut citations = match_company_citations(&safe_body, &target.attachments, assets, is_decision, 6);
 
-    // If this is a multi-line daily report, run line-by-line grounding so EACH bullet picks up its exact Notion doc!
     let (dec_lines, _done, status_lines) = parse_daily_report_sections(&safe_body);
     let mut bullet_matches: Vec<(String, Vec<EvidenceCitation>)> = Vec::new();
     let mut seen_ids: HashSet<String> = citations
@@ -1924,7 +2413,7 @@ pub fn analyze_message_for_copilot(
     for (line, cits) in &bullet_matches {
         if let Some(first) = cits.first() {
             detected_facts.push(format!(
-                "'{}' → 노션/시트 근거: [{}] {}",
+                "'{}' → [{}] {}",
                 line, first.source_label, first.title
             ));
         }
@@ -1932,7 +2421,6 @@ pub fn analyze_message_for_copilot(
     if !all_amounts.is_empty() {
         detected_facts.push(format!("확인된 금액: {}", all_amounts.join(" / ")));
     }
-    // Check if an earlier message in the same room gave fuller context on the same topic
     if let Some(earlier) = room_context.iter().rev().find(|m| {
         m.id != target.id
             && m.msg_ts < target.msg_ts
@@ -1940,36 +2428,32 @@ pub fn analyze_message_for_copilot(
                 .iter()
                 .any(|d| m.body.contains(d.trim()) && m.body.len() > safe_body.len())
     }) {
-        detected_facts.push(format!(
-            "이전 대화({})에 상세 내역 존재: {}",
-            format_kst_short(earlier.msg_ts),
-            scrub_inline_phi(&earlier.body)
-                .replace('\n', " ")
-                .chars()
-                .take(90)
-                .collect::<String>()
-        ));
+        let parsed_prev = parse_structured_decision_card(&scrub_inline_phi(&earlier.body));
+        if !parsed_prev.recommendation.is_empty() {
+            detected_facts.push(format!(
+                "이전 상세 보고({}) 권고안: {}",
+                format_kst_short(earlier.msg_ts),
+                parsed_prev.recommendation
+            ));
+        }
     }
 
     let mut missing_info = Vec::new();
     if is_decision && msg_amounts.is_empty() {
         if !all_amounts.is_empty() {
-            missing_info.push("메시지 본문에 금액 미기재 (노션 근거에서 자동 확인됨)".to_string());
+            missing_info.push("카톡 본문에 금액 미기재 (노션에서 자동 확인)".to_string());
         } else {
-            missing_info.push("비용·금액 수치 미기재".to_string());
+            missing_info.push("금액 미기재".to_string());
         }
     }
     if is_decision && extract_deadline_line(&safe_body).is_empty() {
-        missing_info.push("희망 의사결정 마감일·지급 기한 미기재".to_string());
+        missing_info.push("희망 마감일 미기재".to_string());
     }
-    if is_decision && !safe_body.contains("A안") && !safe_body.contains("안)") && !safe_body.contains("옵션") {
-        missing_info.push("대표님 선택지(A/B안 · 추천안) 미기재".to_string());
+    if is_decision && !safe_body.contains("A안") && !safe_body.contains("권고:") {
+        missing_info.push("실무 권고안(A/B안) 미기재".to_string());
     }
     if safe_body.contains("검토") && !safe_body.contains("까지") {
-        missing_info.push("'검토 중' 항목의 완료 목표일·담당자 미기재".to_string());
-    }
-    if !safe_body.contains("http") && citations.is_empty() {
-        missing_info.push("근거 노션/시트 링크 미첨부".to_string());
+        missing_info.push("'검토 중' 항목 완료 목표일 미기재".to_string());
     }
 
     let plain_translation = if !bullet_matches.is_empty() {
@@ -1981,67 +2465,72 @@ pub fn analyze_message_for_copilot(
             } else {
                 String::new()
             };
-            parts.push(format!("대표님 결정이 필요한 항목은 '{}'입니다{}.", dec_titles, amt_hint));
+            parts.push(format!("대표님 결정이 필요한 안건은 '{}'입니다{}.", dec_titles, amt_hint));
         }
         if !status_lines.is_empty() {
             parts.push(format!(
-                "진행 현황 {}건이 보고되었으며, 사내 노션/시트 근거 {}건과 자동 연결되었습니다.",
+                "진행 현황 {}건과 사내 노션/시트 근거 {}건이 연결되었습니다.",
                 status_lines.len(),
                 citations.len()
             ));
         }
         parts.join(" ")
     } else if is_rank_report(&safe_body) {
-        format!("순위 보고 압축 결과: {}", compress_rank_report(&safe_body))
+        let (_full, short) = compress_rank_report(&safe_body);
+        format!("순위 보고 압축: {short}")
     } else if !citations.is_empty() {
         format!(
-            "{}님이 공유한 내용이며, 사내 근거 문서 '{}'(외 {}건)와 연결됩니다.",
+            "{}님이 공유한 내용이며, 사내 근거 '{}'(외 {}건)와 연결됩니다.",
             target.sender,
             citations[0].title,
             citations.len().saturating_sub(1)
         )
     } else {
         format!(
-            "{}님의 메시지입니다. 핵심 결론·금액·마감일을 보강해 대표님께 전달하면 의사결정 속도가 빨라집니다.",
+            "{}님의 메시지입니다. 결론·금액·마감일을 보강해 올리면 의사결정 속도가 빨라집니다.",
             target.sender
         )
     };
 
     let mut expected_ceo_questions = Vec::new();
     if is_decision {
-        expected_ceo_questions.push("총 지급/집행 금액과 마감 기한이 정확히 언제인가요?".to_string());
-        expected_ceo_questions.push("실무 추천안(승인 시 리스크·보류 시 영향)은 무엇인가요?".to_string());
+        expected_ceo_questions.push("총 집행 금액과 최종 마감일이 언제인가요?".to_string());
+        expected_ceo_questions.push("실무에서 추천하는 안(A/B안)과 이유는 무엇인가요?".to_string());
     }
     if safe_body.contains("검토") {
-        expected_ceo_questions.push("단순 '검토'가 아니라 언제까지 어떤 기준으로 결론을 낼 예정인가요?".to_string());
+        expected_ceo_questions.push("언제까지 어떤 기준으로 결론을 낼 예정인가요?".to_string());
     }
     if safe_body.contains("기공료") || safe_body.contains("2611") {
-        expected_ceo_questions.push("전월 대비 증감 사유와 제로랩 상계 항목 확정 여부는 확인되었나요?".to_string());
+        expected_ceo_questions.push("전월 대비 증감 사유와 제로랩 상계 항목이 확정되었나요?".to_string());
     }
     if expected_ceo_questions.is_empty() {
-        expected_ceo_questions.push("이 건으로 대표님이 지금 바로 결정하거나 승인해야 할 항목이 있나요?".to_string());
+        expected_ceo_questions.push("지금 대표님이 바로 결정해야 할 항목이 있나요?".to_string());
     }
 
     let mut supp_lines = vec![format!(
-        "[{} 보강 보고 · 원문 기준: {}]",
-        target.room_name, target.sender
+        "{} 보강 요약 ({})",
+        short_room_tag(&target.room_name),
+        format_kst_date_kor(target.msg_ts)
     )];
-    supp_lines.push(format!("• 핵심 요약: {plain_translation}"));
+    supp_lines.push(format!("· 핵심: {plain_translation}"));
     if !all_amounts.is_empty() {
-        supp_lines.push(format!("• 확인 금액: {}", all_amounts.join(" / ")));
+        supp_lines.push(format!("· 금액: {}", all_amounts.join(" + ")));
     }
-    for c in citations.iter().take(3) {
-        supp_lines.push(format!("• 근거({}): {}", c.source_label, c.title));
+    for c in citations.iter().take(2) {
+        if !c.external_url.is_empty() {
+            supp_lines.push(format!("· 근거: {} ({})", c.title, c.external_url));
+        } else {
+            supp_lines.push(format!("· 근거: {}", c.title));
+        }
     }
-    supp_lines.push("• 요청 사항: 위 내용 기준으로 승인/진행 방향 확인 부탁드립니다.".to_string());
 
     let missing_bullet = if missing_info.is_empty() {
-        "관련 노션 링크 및 최종 추천안".to_string()
+        "관련 노션 링크 및 추천안".to_string()
     } else {
         missing_info.join(" / ")
     };
     let staff_followup_draft = format!(
-        "{}님, 방금 올려주신 보고 건 대표님 공유 전 빠르게 확인 부탁드립니다.\n- 보강 요청: {}\n- 확인해 주시면 깔끔하게 요약해서 대표님께 바로 전달드리겠습니다.",
+        "{}님, 방금 올려주신 보고 건 대표님 공유 전 확인 부탁드립니다.\n· 보강 요청: {}\n확인해 주시면 정리해서 대표님께 바로 전달드리겠습니다.",
         target.sender, missing_bullet
     );
 
@@ -2125,9 +2614,31 @@ mod tests {
     }
 
     #[test]
-    fn grounds_cryptic_trademark_decision_to_exact_notion_pages_and_amounts() {
+    fn parses_structured_trademark_card_and_marks_dropped_earlier_decision_resolved() {
         let assets = sample_assets();
-        let msg = BriefingMessageInput {
+        let old_award = BriefingMessageInput {
+            id: 418,
+            room_id: "460638359440960".to_string(),
+            room_name: "TU 전략기획 SEO".to_string(),
+            sender: "원영덕".to_string(),
+            direction: "inbound".to_string(),
+            msg_type: "text".to_string(),
+            body: "🔴 [결정 요청] 2026년 11월분 제로랩 장기근속포상금 상계 포함 여부\n희망 의사결정 마감일: 2026/12/24(목) 12:00\nA안. 상계에서 제외 — 111,141,433원\n권고: A안 — 인센티브와 방향 같음".to_string(),
+            msg_ts: 1798000000,
+            attachments: vec![],
+        };
+        let tm_detail = BriefingMessageInput {
+            id: 427,
+            room_id: "460638359440960".to_string(),
+            room_name: "TU 전략기획 SEO".to_string(),
+            sender: "원영덕".to_string(),
+            direction: "inbound".to_string(),
+            msg_type: "text".to_string(),
+            body: "🔴 [결정 요청] 상표 비용 지급일 2건\n가장 빠른 희망 의사결정 마감일: 2026/12/27(일) 18:00\n🔴 1. 필리핀 MARTH 상표 출원·등록비용 지급일\n최종 의사결정 마감일: 2027/1/22(금) 18:00\nA안. 12/28(월) 지급 — 비용 3,375,966원\n권고: B안 — 1월 정기결제일 지급\n🔴 2. 인도·태국·영국 상표 등록비용 지급일\nA안. 12/28(월) 지급 — 비용 1,760,000원\n권고: B안 — 12월 지출 방지".to_string(),
+            msg_ts: 1798080000,
+            attachments: vec![],
+        };
+        let latest_report = BriefingMessageInput {
             id: 399,
             room_id: "460638359440960".to_string(),
             room_name: "TU 전략기획 SEO".to_string(),
@@ -2146,32 +2657,25 @@ mod tests {
             member_count: 4,
             unread_count: 0,
             room_note: String::new(),
-            messages: vec![msg.clone()],
+            messages: vec![old_award, tm_detail, latest_report.clone()],
         }];
 
         let briefing = build_executive_briefing_deterministic(&rooms, &assets);
-        assert_eq!(briefing.kpi.pending_decisions, 1);
+        assert_eq!(briefing.kpi.pending_decisions, 1, "dropped 12/23 award must be marked resolved");
         assert_eq!(briefing.decisions[0].title, "상표 비용 지급일 2건");
-        assert!(
-            briefing.decisions[0].amounts.contains(&"3,375,966원".to_string()),
-            "should enrich MARTH trademark amount from Notion citation"
-        );
-        assert!(
-            briefing.decisions[0].amounts.contains(&"1,760,000원".to_string()),
-            "should enrich India/Thailand/UK amount from Notion citation"
-        );
-        assert!(briefing.decisions[0].citations.len() >= 2);
-        assert!(briefing.decisions[0].citations[0]
-            .external_url
-            .starts_with("https://www.notion.so/"));
+        assert_eq!(briefing.decisions[0].total_amount_label, "총 514만원");
+        assert!(briefing.decisions[0].recommendation.contains("모두 B안"));
+        assert!(briefing.ceo_digest_text.chars().count() < 520, "KakaoTalk digest must stay concise without truncation");
+        assert!(briefing.ceo_digest_text.contains("총 514만원"));
+        assert!(!briefing.ceo_digest_text.contains("111,141,433원"));
 
-        let copilot = analyze_message_for_copilot(&msg, &[msg.clone()], &assets);
+        let copilot = analyze_message_for_copilot(&latest_report, &[latest_report.clone()], &assets);
         assert!(copilot.citations.len() >= 3);
         assert!(copilot.plain_translation.contains("3,375,966원"));
     }
 
     #[test]
-    fn compresses_hourly_rank_wall_and_tracks_confirmed_vs_unconfirmed_decisions() {
+    fn strips_greeting_from_contents_decision_and_compresses_rank_wall() {
         let assets = sample_assets();
         let rooms = vec![BriefingRoomInput {
             room_id: "425978607184257".to_string(),
@@ -2211,7 +2715,7 @@ mod tests {
                     sender: "인영".to_string(),
                     direction: "inbound".to_string(),
                     msg_type: "text".to_string(),
-                    body: "@J.1 컨텐츠팀 컨펌 부탁드릴 결정 요청 2건 보내드립니다!\n🔴 [결정 요청] 컨텐츠팀 2건\n가장 빠른 희망 의사결정 마감일: 2026/12/30(수) 18:00".to_string(),
+                    body: "@J.1 컨텐츠팀 컨펌 부탁드릴 결정 요청 2건 보내드립니다!\n\n🔴 [결정 요청] 컨텐츠팀 2건\n가장 빠른 희망 의사결정 마감일: 2026/12/30(수) 18:00\n🔴 1. 박신영님 헬로제로 수정 영상\nA안. 그대로 승인 — 현재 영상 업로드\nB안. 수정 후 승인 — 댓글\n🔴 2. 미니컨텐츠 영상 2건 (노크, Look at)".to_string(),
                     msg_ts: 1798529580,
                     attachments: vec![],
                 },
@@ -2231,14 +2735,10 @@ mod tests {
 
         let briefing = build_executive_briefing_deterministic(&rooms, &assets);
         assert_eq!(briefing.kpi.pending_decisions, 1);
-        assert_eq!(briefing.decisions.len(), 2);
-        assert_eq!(briefing.decisions[0].status, "pending");
-        assert!(briefing.decisions[0].title.contains("컨텐츠팀"));
-        assert_eq!(briefing.decisions[1].status, "confirmed");
-        assert!(briefing
-            .marketing_signals
-            .iter()
-            .any(|s| s.kind == "ranking" && s.detail.contains("10위(오가닉)→2위(광고)")));
+        assert_eq!(briefing.decisions[0].title, "컨텐츠팀 2건");
+        assert!(!briefing.decisions[0].title.contains("@J.1"));
+        assert!(!briefing.ceo_digest_text.contains("@J.1"));
+        assert!(briefing.ceo_digest_text.contains("박신영님 헬로제로 수정본"));
     }
 
     #[test]

@@ -2203,7 +2203,7 @@ async fn build_and_store_favorites_briefing(
         let (gemini_key, _) = diagnose_atlas_gemini_status(state).await;
         if let Some(ref key) = gemini_key {
             let ctx_txt = build_gemini_briefing_prompt_context(&payload);
-            let sys_prompt = "한국어 기업 대표이사 비서실 브리핑 편집자입니다. 제공된 즐겨찾기 카톡방 사실(금액·마감·근거 문서명)만 사용해 대표님이 30초 안에 판단할 수 있도록 군더더기 없는 한국어로 다듬으세요. 새로운 숫자·URL·문서명을 지어내지 마세요. AI 상투어(~배치했습니다, 한눈에, 확인할 수 있습니다)를 쓰지 마세요. 반드시 아래 JSON으로만 응답:\n{\n  \"headline\": \"전체 현황 1줄 요약 (48자 이내)\",\n  \"decision_summaries\": [{\"id\": \"기존 id\", \"summary\": \"결정할 핵심·금액·마감 1줄 요약 (85자 이내)\"}],\n  \"room_one_liners\": [{\"room_id\": \"기존 room_id\", \"one_liner\": \"이 방의 현재 핵심 1줄 (65자 이내)\"}]\n}";
+            let sys_prompt = "한국어 기업 대표이사 비서실장입니다. 제공된 팩트(금액·권고안·마감·일정)만 사용해 대표님이 15초 만에 판단할 수 있는 깔끔한 카톡 브리핑을 작성하세요. 괄호로 숫자를 나열하거나 원문 인사를 복붙하지 마세요. ceo_digest_text는 카톡 '전체보기'로 잘리지 않게 450자 이내로 작성하고 맨 아래에 '상세·노션 출처: https://moa.qaredi.com/hub/'를 넣으세요. 반드시 아래 JSON으로만 응답:\n{\n  \"headline\": \"전체 현황 1줄 요약 (48자 이내)\",\n  \"decision_summaries\": [{\"id\": \"기존 id\", \"summary\": \"핵심 구성·권고안·마감 1줄 요약 (85자 이내)\"}],\n  \"room_one_liners\": [{\"room_id\": \"기존 room_id\", \"one_liner\": \"이 방의 현재 핵심 1줄 (65자 이내)\"}],\n  \"ceo_digest_text\": \"대표님 카톡 전달용 450자 이내 깔끔한 브리핑 본문\"\n}";
             if let Ok((used_model, llm_json)) =
                 gemini_synthesize_dashboard_json(key, sys_prompt, &ctx_txt).await
             {
@@ -2403,8 +2403,8 @@ pub async fn get_hub_briefing(
         .ok()
         .flatten()
     {
-        Some(existing) => existing,
-        None => match build_and_store_favorites_briefing(&state, false, false, false).await {
+        Some(existing) if existing.source_fingerprint == live_fp => existing,
+        _ => match build_and_store_favorites_briefing(&state, false, false, false).await {
             Ok((created, _)) => created,
             Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e),
         },

@@ -626,6 +626,7 @@ impl Database {
             ));
         }
         parts.push(format!("atlas:{asset_cnt}:{asset_ts}"));
+        parts.push("briefing_schema:v4".to_string());
         let raw = parts.join("|");
         let fp = moa_core::atlas_collector::compute_content_sha256(&raw);
         Ok((fp, room_ids, total_msgs))
