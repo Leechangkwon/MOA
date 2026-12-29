@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use axum::extract::{ConnectInfo, Extension, Query, State};
+use axum::extract::{ConnectInfo, Extension, Path, Query, State};
 use axum::http::header::{
     CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY, CONTENT_TYPE,
 };
@@ -16,6 +16,7 @@ use chrono::Utc;
 use moa_core::atlas_collector::{compute_content_sha256, pseudonymize_speaker, scrub_inline_phi};
 use moa_core::atlas_crypto::{decrypt_connector_secret, encrypt_connector_secret};
 use moa_core::atlas_profiler::{classify_topics, extract_period_months, period_bounds};
+use moa_core::atlas_rag::gemini_synthesize_dashboard_json;
 use moa_core::authz::can_admin;
 use moa_core::mhub::{
     build_mhub_http_client, epoch_to_kst_iso, extract_links_from_text, has_outbound_phi,
@@ -23,6 +24,11 @@ use moa_core::mhub::{
     normalize_epoch_seconds, parse_kakao_attachments, parse_telegram_update, validate_iris_url,
     validate_kakao_cdn_url, validate_telegram_token, LiveIrisClient, TelegramBotClient,
     MAX_MEDIA_BYTES,
+};
+use moa_core::mhub_briefing::{
+    analyze_message_for_copilot, apply_briefing_gemini_overlay,
+    build_executive_briefing_deterministic, build_gemini_briefing_prompt_context,
+    is_self_chat_room, BriefingMessageInput, BriefingRoomInput, GroundableAsset,
 };
 use moa_core::security::csrf_token;
 use moa_core::sensitive::scan_text_sensitive;
@@ -35,7 +41,8 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::atlas_handlers::{
-    is_valid_dept_code, refresh_company_workboard_internal, write_atlas_audit,
+    diagnose_atlas_gemini_status, is_valid_dept_code, refresh_company_workboard_internal,
+    write_atlas_audit,
 };
 use crate::middleware::{
     check_consent_gate, check_forced_gate, parse_design_prefs, redirect_found,
@@ -656,6 +663,7 @@ pub async fn get_hub_bootstrap(
         .list_collector_departments()
         .await
         .unwrap_or_default();
+    let briefing_meta = compute_briefing_live_meta(&state).await;
 
     no_store_json(
         StatusCode::OK,
@@ -667,6 +675,7 @@ pub async fn get_hub_bootstrap(
             "packets": packets,
             "iris_live_ok": iris_live_ok,
             "departments": departments,
+            "briefing_meta": briefing_meta,
         }),
     )
 }
@@ -730,6 +739,7 @@ pub async fn get_hub_poll(
         .collect();
     let rooms = state.db.list_mhub_rooms(200).await.unwrap_or_default();
     let packets = state.db.list_mhub_packets(20).await.unwrap_or_default();
+    let briefing_meta = compute_briefing_live_meta(&state).await;
 
     no_store_json(
         StatusCode::OK,
@@ -739,6 +749,7 @@ pub async fn get_hub_poll(
             "messages": messages,
             "secondary_messages": secondary_messages,
             "packets": packets,
+            "briefing_meta": briefing_meta,
         }),
     )
 }
@@ -2032,4 +2043,1048 @@ pub async fn post_hub_save_to_atlas(
         }
         Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "데이터 지도 저장 실패"),
     }
+}
+
+const BRIEFING_SCOPE_FAVORITES: &str = "favorites_live";
+
+async fn compute_briefing_live_meta(state: &AppState) -> Value {
+    let (live_fp, fav_ids, total_msgs) = state
+        .db
+        .compute_mhub_favorites_fingerprint()
+        .await
+        .unwrap_or_else(|_| (String::new(), Vec::new(), 0));
+    let snap = state
+        .db
+        .get_mhub_briefing_snapshot(BRIEFING_SCOPE_FAVORITES)
+        .await
+        .ok()
+        .flatten();
+    let is_stale = match &snap {
+        Some(s) => s.source_fingerprint != live_fp,
+        None => !fav_ids.is_empty(),
+    };
+    let pending_decisions = snap
+        .as_ref()
+        .and_then(|s| s.briefing_json.get("kpi"))
+        .and_then(|k| k.get("pending_decisions"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let pending_drafts = state
+        .db
+        .count_mhub_pending_drafts()
+        .await
+        .unwrap_or(0);
+    let self_room = state
+        .db
+        .find_mhub_self_room()
+        .await
+        .ok()
+        .flatten()
+        .map(|r| {
+            json!({
+                "room_id": r.room_id,
+                "room_name": r.room_name,
+                "source": r.source,
+                "member_count": r.member_count,
+            })
+        });
+    json!({
+        "is_stale": is_stale,
+        "favorite_count": fav_ids.len(),
+        "total_favorite_messages": total_msgs,
+        "pending_decisions": pending_decisions,
+        "pending_drafts": pending_drafts,
+        "updated_at": snap.as_ref().map(|s| s.updated_at),
+        "self_room": self_room,
+    })
+}
+
+async fn load_company_groundable_assets(state: &AppState) -> Vec<GroundableAsset> {
+    state
+        .db
+        .list_company_groundable_assets(300)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| GroundableAsset {
+            public_id: r.public_id.to_string(),
+            source_system: r.source_system,
+            external_id: r.external_id,
+            external_url: r.external_url,
+            folder_trail: r.folder_trail,
+            title: r.title,
+            summary: r.summary,
+            dept_code: r.dept_code,
+            plain_excerpt: r.plain_excerpt,
+        })
+        .collect()
+}
+
+async fn build_and_store_favorites_briefing(
+    state: &AppState,
+    sync_iris: bool,
+    use_ai: bool,
+    force_ai: bool,
+) -> Result<(moa_db::mhub::MhubBriefingSnapshotRow, bool), String> {
+    let fav_rooms = state
+        .db
+        .list_mhub_favorite_rooms()
+        .await
+        .map_err(|_| "즐겨찾기 대화방 조회 실패".to_string())?;
+
+    if sync_iris {
+        for r in &fav_rooms {
+            if r.platform == "kakao" {
+                ensure_live_room_history(state, &r.room_id, true).await;
+            }
+        }
+    }
+
+    let (live_fp, fav_ids, total_msgs) = state
+        .db
+        .compute_mhub_favorites_fingerprint()
+        .await
+        .map_err(|_| "브리핑 지문 계산 실패".to_string())?;
+
+    if let Ok(Some(existing)) = state
+        .db
+        .get_mhub_briefing_snapshot(BRIEFING_SCOPE_FAVORITES)
+        .await
+    {
+        if !force_ai && existing.source_fingerprint == live_fp {
+            return Ok((existing, true));
+        }
+    }
+
+    let mut room_inputs = Vec::with_capacity(fav_rooms.len());
+    for r in &fav_rooms {
+        let msgs = state
+            .db
+            .list_mhub_messages(&r.room_id, 0, 80)
+            .await
+            .unwrap_or_default();
+        let msg_inputs = msgs
+            .into_iter()
+            .map(|m| {
+                let atts = m
+                    .attachments_json
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                BriefingMessageInput {
+                    id: m.id,
+                    room_id: m.room_id,
+                    room_name: r.room_name.clone(),
+                    sender: m.sender,
+                    direction: m.direction,
+                    msg_type: m.msg_type,
+                    body: m.body,
+                    msg_ts: m.msg_ts,
+                    attachments: atts,
+                }
+            })
+            .collect();
+        room_inputs.push(BriefingRoomInput {
+            room_id: r.room_id.clone(),
+            room_name: r.room_name.clone(),
+            platform: r.platform.clone(),
+            source: r.source.clone(),
+            member_count: r.member_count,
+            unread_count: r.unread_count,
+            room_note: r.room_note.clone(),
+            messages: msg_inputs,
+        });
+    }
+
+    let company_assets = load_company_groundable_assets(state).await;
+    let mut payload = build_executive_briefing_deterministic(&room_inputs, &company_assets);
+
+    if use_ai && !room_inputs.is_empty() {
+        let (gemini_key, _) = diagnose_atlas_gemini_status(state).await;
+        if let Some(ref key) = gemini_key {
+            let ctx_txt = build_gemini_briefing_prompt_context(&payload);
+            let sys_prompt = "한국어 기업 대표이사 비서실 브리핑 편집자입니다. 제공된 즐겨찾기 카톡방 사실(금액·마감·근거 문서명)만 사용해 대표님이 30초 안에 판단할 수 있도록 군더더기 없는 한국어로 다듬으세요. 새로운 숫자·URL·문서명을 지어내지 마세요. AI 상투어(~배치했습니다, 한눈에, 확인할 수 있습니다)를 쓰지 마세요. 반드시 아래 JSON으로만 응답:\n{\n  \"headline\": \"전체 현황 1줄 요약 (48자 이내)\",\n  \"decision_summaries\": [{\"id\": \"기존 id\", \"summary\": \"결정할 핵심·금액·마감 1줄 요약 (85자 이내)\"}],\n  \"room_one_liners\": [{\"room_id\": \"기존 room_id\", \"one_liner\": \"이 방의 현재 핵심 1줄 (65자 이내)\"}]\n}";
+            if let Ok((used_model, llm_json)) =
+                gemini_synthesize_dashboard_json(key, sys_prompt, &ctx_txt).await
+            {
+                payload.ai_mode = "gemini_hybrid".to_string();
+                payload.ai_model = used_model;
+                apply_briefing_gemini_overlay(&mut payload, &llm_json);
+            }
+        }
+    }
+
+    let briefing_val = serde_json::to_value(&payload).unwrap_or_else(|_| json!({}));
+    let saved = state
+        .db
+        .upsert_mhub_briefing_snapshot(
+            BRIEFING_SCOPE_FAVORITES,
+            &live_fp,
+            &fav_ids,
+            total_msgs as i32,
+            &payload.ai_mode,
+            &payload.ai_model,
+            &briefing_val,
+        )
+        .await
+        .map_err(|_| "브리핑 스냅샷 저장 실패".to_string())?;
+    Ok((saved, false))
+}
+
+async fn dispatch_plain_text_to_room(
+    state: &AppState,
+    ctx: &RequestContext,
+    user: &moa_db::models::UserRow,
+    room: &moa_db::mhub::MhubRoomRow,
+    text: &str,
+    audit_action: &str,
+    audit_note: &str,
+) -> Result<moa_db::mhub::MhubMessageRow, (StatusCode, String)> {
+    let clean = text.trim();
+    if clean.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "전송할 메시지 내용이 비어 있습니다".to_string()));
+    }
+    if clean.chars().count() > 4000 {
+        return Err((StatusCode::BAD_REQUEST, "메시지는 4,000자 이하여야 합니다".to_string()));
+    }
+    if has_outbound_phi(clean) {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "민감정보(주민등록번호·카드번호) 패턴이 감지되어 발송이 차단되었습니다".to_string(),
+        ));
+    }
+
+    let plat_row = state
+        .db
+        .get_mhub_platform(&room.platform)
+        .await
+        .ok()
+        .flatten();
+    let mode = plat_row
+        .as_ref()
+        .map(|p| p.mode.as_str())
+        .unwrap_or("mock");
+    let is_live = mode == "live" && room.source == "live";
+
+    let mut dispatch_resp = json!({ "status": "mock_sent", "room": room.room_id });
+    if is_live && room.platform == "kakao" {
+        let ep = plat_row
+            .as_ref()
+            .map(|p| p.endpoint_url.as_str())
+            .unwrap_or("http://127.0.0.1:3000");
+        let client = LiveIrisClient::new(ep).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+        dispatch_resp = client
+            .send_reply(&room.room_id, "text", json!(clean))
+            .await
+            .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+        let _ = state
+            .db
+            .log_mhub_packet(
+                "OUTBOUND_IRIS",
+                "POST",
+                &format!("{}/reply", client.base_url()),
+                200,
+                &json!({ "room": room.room_id, "action": audit_action, "len": clean.len() }),
+            )
+            .await;
+    } else if is_live && room.platform == "telegram" {
+        let Some((client, _)) = resolve_telegram_client(state).await else {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "텔레그램 봇 토큰이 설정되지 않았습니다".to_string(),
+            ));
+        };
+        dispatch_resp = client
+            .send_text(&room.room_id, clean)
+            .await
+            .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+        let _ = state
+            .db
+            .log_mhub_packet(
+                "OUTBOUND_TELEGRAM",
+                "POST",
+                "https://api.telegram.org/bot***REDACTED***/sendMessage",
+                200,
+                &json!({ "chat_id": room.room_id, "action": audit_action }),
+            )
+            .await;
+    } else {
+        let _ = state
+            .db
+            .log_mhub_packet(
+                "OUTBOUND_MOCK",
+                "POST",
+                &format!("mock://{}/reply", room.platform),
+                200,
+                &json!({ "room": room.room_id, "action": audit_action, "len": clean.len() }),
+            )
+            .await;
+    }
+
+    let now_ts = Utc::now().timestamp();
+    let preview: String = clean.replace('\n', " ").chars().take(120).collect();
+    let _ = state
+        .db
+        .upsert_mhub_room(&UpsertMhubRoomInput {
+            room_id: &room.room_id,
+            room_name: &room.room_name,
+            source: &room.source,
+            platform: &room.platform,
+            room_kind: &room.room_kind,
+            member_count: room.member_count,
+            last_preview: &preview,
+            last_ts: now_ts,
+            unread_count: Some(0),
+            inc_unread: 0,
+            init_favorite: None,
+            preserve_name: true,
+        })
+        .await;
+
+    let atts_val = Value::Array(extract_links_from_text(clean));
+    let saved = state
+        .db
+        .insert_mhub_message(&InsertMhubMessageInput {
+            room_id: &room.room_id,
+            room_name: &room.room_name,
+            platform: &room.platform,
+            direction: "outbound",
+            sender: "나 (내 계정)",
+            msg_type: "text",
+            body: clean,
+            attachments_json: &atts_val,
+            raw_json: &dispatch_resp,
+            msg_ts: now_ts,
+            kakao_log_id: "",
+        })
+        .await
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "전송 기록 저장 실패".to_string()))?;
+
+    write_atlas_audit(
+        state,
+        ctx,
+        user,
+        audit_action,
+        Some("mhub_room"),
+        Some(saved.id),
+        Some(&room.room_name),
+        "allow",
+        Some(&json!({ "room_id": room.room_id, "platform": room.platform, "live": is_live })),
+        audit_note,
+    )
+    .await;
+
+    Ok(saved)
+}
+
+/// Zero-KRW real-time read endpoint for the Executive Briefing dashboard (`✦ 대표 브리핑`).
+/// Never calls Gemini on GET; auto-builds a deterministic snapshot if none exists yet.
+pub async fn get_hub_briefing(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(res) =
+        require_hub_admin(&state, &ctx, &headers, "GET /hub/api/briefing", false).await
+    {
+        return res;
+    }
+
+    let (live_fp, _fav_ids, _total_msgs) = state
+        .db
+        .compute_mhub_favorites_fingerprint()
+        .await
+        .unwrap_or_else(|_| (String::new(), Vec::new(), 0));
+
+    let snapshot = match state
+        .db
+        .get_mhub_briefing_snapshot(BRIEFING_SCOPE_FAVORITES)
+        .await
+        .ok()
+        .flatten()
+    {
+        Some(existing) => existing,
+        None => match build_and_store_favorites_briefing(&state, false, false, false).await {
+            Ok((created, _)) => created,
+            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+        },
+    };
+
+    let is_stale = snapshot.source_fingerprint != live_fp;
+    let favorite_rooms = state.db.list_mhub_favorite_rooms().await.unwrap_or_default();
+    let self_room = state.db.find_mhub_self_room().await.ok().flatten();
+    let drafts = state.db.list_mhub_drafts(40).await.unwrap_or_default();
+    let (gemini_key, _) = diagnose_atlas_gemini_status(&state).await;
+
+    no_store_json(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "snapshot": snapshot,
+            "is_stale": is_stale,
+            "favorite_rooms": favorite_rooms,
+            "self_room": self_room,
+            "drafts": drafts,
+            "gemini_available": gemini_key.is_some(),
+        }),
+    )
+}
+
+#[derive(Deserialize)]
+pub struct BriefingRefreshBody {
+    pub sync_iris: Option<bool>,
+    pub use_ai: Option<bool>,
+    pub force_ai: Option<bool>,
+}
+
+/// Refreshes the real-time Executive Briefing across all currently favorited rooms.
+/// Skips Gemini (0 KRW) when source fingerprint is unchanged unless `force_ai = true`.
+pub async fn post_hub_briefing_refresh(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Json(body): Json<BriefingRefreshBody>,
+) -> Response {
+    let sess = match require_hub_admin(
+        &state,
+        &ctx,
+        &headers,
+        "POST /hub/api/briefing/refresh",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+
+    let sync_iris = body.sync_iris.unwrap_or(true);
+    let use_ai = body.use_ai.unwrap_or(false);
+    let force_ai = body.force_ai.unwrap_or(false);
+
+    match build_and_store_favorites_briefing(&state, sync_iris, use_ai, force_ai).await {
+        Ok((snapshot, skipped_ai)) => {
+            let favorite_rooms = state.db.list_mhub_favorite_rooms().await.unwrap_or_default();
+            let self_room = state.db.find_mhub_self_room().await.ok().flatten();
+            let drafts = state.db.list_mhub_drafts(40).await.unwrap_or_default();
+            let (gemini_key, _) = diagnose_atlas_gemini_status(&state).await;
+
+            write_atlas_audit(
+                &state,
+                &ctx,
+                &sess.user,
+                "mhub.briefing.refresh",
+                Some("mhub_briefing"),
+                Some(snapshot.id),
+                Some(BRIEFING_SCOPE_FAVORITES),
+                "allow",
+                Some(&json!({
+                    "favorite_rooms": favorite_rooms.len(),
+                    "ai_mode": snapshot.ai_mode,
+                    "skipped_ai": skipped_ai,
+                })),
+                "실시간 즐겨찾기 대표 브리핑 갱신",
+            )
+            .await;
+
+            no_store_json(
+                StatusCode::OK,
+                json!({
+                    "ok": true,
+                    "snapshot": snapshot,
+                    "is_stale": false,
+                    "skipped_ai": skipped_ai,
+                    "favorite_rooms": favorite_rooms,
+                    "self_room": self_room,
+                    "drafts": drafts,
+                    "gemini_available": gemini_key.is_some(),
+                }),
+            )
+        }
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct MessageCopilotBody {
+    pub msg_id: i64,
+    pub use_ai: Option<bool>,
+}
+
+/// Analyzes a single message bubble against room context + company-only Notion/Sheets Atlas assets.
+pub async fn post_hub_message_copilot(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Json(body): Json<MessageCopilotBody>,
+) -> Response {
+    if let Err(res) = require_hub_admin(
+        &state,
+        &ctx,
+        &headers,
+        "POST /hub/api/briefing/message-copilot",
+        true,
+    )
+    .await
+    {
+        return res;
+    }
+
+    let Some(msg) = state.db.get_mhub_message(body.msg_id).await.ok().flatten() else {
+        return json_err(StatusCode::NOT_FOUND, "대상 메시지를 찾을 수 없습니다");
+    };
+    let room_name = state
+        .db
+        .get_mhub_room(&msg.room_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|r| r.room_name)
+        .unwrap_or_else(|| msg.room_name.clone());
+
+    let ctx_rows = state
+        .db
+        .list_mhub_messages(&msg.room_id, 0, 30)
+        .await
+        .unwrap_or_default();
+
+    let to_input = |m: moa_db::mhub::MhubMessageRow| BriefingMessageInput {
+        id: m.id,
+        room_id: m.room_id,
+        room_name: room_name.clone(),
+        sender: m.sender,
+        direction: m.direction,
+        msg_type: m.msg_type,
+        body: m.body,
+        msg_ts: m.msg_ts,
+        attachments: m.attachments_json.as_array().cloned().unwrap_or_default(),
+    };
+    let target_in = to_input(msg);
+    let ctx_in: Vec<BriefingMessageInput> = ctx_rows.into_iter().map(to_input).collect();
+    let company_assets = load_company_groundable_assets(&state).await;
+
+    let mut result = analyze_message_for_copilot(&target_in, &ctx_in, &company_assets);
+
+    if body.use_ai.unwrap_or(false) {
+        let (gemini_key, _) = diagnose_atlas_gemini_status(&state).await;
+        if let Some(ref key) = gemini_key {
+            let cites_txt: String = result
+                .citations
+                .iter()
+                .take(4)
+                .map(|c| format!("- [{}] {}: {}", c.source_label, c.title, c.snippet))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let user_ctx = format!(
+                "대화방: {}\n발신자: {}\n메시지 원문:\n{}\n\n연결된 사내 근거 문서:\n{}",
+                result.room_name,
+                result.sender,
+                scrub_inline_phi(&target_in.body),
+                cites_txt
+            );
+            let sys_prompt = "한국어 기업 대표 비서실 AI입니다. 직원이 카톡방에 올린 메시지를 대표님이 바로 이해하고 판단할 수 있게 해독하고, 보강 보고 초안과 담당자 확인 질문을 작성하세요. 근거 문서의 숫자·제목만 쓰고 지어내지 마세요. 반드시 아래 JSON으로만 응답:\n{\n  \"plain_translation\": \"대표님 관점 쉬운 해독 2줄 이내\",\n  \"expected_ceo_questions\": [\"대표님 예상 질문 1\", \"예상 질문 2\"],\n  \"report_supplement_draft\": \"대표님께 보강 보고할 카톡 초안\",\n  \"staff_followup_draft\": \"담당자에게 빠진 정보를 묻는 정중한 카톡 초안\"\n}";
+            if let Ok((_used_model, llm_json)) =
+                gemini_synthesize_dashboard_json(key, sys_prompt, &user_ctx).await
+            {
+                result.ai_mode = "gemini_hybrid".to_string();
+                if let Some(pt) = llm_json.get("plain_translation").and_then(|v| v.as_str()) {
+                    if !pt.trim().is_empty() {
+                        result.plain_translation = scrub_inline_phi(pt.trim());
+                    }
+                }
+                if let Some(arr) = llm_json
+                    .get("expected_ceo_questions")
+                    .and_then(|v| v.as_array())
+                {
+                    let qs: Vec<String> = arr
+                        .iter()
+                        .filter_map(|v| v.as_str())
+                        .map(|s| scrub_inline_phi(s.trim()))
+                        .filter(|s| !s.is_empty())
+                        .take(3)
+                        .collect();
+                    if !qs.is_empty() {
+                        result.expected_ceo_questions = qs;
+                    }
+                }
+                if let Some(rd) = llm_json
+                    .get("report_supplement_draft")
+                    .and_then(|v| v.as_str())
+                {
+                    if !rd.trim().is_empty() {
+                        result.report_supplement_draft = scrub_inline_phi(rd.trim());
+                    }
+                }
+                if let Some(sd) = llm_json
+                    .get("staff_followup_draft")
+                    .and_then(|v| v.as_str())
+                {
+                    if !sd.trim().is_empty() {
+                        result.staff_followup_draft = scrub_inline_phi(sd.trim());
+                    }
+                }
+            }
+        }
+    }
+
+    no_store_json(StatusCode::OK, json!({ "ok": true, "result": result }))
+}
+
+#[derive(Deserialize)]
+pub struct BriefingSendSelfBody {
+    pub title: Option<String>,
+    pub body_text: String,
+    pub draft_kind: Option<String>,
+    pub target_room_id: Option<String>,
+    pub target_room_name: Option<String>,
+    pub source_msg_id: Option<i64>,
+    pub sources_json: Option<Value>,
+}
+
+/// Sends a briefing or draft STRICTLY to the user's verified KakaoTalk self-chat (`나와의 채팅`)
+/// and records it in the approval queue for optional later copy/approval. Never sends to external rooms!
+pub async fn post_hub_briefing_send_self(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Json(body): Json<BriefingSendSelfBody>,
+) -> Response {
+    let sess = match require_hub_admin(
+        &state,
+        &ctx,
+        &headers,
+        "POST /hub/api/briefing/send-self",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+
+    let Some(self_room) = state.db.find_mhub_self_room().await.ok().flatten() else {
+        return json_err(
+            StatusCode::NOT_FOUND,
+            "'나와의 채팅' 방을 찾을 수 없습니다. 먼저 '대화방 동기화'를 실행해 주세요",
+        );
+    };
+    if !is_self_chat_room(&self_room.room_name, self_room.member_count, &self_room.platform) {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "안전 검증 실패: 나와의 채팅 방으로만 자동 전송할 수 있습니다",
+        );
+    }
+
+    let sent_msg = match dispatch_plain_text_to_room(
+        &state,
+        &ctx,
+        &sess.user,
+        &self_room,
+        &body.body_text,
+        "mhub.briefing.send_self",
+        "대표 브리핑/초안을 나와의 채팅으로 전송",
+    )
+    .await
+    {
+        Ok(m) => m,
+        Err((st, e)) => return json_err(st, &e),
+    };
+
+    let kind = match body.draft_kind.as_deref().unwrap_or("ceo_digest") {
+        k @ ("ceo_digest" | "report_supplement" | "staff_followup" | "reply_draft") => k,
+        _ => "ceo_digest",
+    };
+    let title = body
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("실시간 대표 브리핑");
+    let sources = body.sources_json.unwrap_or_else(|| json!([]));
+    let saved_draft = match state
+        .db
+        .create_mhub_draft(
+            kind,
+            body.target_room_id.as_deref().unwrap_or("").trim(),
+            body.target_room_name.as_deref().unwrap_or("").trim(),
+            body.source_msg_id,
+            title,
+            body.body_text.trim(),
+            &sources,
+            sess.user.id,
+        )
+        .await
+    {
+        Ok(d) => state
+            .db
+            .mark_mhub_draft_sent_self(d.public_id)
+            .await
+            .ok()
+            .flatten()
+            .or(Some(d)),
+        Err(_) => None,
+    };
+
+    no_store_json(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "self_room": { "room_id": self_room.room_id, "room_name": self_room.room_name },
+            "message": sent_msg,
+            "draft": saved_draft,
+        }),
+    )
+}
+
+pub async fn get_hub_drafts(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(res) = require_hub_admin(&state, &ctx, &headers, "GET /hub/api/drafts", false).await
+    {
+        return res;
+    }
+    let drafts = state.db.list_mhub_drafts(50).await.unwrap_or_default();
+    let self_room = state.db.find_mhub_self_room().await.ok().flatten();
+    no_store_json(
+        StatusCode::OK,
+        json!({ "ok": true, "drafts": drafts, "self_room": self_room }),
+    )
+}
+
+#[derive(Deserialize)]
+pub struct DraftCreateBody {
+    pub draft_kind: Option<String>,
+    pub target_room_id: Option<String>,
+    pub target_room_name: Option<String>,
+    pub source_msg_id: Option<i64>,
+    pub title: String,
+    pub body_text: String,
+    pub sources_json: Option<Value>,
+}
+
+pub async fn post_hub_draft_create(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Json(body): Json<DraftCreateBody>,
+) -> Response {
+    let sess =
+        match require_hub_admin(&state, &ctx, &headers, "POST /hub/api/drafts", true).await {
+            Ok(s) => s,
+            Err(res) => return res,
+        };
+    let title = body.title.trim();
+    let text = body.body_text.trim();
+    if title.is_empty() || text.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "초안 제목과 본문이 필요합니다");
+    }
+    if text.chars().count() > 4000 {
+        return json_err(StatusCode::BAD_REQUEST, "초안 본문은 4,000자 이하여야 합니다");
+    }
+    if has_outbound_phi(text) {
+        return json_err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "민감정보(주민등록번호·카드번호) 패턴이 감지되어 초안 저장이 차단되었습니다",
+        );
+    }
+    let kind = match body.draft_kind.as_deref().unwrap_or("report_supplement") {
+        k @ ("ceo_digest" | "report_supplement" | "staff_followup" | "reply_draft") => k,
+        _ => "report_supplement",
+    };
+    let target_id = body.target_room_id.as_deref().unwrap_or("").trim();
+    let target_name = if let Some(n) = body
+        .target_room_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        n.to_string()
+    } else if !target_id.is_empty() {
+        state
+            .db
+            .get_mhub_room(target_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|r| r.room_name)
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let sources = body.sources_json.unwrap_or_else(|| json!([]));
+    match state
+        .db
+        .create_mhub_draft(
+            kind,
+            target_id,
+            &target_name,
+            body.source_msg_id,
+            title,
+            text,
+            &sources,
+            sess.user.id,
+        )
+        .await
+    {
+        Ok(draft) => no_store_json(StatusCode::CREATED, json!({ "ok": true, "draft": draft })),
+        Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "승인 대기 초안 저장 실패"),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct DraftPatchBody {
+    pub target_room_id: Option<String>,
+    pub body_text: String,
+}
+
+pub async fn patch_hub_draft(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Path(id_str): Path<String>,
+    Json(body): Json<DraftPatchBody>,
+) -> Response {
+    if let Err(res) =
+        require_hub_admin(&state, &ctx, &headers, "PATCH /hub/api/drafts/{id}", true).await
+    {
+        return res;
+    }
+    let Ok(pub_id) = Uuid::parse_str(id_str.trim()) else {
+        return json_err(StatusCode::BAD_REQUEST, "올바른 초안 ID가 아닙니다");
+    };
+    let text = body.body_text.trim();
+    if text.is_empty() || text.chars().count() > 4000 {
+        return json_err(StatusCode::BAD_REQUEST, "초안 본문 길이를 확인해 주세요");
+    }
+    if has_outbound_phi(text) {
+        return json_err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "민감정보(주민등록번호·카드번호) 패턴이 감지되어 수정이 차단되었습니다",
+        );
+    }
+    let Some(existing) = state.db.get_mhub_draft_by_public_id(pub_id).await.ok().flatten() else {
+        return json_err(StatusCode::NOT_FOUND, "초안을 찾을 수 없습니다");
+    };
+    let next_room_id = body
+        .target_room_id
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or(&existing.target_room_id);
+    let next_room_name = if next_room_id.is_empty() {
+        String::new()
+    } else {
+        state
+            .db
+            .get_mhub_room(next_room_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|r| r.room_name)
+            .unwrap_or_else(|| existing.target_room_name.clone())
+    };
+    match state
+        .db
+        .update_mhub_draft_body_and_target(pub_id, next_room_id, &next_room_name, text)
+        .await
+    {
+        Ok(Some(draft)) => no_store_json(StatusCode::OK, json!({ "ok": true, "draft": draft })),
+        _ => json_err(StatusCode::INTERNAL_SERVER_ERROR, "초안 수정 실패"),
+    }
+}
+
+pub async fn delete_hub_draft(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Path(id_str): Path<String>,
+) -> Response {
+    if let Err(res) =
+        require_hub_admin(&state, &ctx, &headers, "DELETE /hub/api/drafts/{id}", true).await
+    {
+        return res;
+    }
+    let Ok(pub_id) = Uuid::parse_str(id_str.trim()) else {
+        return json_err(StatusCode::BAD_REQUEST, "올바른 초안 ID가 아닙니다");
+    };
+    match state.db.dismiss_mhub_draft(pub_id).await {
+        Ok(true) => no_store_json(StatusCode::OK, json!({ "ok": true })),
+        Ok(false) => json_err(StatusCode::NOT_FOUND, "초안을 찾을 수 없습니다"),
+        Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "초안 삭제 실패"),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct DraftSendSelfBody {
+    pub body_text: Option<String>,
+}
+
+/// Sends a queued draft STRICTLY to `나와의 채팅` for preview before human approval.
+pub async fn post_hub_draft_send_self(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Path(id_str): Path<String>,
+    Json(body): Json<DraftSendSelfBody>,
+) -> Response {
+    let sess = match require_hub_admin(
+        &state,
+        &ctx,
+        &headers,
+        "POST /hub/api/drafts/{id}/send-self",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    let Ok(pub_id) = Uuid::parse_str(id_str.trim()) else {
+        return json_err(StatusCode::BAD_REQUEST, "올바른 초안 ID가 아닙니다");
+    };
+    let Some(draft) = state.db.get_mhub_draft_by_public_id(pub_id).await.ok().flatten() else {
+        return json_err(StatusCode::NOT_FOUND, "초안을 찾을 수 없습니다");
+    };
+    let Some(self_room) = state.db.find_mhub_self_room().await.ok().flatten() else {
+        return json_err(
+            StatusCode::NOT_FOUND,
+            "'나와의 채팅' 방을 찾을 수 없습니다. 먼저 '대화방 동기화'를 실행해 주세요",
+        );
+    };
+    if !is_self_chat_room(&self_room.room_name, self_room.member_count, &self_room.platform) {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "안전 검증 실패: 나와의 채팅 방으로만 사전 전송할 수 있습니다",
+        );
+    }
+    let final_text = body
+        .body_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&draft.body_text);
+    if final_text != draft.body_text {
+        let _ = state
+            .db
+            .update_mhub_draft_body_and_target(
+                pub_id,
+                &draft.target_room_id,
+                &draft.target_room_name,
+                final_text,
+            )
+            .await;
+    }
+
+    let sent_msg = match dispatch_plain_text_to_room(
+        &state,
+        &ctx,
+        &sess.user,
+        &self_room,
+        final_text,
+        "mhub.draft.send_self",
+        "승인 대기 초안을 나와의 채팅으로 사전 발송",
+    )
+    .await
+    {
+        Ok(m) => m,
+        Err((st, e)) => return json_err(st, &e),
+    };
+    let updated = state
+        .db
+        .mark_mhub_draft_sent_self(pub_id)
+        .await
+        .ok()
+        .flatten();
+
+    no_store_json(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "self_room": { "room_id": self_room.room_id, "room_name": self_room.room_name },
+            "message": sent_msg,
+            "draft": updated,
+        }),
+    )
+}
+
+#[derive(Deserialize)]
+pub struct DraftApproveSendBody {
+    pub confirm_room_id: String,
+    pub body_text: Option<String>,
+}
+
+/// Human-in-the-loop explicit approval endpoint: sends the reviewed draft to `confirm_room_id`.
+pub async fn post_hub_draft_approve_send(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Path(id_str): Path<String>,
+    Json(body): Json<DraftApproveSendBody>,
+) -> Response {
+    let sess = match require_hub_admin(
+        &state,
+        &ctx,
+        &headers,
+        "POST /hub/api/drafts/{id}/approve-send",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    let Ok(pub_id) = Uuid::parse_str(id_str.trim()) else {
+        return json_err(StatusCode::BAD_REQUEST, "올바른 초안 ID가 아닙니다");
+    };
+    let Some(draft) = state.db.get_mhub_draft_by_public_id(pub_id).await.ok().flatten() else {
+        return json_err(StatusCode::NOT_FOUND, "초안을 찾을 수 없습니다");
+    };
+    if draft.status == "approved_sent" {
+        return json_err(StatusCode::CONFLICT, "이미 승인 및 전송이 완료된 초안입니다");
+    }
+    let room_id = body.confirm_room_id.trim();
+    if room_id.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "전송할 대상 대화방을 선택해 주세요");
+    }
+    let Some(room) = state.db.get_mhub_room(room_id).await.ok().flatten() else {
+        return json_err(StatusCode::NOT_FOUND, "대상 대화방을 찾을 수 없습니다");
+    };
+    let final_text = body
+        .body_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&draft.body_text);
+
+    let sent_msg = match dispatch_plain_text_to_room(
+        &state,
+        &ctx,
+        &sess.user,
+        &room,
+        final_text,
+        "mhub.draft.approve_send",
+        "승인 대기 초안을 관리자 최종 승인 후 대상 대화방으로 전송",
+    )
+    .await
+    {
+        Ok(m) => m,
+        Err((st, e)) => return json_err(st, &e),
+    };
+
+    let updated = state
+        .db
+        .mark_mhub_draft_approved_sent(pub_id, &room.room_id, &room.room_name, final_text)
+        .await
+        .ok()
+        .flatten();
+
+    no_store_json(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "message": sent_msg,
+            "draft": updated,
+        }),
+    )
 }

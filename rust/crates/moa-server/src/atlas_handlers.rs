@@ -3599,7 +3599,7 @@ async fn resolve_atlas_gemini_key(state: &AppState) -> Option<String> {
     None
 }
 
-async fn diagnose_atlas_gemini_status(state: &AppState) -> (Option<String>, String) {
+pub(crate) async fn diagnose_atlas_gemini_status(state: &AppState) -> (Option<String>, String) {
     if let Some(key) = resolve_atlas_gemini_key(state).await {
         return (Some(key), String::new());
     }

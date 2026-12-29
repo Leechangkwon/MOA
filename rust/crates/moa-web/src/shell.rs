@@ -1628,9 +1628,14 @@ pub fn render_module_shell(
             let cls_hub = nav_cls("hub");
             format!(
                 r##"    <button id="nav-hub-sync" class="btn" type="button" data-hub-action="sync" data-tip="대화방 동기화"><span class="icon" data-icon="restore"></span><span>대화방 동기화</span></button>
+    <p class="nav-title">브리핑 · 승인</p>
+    <nav class="nav" aria-label="대표 브리핑 및 승인함">
+      <button id="nav-hub-briefing" class="{cls_hub}" type="button" data-hub-view="briefing" aria-current="page" data-tip="실시간 대표 브리핑"><span class="icon" data-icon="assistant"></span><span>대표 브리핑</span><span class="badge badge--internal" data-hub-briefing-badge hidden></span></button>
+      <button id="nav-hub-drafts" class="nav__item" type="button" data-hub-view="drafts" data-tip="승인 대기함 · 나와의 채팅"><span class="icon" data-icon="edit"></span><span>승인 대기함</span><span class="badge" data-hub-drafts-badge hidden></span></button>
+    </nav>
     <p class="nav-title">메신저</p>
     <nav class="nav" aria-label="메신저 플랫폼">
-      <button id="nav-hub-all" class="{cls_hub}" type="button" data-hub-platform="all" aria-current="page" data-tip="전체 대화"><span class="icon" data-icon="inbox"></span><span>전체 대화</span><span class="badge badge--internal" data-hub-unread="all" hidden></span></button>
+      <button id="nav-hub-all" class="nav__item" type="button" data-hub-platform="all" data-tip="전체 대화"><span class="icon" data-icon="inbox"></span><span>전체 대화</span><span class="badge badge--internal" data-hub-unread="all" hidden></span></button>
       <button id="nav-hub-kakao" class="nav__item" type="button" data-hub-platform="kakao" data-tip="카카오톡 · Iris"><span class="icon" data-icon="messages"></span><span>카카오톡 · Iris</span><span class="badge badge--internal" data-hub-unread="kakao" hidden></span></button>
       <button id="nav-hub-telegram" class="nav__item" type="button" data-hub-platform="telegram" data-tip="텔레그램"><span class="icon" data-icon="community"></span><span>텔레그램</span><span class="badge badge--internal" data-hub-unread="telegram" hidden></span></button>
     </nav>

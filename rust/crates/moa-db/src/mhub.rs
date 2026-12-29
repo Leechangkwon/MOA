@@ -3,6 +3,7 @@
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
+use uuid::Uuid;
 
 use crate::Database;
 
@@ -93,6 +94,59 @@ pub struct MhubMessageRow {
     pub kakao_log_id: String,
     pub is_pinned: bool,
     pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct MhubBriefingSnapshotRow {
+    pub id: i64,
+    pub scope_key: String,
+    pub source_fingerprint: String,
+    pub favorite_room_ids: Vec<String>,
+    pub message_count: i32,
+    pub ai_mode: String,
+    pub ai_model: String,
+    pub briefing_json: Value,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct MhubDraftQueueRow {
+    pub id: i64,
+    pub public_id: Uuid,
+    pub draft_kind: String,
+    pub target_room_id: String,
+    pub target_room_name: String,
+    pub source_msg_id: Option<i64>,
+    pub title: String,
+    pub body_text: String,
+    pub sources_json: Value,
+    pub status: String,
+    pub sent_self_at: Option<DateTime<Utc>>,
+    pub approved_sent_at: Option<DateTime<Utc>>,
+    pub created_by: i64,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct CompanyGroundableAssetRow {
+    pub public_id: Uuid,
+    pub source_system: String,
+    pub external_id: String,
+    pub external_url: String,
+    pub folder_trail: String,
+    pub title: String,
+    pub summary: String,
+    pub dept_code: String,
+    pub plain_excerpt: String,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct FavoriteRoomFpRow {
+    pub room_id: String,
+    pub max_msg_id: i64,
+    pub max_msg_ts: i64,
+    pub msg_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -506,5 +560,291 @@ impl Database {
         .bind(limit.clamp(1, 50))
         .fetch_all(self.pool())
         .await
+    }
+
+    pub async fn list_mhub_favorite_rooms(&self) -> Result<Vec<MhubRoomRow>, sqlx::Error> {
+        sqlx::query_as::<_, MhubRoomRow>(
+            "SELECT room_id, room_name, source, platform, room_kind, member_count, \
+                    last_preview, last_message_at, last_ts, unread_count, is_favorite, room_note, updated_at \
+             FROM public.mhub_rooms \
+             WHERE is_favorite = true \
+             ORDER BY last_ts DESC, updated_at DESC",
+        )
+        .fetch_all(self.pool())
+        .await
+    }
+
+    pub async fn find_mhub_self_room(&self) -> Result<Option<MhubRoomRow>, sqlx::Error> {
+        sqlx::query_as::<_, MhubRoomRow>(
+            "SELECT room_id, room_name, source, platform, room_kind, member_count, \
+                    last_preview, last_message_at, last_ts, unread_count, is_favorite, room_note, updated_at \
+             FROM public.mhub_rooms \
+             WHERE platform = 'kakao' \
+               AND (member_count = 1 OR room_name ILIKE '%나와의 채팅%' OR room_name ILIKE '%나와의 대화%') \
+             ORDER BY CASE WHEN room_name ILIKE '%나와의 채팅%' THEN 0 ELSE 1 END, \
+                      CASE WHEN source = 'live' THEN 0 ELSE 1 END, \
+                      last_ts DESC \
+             LIMIT 1",
+        )
+        .fetch_optional(self.pool())
+        .await
+    }
+
+    /// Computes a deterministic fingerprint across all currently favorited rooms + company Atlas assets.
+    pub async fn compute_mhub_favorites_fingerprint(&self) -> Result<(String, Vec<String>, i64), sqlx::Error> {
+        let fav_rows = sqlx::query_as::<_, FavoriteRoomFpRow>(
+            "SELECT r.room_id, \
+                    COALESCE(MAX(m.id), 0) AS max_msg_id, \
+                    COALESCE(MAX(m.msg_ts), 0) AS max_msg_ts, \
+                    COUNT(m.id) AS msg_count \
+             FROM public.mhub_rooms r \
+             LEFT JOIN public.mhub_messages m ON m.room_id = r.room_id \
+             WHERE r.is_favorite = true \
+             GROUP BY r.room_id \
+             ORDER BY r.room_id ASC",
+        )
+        .fetch_all(self.pool())
+        .await?;
+
+        let (asset_cnt, asset_ts): (i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*), COALESCE(EXTRACT(EPOCH FROM MAX(updated_at))::bigint, 0) \
+             FROM public.atlas_assets \
+             WHERE visibility = 'company' AND is_reference_archive = false",
+        )
+        .fetch_one(self.pool())
+        .await?;
+
+        let mut room_ids = Vec::with_capacity(fav_rows.len());
+        let mut total_msgs = 0i64;
+        let mut parts = Vec::with_capacity(fav_rows.len() + 1);
+        for row in fav_rows {
+            room_ids.push(row.room_id.clone());
+            total_msgs += row.msg_count;
+            parts.push(format!(
+                "{}:{}:{}:{}",
+                row.room_id, row.max_msg_id, row.max_msg_ts, row.msg_count
+            ));
+        }
+        parts.push(format!("atlas:{asset_cnt}:{asset_ts}"));
+        let raw = parts.join("|");
+        let fp = moa_core::atlas_collector::compute_content_sha256(&raw);
+        Ok((fp, room_ids, total_msgs))
+    }
+
+    /// Strictly loads company-visible, non-reference-archive Atlas assets for briefing/copilot citations.
+    pub async fn list_company_groundable_assets(
+        &self,
+        limit: i64,
+    ) -> Result<Vec<CompanyGroundableAssetRow>, sqlx::Error> {
+        sqlx::query_as::<_, CompanyGroundableAssetRow>(
+            "SELECT a.public_id, a.source_system, a.external_id, a.external_url, \
+                    a.folder_trail, a.title, a.summary, a.dept_code, \
+                    COALESCE(( \
+                        SELECT left(string_agg(b.plain_text, ' ' ORDER BY b.block_index), 700) \
+                        FROM public.atlas_blocks b WHERE b.asset_id = a.id \
+                    ), '') AS plain_excerpt \
+             FROM public.atlas_assets a \
+             WHERE a.visibility = 'company' AND a.is_reference_archive = false \
+             ORDER BY a.updated_at DESC \
+             LIMIT $1",
+        )
+        .bind(limit.clamp(1, 500))
+        .fetch_all(self.pool())
+        .await
+    }
+
+    pub async fn get_mhub_briefing_snapshot(
+        &self,
+        scope_key: &str,
+    ) -> Result<Option<MhubBriefingSnapshotRow>, sqlx::Error> {
+        sqlx::query_as::<_, MhubBriefingSnapshotRow>(
+            "SELECT id, scope_key, source_fingerprint, favorite_room_ids, message_count, \
+                    ai_mode, ai_model, briefing_json, updated_at \
+             FROM public.mhub_briefing_snapshots WHERE scope_key = $1",
+        )
+        .bind(scope_key)
+        .fetch_optional(self.pool())
+        .await
+    }
+
+    pub async fn upsert_mhub_briefing_snapshot(
+        &self,
+        scope_key: &str,
+        source_fingerprint: &str,
+        favorite_room_ids: &[String],
+        message_count: i32,
+        ai_mode: &str,
+        ai_model: &str,
+        briefing_json: &Value,
+    ) -> Result<MhubBriefingSnapshotRow, sqlx::Error> {
+        sqlx::query_as::<_, MhubBriefingSnapshotRow>(
+            "INSERT INTO public.mhub_briefing_snapshots \
+               (scope_key, source_fingerprint, favorite_room_ids, message_count, ai_mode, ai_model, briefing_json, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, now()) \
+             ON CONFLICT (scope_key) DO UPDATE SET \
+               source_fingerprint = EXCLUDED.source_fingerprint, \
+               favorite_room_ids = EXCLUDED.favorite_room_ids, \
+               message_count = EXCLUDED.message_count, \
+               ai_mode = EXCLUDED.ai_mode, \
+               ai_model = EXCLUDED.ai_model, \
+               briefing_json = EXCLUDED.briefing_json, \
+               updated_at = now() \
+             RETURNING id, scope_key, source_fingerprint, favorite_room_ids, message_count, \
+                       ai_mode, ai_model, briefing_json, updated_at",
+        )
+        .bind(scope_key)
+        .bind(source_fingerprint)
+        .bind(favorite_room_ids)
+        .bind(message_count)
+        .bind(ai_mode)
+        .bind(ai_model)
+        .bind(briefing_json)
+        .fetch_one(self.pool())
+        .await
+    }
+
+    pub async fn list_mhub_drafts(&self, limit: i64) -> Result<Vec<MhubDraftQueueRow>, sqlx::Error> {
+        sqlx::query_as::<_, MhubDraftQueueRow>(
+            "SELECT id, public_id, draft_kind, target_room_id, target_room_name, source_msg_id, \
+                    title, body_text, sources_json, status, sent_self_at, approved_sent_at, \
+                    created_by, created_at, updated_at \
+             FROM public.mhub_draft_queue \
+             WHERE status <> 'dismissed' \
+             ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'sent_self' THEN 1 ELSE 2 END, \
+                      updated_at DESC \
+             LIMIT $1",
+        )
+        .bind(limit.clamp(1, 100))
+        .fetch_all(self.pool())
+        .await
+    }
+
+    pub async fn count_mhub_pending_drafts(&self) -> Result<i64, sqlx::Error> {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM public.mhub_draft_queue WHERE status IN ('pending', 'sent_self')",
+        )
+        .fetch_one(self.pool())
+        .await
+    }
+
+    pub async fn get_mhub_draft_by_public_id(
+        &self,
+        public_id: Uuid,
+    ) -> Result<Option<MhubDraftQueueRow>, sqlx::Error> {
+        sqlx::query_as::<_, MhubDraftQueueRow>(
+            "SELECT id, public_id, draft_kind, target_room_id, target_room_name, source_msg_id, \
+                    title, body_text, sources_json, status, sent_self_at, approved_sent_at, \
+                    created_by, created_at, updated_at \
+             FROM public.mhub_draft_queue WHERE public_id = $1",
+        )
+        .bind(public_id)
+        .fetch_optional(self.pool())
+        .await
+    }
+
+    pub async fn create_mhub_draft(
+        &self,
+        draft_kind: &str,
+        target_room_id: &str,
+        target_room_name: &str,
+        source_msg_id: Option<i64>,
+        title: &str,
+        body_text: &str,
+        sources_json: &Value,
+        created_by: i64,
+    ) -> Result<MhubDraftQueueRow, sqlx::Error> {
+        sqlx::query_as::<_, MhubDraftQueueRow>(
+            "INSERT INTO public.mhub_draft_queue \
+               (draft_kind, target_room_id, target_room_name, source_msg_id, title, body_text, sources_json, status, created_by) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8) \
+             RETURNING id, public_id, draft_kind, target_room_id, target_room_name, source_msg_id, \
+                       title, body_text, sources_json, status, sent_self_at, approved_sent_at, \
+                       created_by, created_at, updated_at",
+        )
+        .bind(draft_kind)
+        .bind(target_room_id)
+        .bind(target_room_name)
+        .bind(source_msg_id)
+        .bind(title)
+        .bind(body_text)
+        .bind(sources_json)
+        .bind(created_by)
+        .fetch_one(self.pool())
+        .await
+    }
+
+    pub async fn update_mhub_draft_body_and_target(
+        &self,
+        public_id: Uuid,
+        target_room_id: &str,
+        target_room_name: &str,
+        body_text: &str,
+    ) -> Result<Option<MhubDraftQueueRow>, sqlx::Error> {
+        sqlx::query_as::<_, MhubDraftQueueRow>(
+            "UPDATE public.mhub_draft_queue \
+             SET target_room_id = $2, target_room_name = $3, body_text = $4, updated_at = now() \
+             WHERE public_id = $1 \
+             RETURNING id, public_id, draft_kind, target_room_id, target_room_name, source_msg_id, \
+                       title, body_text, sources_json, status, sent_self_at, approved_sent_at, \
+                       created_by, created_at, updated_at",
+        )
+        .bind(public_id)
+        .bind(target_room_id)
+        .bind(target_room_name)
+        .bind(body_text)
+        .fetch_optional(self.pool())
+        .await
+    }
+
+    pub async fn mark_mhub_draft_sent_self(
+        &self,
+        public_id: Uuid,
+    ) -> Result<Option<MhubDraftQueueRow>, sqlx::Error> {
+        sqlx::query_as::<_, MhubDraftQueueRow>(
+            "UPDATE public.mhub_draft_queue \
+             SET status = CASE WHEN status = 'approved_sent' THEN status ELSE 'sent_self' END, \
+                 sent_self_at = now(), updated_at = now() \
+             WHERE public_id = $1 \
+             RETURNING id, public_id, draft_kind, target_room_id, target_room_name, source_msg_id, \
+                       title, body_text, sources_json, status, sent_self_at, approved_sent_at, \
+                       created_by, created_at, updated_at",
+        )
+        .bind(public_id)
+        .fetch_optional(self.pool())
+        .await
+    }
+
+    pub async fn mark_mhub_draft_approved_sent(
+        &self,
+        public_id: Uuid,
+        target_room_id: &str,
+        target_room_name: &str,
+        body_text: &str,
+    ) -> Result<Option<MhubDraftQueueRow>, sqlx::Error> {
+        sqlx::query_as::<_, MhubDraftQueueRow>(
+            "UPDATE public.mhub_draft_queue \
+             SET target_room_id = $2, target_room_name = $3, body_text = $4, \
+                 status = 'approved_sent', approved_sent_at = now(), updated_at = now() \
+             WHERE public_id = $1 \
+             RETURNING id, public_id, draft_kind, target_room_id, target_room_name, source_msg_id, \
+                       title, body_text, sources_json, status, sent_self_at, approved_sent_at, \
+                       created_by, created_at, updated_at",
+        )
+        .bind(public_id)
+        .bind(target_room_id)
+        .bind(target_room_name)
+        .bind(body_text)
+        .fetch_optional(self.pool())
+        .await
+    }
+
+    pub async fn dismiss_mhub_draft(&self, public_id: Uuid) -> Result<bool, sqlx::Error> {
+        let res = sqlx::query(
+            "UPDATE public.mhub_draft_queue SET status = 'dismissed', updated_at = now() WHERE public_id = $1",
+        )
+        .bind(public_id)
+        .execute(self.pool())
+        .await?;
+        Ok(res.rows_affected() > 0)
     }
 }

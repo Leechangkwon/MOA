@@ -812,6 +812,38 @@ pub fn build_router(state: AppState) -> Router {
                     "/hub/api/save-to-atlas",
                     post(mhub_handlers::post_hub_save_to_atlas),
                 )
+                .route(
+                    "/hub/api/briefing",
+                    get(mhub_handlers::get_hub_briefing),
+                )
+                .route(
+                    "/hub/api/briefing/refresh",
+                    post(mhub_handlers::post_hub_briefing_refresh),
+                )
+                .route(
+                    "/hub/api/briefing/message-copilot",
+                    post(mhub_handlers::post_hub_message_copilot),
+                )
+                .route(
+                    "/hub/api/briefing/send-self",
+                    post(mhub_handlers::post_hub_briefing_send_self),
+                )
+                .route(
+                    "/hub/api/drafts",
+                    get(mhub_handlers::get_hub_drafts).post(mhub_handlers::post_hub_draft_create),
+                )
+                .route(
+                    "/hub/api/drafts/{id}",
+                    patch(mhub_handlers::patch_hub_draft).delete(mhub_handlers::delete_hub_draft),
+                )
+                .route(
+                    "/hub/api/drafts/{id}/send-self",
+                    post(mhub_handlers::post_hub_draft_send_self),
+                )
+                .route(
+                    "/hub/api/drafts/{id}/approve-send",
+                    post(mhub_handlers::post_hub_draft_approve_send),
+                )
                 .with_state(state.clone())
                 .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
                 .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024)),

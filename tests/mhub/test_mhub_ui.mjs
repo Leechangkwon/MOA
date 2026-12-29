@@ -16,12 +16,17 @@ for (const banned of ["innerHTML", "outerHTML", "document.write(", "eval(", ".st
 assert.ok(mhubJs.includes("ev.isComposing") && mhubJs.includes("229"), "Korean IME guard must exist in mhub.js");
 assert.ok(mhubJs.includes("visibilitychange") && mhubJs.includes("document.hidden"), "visibilitychange poll pause must exist");
 
-// 3. 4-Zone Unified Hub features & Atlas bridge
+// 3. 4-Zone Unified Hub features, Executive Briefing & Atlas bridge
 assert.ok(mhubJs.includes("mhub-stage--split"), "2-room split view must exist");
 assert.ok(mhubJs.includes("openAtlasPickerDialog") && mhubJs.includes("/hub/api/atlas-search"), "Atlas document picker bridge must exist");
 assert.ok(mhubJs.includes("openSaveToAtlasDialog") && mhubJs.includes("/hub/api/save-to-atlas"), "Save-to-Atlas bridge must exist");
 assert.ok(mhubJs.includes("openConfigDialog") && mhubJs.includes("/hub/api/platforms/config"), "Iris & Telegram config dialog must exist");
 assert.ok(mhubJs.includes("triggerMockIncoming") && mhubJs.includes("/hub/api/mock/incoming"), "Safe Mock simulator trigger must exist");
+assert.ok(mhubJs.includes("renderBriefingDashboard") && mhubJs.includes("/hub/api/briefing"), "Real-time Executive Briefing Dashboard must exist");
+assert.ok(mhubJs.includes("renderBriefingRooms") && mhubJs.includes("renderDraftQueueView"), "Per-room briefing & HITL draft approval queue must exist");
+assert.ok(mhubJs.includes("renderCitationChips") && mhubJs.includes("/atlas/?asset="), "Clickable Notion/Sheets evidence citations must exist");
+assert.ok(mhubJs.includes("runMessageCopilot") && mhubJs.includes("/hub/api/briefing/message-copilot"), "In-chat bubble copilot must exist");
+assert.ok(mhubJs.includes("/hub/api/briefing/send-self") && mhubJs.includes("/approve-send"), "Self-chat safe preview and HITL approval send must exist");
 
 // 4. Collector tab inside Atlas UI
 assert.ok(atlasJs.includes("renderCollectorTab") && atlasJs.includes("/atlas/api/collector/upload"), "Collector tab and upload API must exist in atlas.js");
