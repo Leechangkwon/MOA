@@ -659,10 +659,34 @@ pub fn build_router(state: AppState) -> Router {
                 .route("/atlas/api/departments/{code}", patch(atlas_handlers::patch_atlas_department))
                 .route("/atlas/api/coverage", get(atlas_handlers::get_atlas_coverage))
                 .route("/atlas/api/assets", get(atlas_handlers::get_atlas_assets))
+                .route(
+                    "/atlas/api/assets/new-workbook",
+                    post(atlas_handlers::post_atlas_new_workbook),
+                )
+                .route(
+                    "/atlas/api/assets/new-document",
+                    post(atlas_handlers::post_atlas_new_document),
+                )
                 .route("/atlas/api/assets/{id}", get(atlas_handlers::get_atlas_asset_detail))
+                .route(
+                    "/atlas/api/assets/{id}/editor",
+                    get(atlas_handlers::get_atlas_asset_editor),
+                )
+                .route(
+                    "/atlas/api/assets/{id}/workbook",
+                    axum::routing::put(atlas_handlers::put_atlas_asset_workbook),
+                )
+                .route(
+                    "/atlas/api/assets/{id}/document",
+                    axum::routing::put(atlas_handlers::put_atlas_asset_document),
+                )
                 .route(
                     "/atlas/api/assets/{id}/export-csv",
                     get(atlas_handlers::get_atlas_asset_export_csv),
+                )
+                .route(
+                    "/atlas/api/assets/{id}/export-xlsx",
+                    get(atlas_handlers::get_atlas_asset_export_xlsx),
                 )
                 .route(
                     "/atlas/api/lineage",

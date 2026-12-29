@@ -23,10 +23,14 @@ use moa_core::atlas_crypto::{
 };
 use moa_core::atlas_deliverables::{
     apply_gemini_dashboard_overlay, build_adaptive_insight_and_kakao, build_curated_dashboard_spec,
-    build_rag_four_slide_html, build_rag_interactive_dashboard_html, build_rag_xlsx_bytes,
-    format_krw_human, AtlasRagReportPayload, ReportFollowupEntry,
+    build_custom_workbook_xlsx_bytes, build_rag_four_slide_html,
+    build_rag_interactive_dashboard_html, build_rag_xlsx_bytes, format_krw_human,
+    AtlasRagReportPayload, ReportFollowupEntry,
 };
-use moa_core::atlas_profiler::{extract_looker_studio_urls, CANONICAL_TOPICS};
+use moa_core::atlas_profiler::{
+    classify_topics, extract_looker_studio_urls, extract_period_months, period_bounds,
+    profile_2d_table, CANONICAL_TOPICS,
+};
 use moa_core::atlas_rag::{
     aggregate_cross_source_tables, apply_adaptive_rag_gemini_overlay,
     apply_workboard_gemini_overlay, build_adaptive_rag_blocks, build_workboard_deterministic,
@@ -231,7 +235,7 @@ pub async fn atlas_index_page(
         module: ShellModule::Atlas,
         cafe_area: false,
         palette_ver: None,
-        page_css: &["atlas.css", "atlas-dashboard.css"],
+        page_css: &["atlas.css", "atlas-dashboard.css", "atlas-workbook.css"],
         extra_defer_scripts: &["atlas-dashboard.js", "atlas.js"],
         page_kind: None,
         sidebar_projects: &[],
@@ -625,6 +629,994 @@ pub async fn get_atlas_asset_detail(
         Ok(None) => json_err(StatusCode::NOT_FOUND, "자산을 찾을 수 없거나 열람 권한이 없습니다"),
         Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "자산 상세 조회 실패"),
     }
+}
+
+fn can_edit_atlas_asset(sess: &moa_db::auth::SessionUser, owner_user_id: i64, is_reference: bool) -> bool {
+    if sess.acting {
+        return false;
+    }
+    if is_reference {
+        return sess.user.id == owner_user_id;
+    }
+    can_admin(&sess.user.role) || sess.user.id == owner_user_id
+}
+
+fn blocks_to_default_workbook(asset: &moa_db::atlas::AtlasAssetSummary, blocks: &[moa_db::atlas::AtlasBlockRow]) -> Value {
+    let mut sheets = Vec::new();
+    for (idx, blk) in blocks.iter().take(20).enumerate() {
+        let mut matrix: Vec<Vec<String>> = Vec::new();
+        if let Some(hdrs) = blk.headers_json.as_array() {
+            let hrow: Vec<String> = hdrs
+                .iter()
+                .map(|v| match v {
+                    Value::String(s) => s.clone(),
+                    Value::Number(n) => n.to_string(),
+                    Value::Bool(b) => b.to_string(),
+                    _ => String::new(),
+                })
+                .collect();
+            if hrow.iter().any(|s| !s.trim().is_empty()) {
+                matrix.push(hrow);
+            }
+        }
+        if let Some(rows) = blk.rows_json.as_array() {
+            for r in rows.iter().take(1500) {
+                if let Some(cells) = r.as_array() {
+                    matrix.push(
+                        cells
+                            .iter()
+                            .take(100)
+                            .map(|c| match c {
+                                Value::String(s) => s.clone(),
+                                Value::Number(n) => n.to_string(),
+                                Value::Bool(b) => b.to_string(),
+                                _ => String::new(),
+                            })
+                            .collect(),
+                    );
+                }
+            }
+        }
+        if matrix.is_empty() {
+            // Try parsing markdown pipe table lines from plain_text
+            let mut pipe_rows: Vec<Vec<String>> = Vec::new();
+            for line in blk.plain_text.lines() {
+                let t = line.trim();
+                if t.starts_with('|') && t.ends_with('|') && t.len() > 2 {
+                    let parts: Vec<String> = t
+                        .trim_matches('|')
+                        .split('|')
+                        .map(|s| s.trim().to_string())
+                        .collect();
+                    let is_sep = parts.iter().all(|p| p.chars().all(|c| c == '-' || c == ':' || c == ' '));
+                    if !is_sep && !parts.is_empty() {
+                        pipe_rows.push(parts);
+                    }
+                }
+            }
+            if !pipe_rows.is_empty() {
+                matrix = pipe_rows;
+            }
+        }
+        if matrix.is_empty() {
+            continue;
+        }
+        let max_cols = matrix.iter().map(|r| r.len()).max().unwrap_or(1).max(1);
+        let mut raw_nums = serde_json::Map::new();
+        let mut styles = serde_json::Map::new();
+        for (r_idx, row) in matrix.iter_mut().enumerate() {
+            while row.len() < max_cols {
+                row.push(String::new());
+            }
+            for (c_idx, cell) in row.iter().enumerate() {
+                if r_idx == 0 {
+                    styles.insert(format!("{r_idx},{c_idx}"), json!("wb-st-b wb-st-bg-subtle"));
+                    continue;
+                }
+                let cleaned = cell.trim().trim_start_matches('₩').replace(',', "");
+                if !cleaned.is_empty() {
+                    if let Ok(nv) = cleaned.parse::<f64>() {
+                        if nv.is_finite() {
+                            raw_nums.insert(format!("{r_idx},{c_idx}"), json!(nv));
+                            styles.insert(format!("{r_idx},{c_idx}"), json!("wb-st-ar"));
+                        }
+                    }
+                }
+            }
+        }
+        let sname = if !blk.location_label.trim().is_empty() {
+            blk.location_label.trim().chars().take(28).collect::<String>()
+        } else if !blk.block_title.trim().is_empty() {
+            blk.block_title.trim().chars().take(28).collect::<String>()
+        } else {
+            format!("시트{}", idx + 1)
+        };
+        sheets.push(json!({
+            "name": sname,
+            "rows": matrix,
+            "formulas": {},
+            "raw_nums": Value::Object(raw_nums),
+            "styles": Value::Object(styles),
+            "num_fmts": {},
+            "col_widths": {},
+            "row_heights": {},
+            "merges": [],
+            "freeze_rows": 1,
+            "freeze_cols": 0
+        }));
+    }
+    if sheets.is_empty() {
+        sheets.push(json!({
+            "name": asset.title.chars().take(24).collect::<String>(),
+            "rows": [
+                ["항목", "내용", "금액 / 수치", "비고"],
+                ["", "", "", ""],
+                ["", "", "", ""],
+                ["", "", "", ""],
+                ["합계", "", "=SUM(C2:C4)", ""]
+            ],
+            "formulas": { "4,2": "=SUM(C2:C4)" },
+            "raw_nums": {},
+            "styles": {
+                "0,0": "wb-st-b wb-st-bg-subtle",
+                "0,1": "wb-st-b wb-st-bg-subtle",
+                "0,2": "wb-st-b wb-st-bg-subtle",
+                "0,3": "wb-st-b wb-st-bg-subtle",
+                "4,0": "wb-st-b wb-st-bt",
+                "4,2": "wb-st-b wb-st-ar wb-st-bt"
+            },
+            "num_fmts": {},
+            "col_widths": {},
+            "row_heights": {},
+            "merges": [],
+            "freeze_rows": 1,
+            "freeze_cols": 0
+        }));
+    }
+    json!({ "sheets": sheets })
+}
+
+pub async fn get_atlas_asset_editor(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Path(id_str): Path<String>,
+    Query(q): Query<RefQuery>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "GET /atlas/api/assets/{id}/editor",
+        false,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) {
+        return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
+    }
+    let Ok(public_id) = Uuid::parse_str(id_str.trim()) else {
+        return json_err(StatusCode::BAD_REQUEST, "올바르지 않은 자산 ID입니다");
+    };
+    let viewer = build_viewer(&sess, q.include_reference.as_deref());
+    let Ok(Some((asset, _cols, blocks, _lin))) =
+        state.db.get_atlas_asset_detail(viewer, public_id).await
+    else {
+        return json_err(StatusCode::NOT_FOUND, "자산을 찾을 수 없거나 열람 권한이 없습니다");
+    };
+
+    let (saved_payload, editor_version) = state
+        .db
+        .get_atlas_asset_editor_meta(asset.id)
+        .await
+        .unwrap_or((None, 1));
+
+    let has_saved_sheets = saved_payload
+        .as_ref()
+        .and_then(|v| v.get("sheets"))
+        .and_then(|v| v.as_array())
+        .is_some_and(|a| !a.is_empty());
+    let is_tabular_source = matches!(
+        asset.source_system.as_str(),
+        "google_sheets" | "bigquery_table" | "bigquery_view" | "bigquery_query" | "notion_db"
+    ) || matches!(asset.file_ext.as_str(), "xlsx" | "xls" | "csv" | "tsv")
+        || blocks.iter().any(|b| {
+            b.rows_json
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+        });
+
+    let workbook = if has_saved_sheets {
+        saved_payload.unwrap_or_else(|| blocks_to_default_workbook(&asset, &blocks))
+    } else {
+        blocks_to_default_workbook(&asset, &blocks)
+    };
+    let body_markdown = blocks
+        .iter()
+        .map(|b| b.plain_text.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n---\n\n");
+
+    let editor_kind = if has_saved_sheets || is_tabular_source {
+        "workbook"
+    } else {
+        "document"
+    };
+    let can_edit = can_edit_atlas_asset(&sess, asset.owner_user_id, asset.is_reference_archive);
+
+    no_store_json(
+        StatusCode::OK,
+        json!({
+            "asset": asset,
+            "editor_kind": editor_kind,
+            "can_edit": can_edit,
+            "editor_version": editor_version,
+            "workbook": workbook,
+            "document": {
+                "title": asset.title,
+                "summary": asset.summary,
+                "body_markdown": body_markdown,
+            },
+        }),
+    )
+}
+
+#[derive(Deserialize)]
+pub struct SaveWorkbookBody {
+    pub title: Option<String>,
+    pub change_note: Option<String>,
+    pub workbook: Value,
+    pub include_reference: Option<bool>,
+}
+
+pub async fn put_atlas_asset_workbook(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Path(id_str): Path<String>,
+    Json(body): Json<SaveWorkbookBody>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "PUT /atlas/api/assets/{id}/workbook",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) || sess.acting {
+        return json_err(StatusCode::FORBIDDEN, "편집 권한이 없습니다");
+    }
+    let Ok(public_id) = Uuid::parse_str(id_str.trim()) else {
+        return json_err(StatusCode::BAD_REQUEST, "올바르지 않은 자산 ID입니다");
+    };
+    let inc_ref_str = if body.include_reference.unwrap_or(false) {
+        Some("1")
+    } else {
+        None
+    };
+    let viewer = build_viewer(&sess, inc_ref_str);
+    let Ok(Some((asset, _cols, _blocks, _lin))) =
+        state.db.get_atlas_asset_detail(viewer, public_id).await
+    else {
+        return json_err(StatusCode::NOT_FOUND, "자산을 찾을 수 없거나 접근 권한이 없습니다");
+    };
+    if !can_edit_atlas_asset(&sess, asset.owner_user_id, asset.is_reference_archive) {
+        return json_err(StatusCode::FORBIDDEN, "이 자산의 소유자 또는 관리자만 편집할 수 있습니다");
+    }
+
+    let raw_json_str = body.workbook.to_string();
+    if raw_json_str.len() > 4 * 1024 * 1024 {
+        return json_err(StatusCode::PAYLOAD_TOO_LARGE, "워크북 크기가 4MB를 초과했습니다");
+    }
+    let Some(sheets) = body.workbook.get("sheets").and_then(|v| v.as_array()) else {
+        return json_err(StatusCode::BAD_REQUEST, "workbook.sheets 배열이 필요합니다");
+    };
+    if sheets.is_empty() || sheets.len() > 30 {
+        return json_err(StatusCode::BAD_REQUEST, "시트는 1~30개까지만 저장할 수 있습니다");
+    }
+
+    let next_title = body
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&asset.title)
+        .chars()
+        .take(200)
+        .collect::<String>();
+
+    struct OwnedCol {
+        sheet: String,
+        ord: i32,
+        name: String,
+        metric: String,
+        dtype: String,
+        unit: String,
+        samples: Value,
+    }
+    struct OwnedBlk {
+        idx: i32,
+        title: String,
+        loc: String,
+        headers: Value,
+        rows: Value,
+        plain: String,
+        months: Vec<String>,
+        topics: Vec<String>,
+        row_cnt: i32,
+        sha: String,
+    }
+
+    let mut owned_cols: Vec<OwnedCol> = Vec::new();
+    let mut owned_blks: Vec<OwnedBlk> = Vec::new();
+    let mut sheet_names: Vec<String> = Vec::new();
+    let mut all_text = String::new();
+    let mut total_rows: i32 = 0;
+
+    for (s_idx, sh) in sheets.iter().enumerate() {
+        let sname = sh
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(40).collect::<String>())
+            .unwrap_or_else(|| format!("Sheet{}", s_idx + 1));
+        sheet_names.push(sname.clone());
+
+        let rows_arr = sh
+            .get("rows")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        if rows_arr.len() > 2000 {
+            return json_err(StatusCode::BAD_REQUEST, "시트당 최대 2,000행까지 저장할 수 있습니다");
+        }
+        let mut matrix: Vec<Vec<String>> = Vec::with_capacity(rows_arr.len());
+        for rv in &rows_arr {
+            if let Some(ca) = rv.as_array() {
+                if ca.len() > 100 {
+                    return json_err(StatusCode::BAD_REQUEST, "시트당 최대 100열까지 저장할 수 있습니다");
+                }
+                matrix.push(
+                    ca.iter()
+                        .map(|c| match c {
+                            Value::String(s) => s.clone(),
+                            Value::Number(n) => n.to_string(),
+                            Value::Bool(b) => b.to_string(),
+                            _ => String::new(),
+                        })
+                        .collect(),
+                );
+            }
+        }
+        let profiled = profile_2d_table(&sname, &matrix);
+        for (c_ord, c) in profiled.columns.into_iter().enumerate() {
+            owned_cols.push(OwnedCol {
+                sheet: sname.clone(),
+                ord: c_ord as i32,
+                name: c.col_name,
+                metric: c.normalized_metric,
+                dtype: c.data_type,
+                unit: c.unit_hint,
+                samples: json!(c.sample_values),
+            });
+        }
+        let hdr_row = matrix.first().cloned().unwrap_or_default();
+        let data_rows: Vec<Vec<String>> = if matrix.len() > 1 {
+            matrix[1..].to_vec()
+        } else {
+            Vec::new()
+        };
+        let rcnt = data_rows.len() as i32;
+        total_rows += rcnt;
+
+        let mut plain_lines = Vec::new();
+        if !hdr_row.is_empty() {
+            plain_lines.push(format!("| {} |", hdr_row.join(" | ")));
+            plain_lines.push(format!("| {} |", vec!["---"; hdr_row.len()].join(" | ")));
+        }
+        for dr in data_rows.iter().take(300) {
+            if dr.iter().any(|c| !c.trim().is_empty()) {
+                plain_lines.push(format!("| {} |", dr.join(" | ")));
+            }
+        }
+        let plain = plain_lines.join("\n");
+        let b_months = extract_period_months(&plain);
+        let b_topics = classify_topics(&format!("{next_title}\n{sname}\n{plain}"));
+        let mut h = Sha256::new();
+        h.update(plain.as_bytes());
+        let b_sha = format!("{:x}", h.finalize());
+
+        all_text.push_str(&sname);
+        all_text.push('\n');
+        all_text.push_str(&plain);
+        all_text.push('\n');
+
+        owned_blks.push(OwnedBlk {
+            idx: s_idx as i32,
+            title: sname.clone(),
+            loc: sname,
+            headers: json!(hdr_row),
+            rows: json!(data_rows),
+            plain,
+            months: b_months,
+            topics: b_topics,
+            row_cnt: rcnt,
+            sha: b_sha,
+        });
+    }
+
+    let combined = format!("{next_title}\n{all_text}");
+    let months = extract_period_months(&combined);
+    let (pmin, pmax) = period_bounds(&months);
+    let topics = classify_topics(&combined);
+    let summary = format!(
+        "웹 엑셀 편집 시트 {}개 · {}행{}",
+        sheet_names.len(),
+        total_rows,
+        body.change_note
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|n| format!(" · {n}"))
+            .unwrap_or_default()
+    );
+    let mut sha = Sha256::new();
+    sha.update(raw_json_str.as_bytes());
+    let content_sha = format!("{:x}", sha.finalize());
+
+    let col_inputs: Vec<UpsertAtlasColumnInput<'_>> = owned_cols
+        .iter()
+        .map(|c| UpsertAtlasColumnInput {
+            sheet_or_section: &c.sheet,
+            col_ordinal: c.ord,
+            col_name: &c.name,
+            normalized_metric: &c.metric,
+            data_type: &c.dtype,
+            unit_hint: &c.unit,
+            sample_values: &c.samples,
+        })
+        .collect();
+    let blk_inputs: Vec<UpsertAtlasBlockInput<'_>> = owned_blks
+        .iter()
+        .map(|b| UpsertAtlasBlockInput {
+            block_index: b.idx,
+            block_kind: "sheet_table",
+            block_title: &b.title,
+            location_label: &b.loc,
+            headers_json: &b.headers,
+            rows_json: &b.rows,
+            plain_text: &b.plain,
+            period_months: &b.months,
+            topic_tags: &b.topics,
+            row_count: b.row_cnt,
+            block_sha256: &b.sha,
+        })
+        .collect();
+
+    match state
+        .db
+        .save_atlas_asset_editor_update(
+            asset.id,
+            &next_title,
+            &summary,
+            Some(&body.workbook),
+            &pmin,
+            &pmax,
+            &months,
+            &topics,
+            &sheet_names,
+            total_rows,
+            blk_inputs.len() as i32,
+            raw_json_str.len() as i64,
+            &content_sha,
+            &col_inputs,
+            &blk_inputs,
+        )
+        .await
+    {
+        Ok(ver) => {
+            write_atlas_audit(
+                &state,
+                &ctx,
+                &sess.user,
+                "atlas.editor.save_workbook",
+                Some("atlas_asset"),
+                Some(asset.id),
+                Some(&next_title),
+                "allow",
+                Some(&json!({ "version_no": ver, "sheets": sheet_names.len(), "rows": total_rows })),
+                &format!("웹 엑셀 편집 저장: {next_title} (v{ver})"),
+            )
+            .await;
+            no_store_json(
+                StatusCode::OK,
+                json!({
+                    "ok": true,
+                    "version_no": ver,
+                    "title": next_title,
+                    "sheet_count": sheet_names.len(),
+                    "row_count": total_rows,
+                }),
+            )
+        }
+        Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "워크북 저장 실패"),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct SaveDocumentBody {
+    pub title: String,
+    pub body_markdown: String,
+    pub change_note: Option<String>,
+    pub include_reference: Option<bool>,
+}
+
+pub async fn put_atlas_asset_document(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Path(id_str): Path<String>,
+    Json(body): Json<SaveDocumentBody>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "PUT /atlas/api/assets/{id}/document",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) || sess.acting {
+        return json_err(StatusCode::FORBIDDEN, "편집 권한이 없습니다");
+    }
+    let Ok(public_id) = Uuid::parse_str(id_str.trim()) else {
+        return json_err(StatusCode::BAD_REQUEST, "올바르지 않은 자산 ID입니다");
+    };
+    let inc_ref_str = if body.include_reference.unwrap_or(false) {
+        Some("1")
+    } else {
+        None
+    };
+    let viewer = build_viewer(&sess, inc_ref_str);
+    let Ok(Some((asset, _cols, _blocks, _lin))) =
+        state.db.get_atlas_asset_detail(viewer, public_id).await
+    else {
+        return json_err(StatusCode::NOT_FOUND, "자산을 찾을 수 없거나 접근 권한이 없습니다");
+    };
+    if !can_edit_atlas_asset(&sess, asset.owner_user_id, asset.is_reference_archive) {
+        return json_err(StatusCode::FORBIDDEN, "이 자산의 소유자 또는 관리자만 편집할 수 있습니다");
+    }
+
+    let next_title = body.title.trim();
+    if next_title.is_empty() || next_title.chars().count() > 200 {
+        return json_err(StatusCode::BAD_REQUEST, "문서 제목은 1~200자여야 합니다");
+    }
+    if body.body_markdown.len() > 2 * 1024 * 1024 {
+        return json_err(StatusCode::PAYLOAD_TOO_LARGE, "문서 본문이 2MB를 초과했습니다");
+    }
+
+    let combined = format!("{next_title}\n{}", body.body_markdown);
+    let months = extract_period_months(&combined);
+    let (pmin, pmax) = period_bounds(&months);
+    let topics = classify_topics(&combined);
+    let summary: String = body
+        .body_markdown
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(180)
+        .collect();
+    let mut sha = Sha256::new();
+    sha.update(body.body_markdown.as_bytes());
+    let content_sha = format!("{:x}", sha.finalize());
+
+    let empty_arr = json!([]);
+    let blk = UpsertAtlasBlockInput {
+        block_index: 0,
+        block_kind: "doc_body",
+        block_title: next_title,
+        location_label: "본문",
+        headers_json: &empty_arr,
+        rows_json: &empty_arr,
+        plain_text: &body.body_markdown,
+        period_months: &months,
+        topic_tags: &topics,
+        row_count: 0,
+        block_sha256: &content_sha,
+    };
+
+    match state
+        .db
+        .save_atlas_asset_editor_update(
+            asset.id,
+            next_title,
+            &summary,
+            None,
+            &pmin,
+            &pmax,
+            &months,
+            &topics,
+            &[],
+            0,
+            1,
+            body.body_markdown.len() as i64,
+            &content_sha,
+            &[],
+            &[blk],
+        )
+        .await
+    {
+        Ok(ver) => {
+            write_atlas_audit(
+                &state,
+                &ctx,
+                &sess.user,
+                "atlas.editor.save_document",
+                Some("atlas_asset"),
+                Some(asset.id),
+                Some(next_title),
+                "allow",
+                Some(&json!({ "version_no": ver, "note": body.change_note.as_deref().unwrap_or("") })),
+                &format!("문서 편집 저장: {next_title} (v{ver})"),
+            )
+            .await;
+            no_store_json(
+                StatusCode::OK,
+                json!({ "ok": true, "version_no": ver, "title": next_title }),
+            )
+        }
+        Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "문서 저장 실패"),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct CreateAtlasEditorAssetBody {
+    pub title: String,
+    pub dept_code: Option<String>,
+    pub visibility: Option<String>,
+}
+
+pub async fn post_atlas_new_workbook(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Json(body): Json<CreateAtlasEditorAssetBody>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "POST /atlas/api/assets/new-workbook",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) || sess.acting {
+        return json_err(StatusCode::FORBIDDEN, "생성 권한이 없습니다");
+    }
+    let title = body.title.trim();
+    if title.is_empty() || title.chars().count() > 160 {
+        return json_err(StatusCode::BAD_REQUEST, "시트 제목은 1~160자여야 합니다");
+    }
+    let dept = body.dept_code.as_deref().unwrap_or("strategy").trim();
+    if !is_valid_dept_code(dept) {
+        return json_err(StatusCode::BAD_REQUEST, "올바르지 않은 부서 코드입니다");
+    }
+    let vis = match body.visibility.as_deref().unwrap_or("company").trim() {
+        "company" | "team" | "private" => body.visibility.as_deref().unwrap_or("company").trim(),
+        _ => "company",
+    };
+
+    let ext_id = format!("wb_{}", Uuid::new_v4().simple());
+    let init_wb = json!({
+        "sheets": [
+            {
+                "name": "집계표",
+                "rows": [
+                    ["연월", "구분 / 항목", "금액(원)", "비고"],
+                    ["2026-01", "예시 항목 1", "1000000", ""],
+                    ["2026-02", "예시 항목 2", "1500000", ""],
+                    ["합계", "", "=SUM(C2:C3)", "자동 수식"]
+                ],
+                "formulas": { "3,2": "=SUM(C2:C3)" },
+                "raw_nums": { "1,2": 1000000, "2,2": 1500000, "3,2": 2500000 },
+                "styles": {
+                    "0,0": "wb-st-b wb-st-bg-subtle",
+                    "0,1": "wb-st-b wb-st-bg-subtle",
+                    "0,2": "wb-st-b wb-st-bg-subtle wb-st-ar",
+                    "0,3": "wb-st-b wb-st-bg-subtle",
+                    "1,2": "wb-st-ar",
+                    "2,2": "wb-st-ar",
+                    "3,0": "wb-st-b wb-st-bt",
+                    "3,2": "wb-st-b wb-st-ar wb-st-bt wb-st-bg-green"
+                },
+                "num_fmts": { "1,2": "int", "2,2": "int", "3,2": "int" },
+                "col_widths": {},
+                "row_heights": {},
+                "merges": [],
+                "freeze_rows": 1,
+                "freeze_cols": 0
+            }
+        ]
+    });
+    let wb_str = init_wb.to_string();
+    let mut sha = Sha256::new();
+    sha.update(wb_str.as_bytes());
+    let sha_hex = format!("{:x}", sha.finalize());
+
+    let hdrs = json!(["연월", "구분 / 항목", "금액(원)", "비고"]);
+    let rows = json!([["2026-01", "예시 항목 1", "1000000", ""], ["2026-02", "예시 항목 2", "1500000", ""]]);
+    let months = vec!["2026-01".to_string(), "2026-02".to_string()];
+    let topics = classify_topics(title);
+    let sheet_names = vec!["집계표".to_string()];
+    let sens = json!({});
+
+    let a_in = UpsertAtlasAssetInput {
+        connection_id: None,
+        source_system: "collector_manual",
+        external_id: &ext_id,
+        external_url: "",
+        folder_trail: "MOA 웹 엑셀",
+        title,
+        summary: "MOA 웹 엑셀로 생성된 편집 가능 워크북",
+        dept_code: dept,
+        doc_genre: "kpi_ledger",
+        work_status: "active",
+        is_reference_archive: false,
+        owner_user_id: sess.user.id,
+        team_id: sess.user.team_id,
+        visibility: vis,
+        sensitivity_flags: &sens,
+        period_min: "2026-01",
+        period_max: "2026-02",
+        covered_months: &months,
+        topic_tags: &topics,
+        sheet_or_tab_names: &sheet_names,
+        row_count: 2,
+        block_count: 1,
+        byte_size: wb_str.len() as i64,
+        file_ext: "xlsx",
+        content_sha256: &sha_hex,
+    };
+    let b_in = UpsertAtlasBlockInput {
+        block_index: 0,
+        block_kind: "sheet_table",
+        block_title: "집계표",
+        location_label: "집계표",
+        headers_json: &hdrs,
+        rows_json: &rows,
+        plain_text: "| 연월 | 구분 / 항목 | 금액(원) | 비고 |\n| --- | --- | --- | --- |\n| 2026-01 | 예시 항목 1 | 1000000 | |",
+        period_months: &months,
+        topic_tags: &topics,
+        row_count: 2,
+        block_sha256: &sha_hex,
+    };
+
+    let b_in_slice = [b_in];
+    let Ok(asset_id) = state
+        .db
+        .upsert_atlas_asset_with_children(&a_in, &[], &b_in_slice)
+        .await
+    else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "새 웹 엑셀 생성 실패");
+    };
+    let _ = state
+        .db
+        .save_atlas_asset_editor_update(
+            asset_id,
+            title,
+            "MOA 웹 엑셀로 생성된 편집 가능 워크북",
+            Some(&init_wb),
+            "2026-01",
+            "2026-02",
+            &months,
+            &topics,
+            &sheet_names,
+            2,
+            1,
+            wb_str.len() as i64,
+            &sha_hex,
+            &[],
+            &b_in_slice,
+        )
+        .await;
+
+    let pub_id = state
+        .db
+        .get_atlas_asset_public_id(asset_id)
+        .await
+        .ok()
+        .flatten();
+    no_store_json(
+        StatusCode::CREATED,
+        json!({ "ok": true, "public_id": pub_id, "title": title }),
+    )
+}
+
+pub async fn post_atlas_new_document(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Json(body): Json<CreateAtlasEditorAssetBody>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "POST /atlas/api/assets/new-document",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) || sess.acting {
+        return json_err(StatusCode::FORBIDDEN, "생성 권한이 없습니다");
+    }
+    let title = body.title.trim();
+    if title.is_empty() || title.chars().count() > 160 {
+        return json_err(StatusCode::BAD_REQUEST, "문서 제목은 1~160자여야 합니다");
+    }
+    let dept = body.dept_code.as_deref().unwrap_or("strategy").trim();
+    if !is_valid_dept_code(dept) {
+        return json_err(StatusCode::BAD_REQUEST, "올바르지 않은 부서 코드입니다");
+    }
+    let vis = match body.visibility.as_deref().unwrap_or("company").trim() {
+        "company" | "team" | "private" => body.visibility.as_deref().unwrap_or("company").trim(),
+        _ => "company",
+    };
+
+    let ext_id = format!("doc_{}", Uuid::new_v4().simple());
+    let init_md = format!("# {title}\n\n## 핵심 요약\n- 내용을 입력하세요.\n");
+    let mut sha = Sha256::new();
+    sha.update(init_md.as_bytes());
+    let sha_hex = format!("{:x}", sha.finalize());
+    let topics = classify_topics(title);
+    let empty_arr = json!([]);
+    let sens = json!({});
+
+    let a_in = UpsertAtlasAssetInput {
+        connection_id: None,
+        source_system: "collector_manual",
+        external_id: &ext_id,
+        external_url: "",
+        folder_trail: "MOA 웹 문서",
+        title,
+        summary: "MOA 데이터 지도에서 생성된 편집 가능 문서",
+        dept_code: dept,
+        doc_genre: "meeting_handover",
+        work_status: "active",
+        is_reference_archive: false,
+        owner_user_id: sess.user.id,
+        team_id: sess.user.team_id,
+        visibility: vis,
+        sensitivity_flags: &sens,
+        period_min: "",
+        period_max: "",
+        covered_months: &[],
+        topic_tags: &topics,
+        sheet_or_tab_names: &[],
+        row_count: 0,
+        block_count: 1,
+        byte_size: init_md.len() as i64,
+        file_ext: "md",
+        content_sha256: &sha_hex,
+    };
+    let b_in = UpsertAtlasBlockInput {
+        block_index: 0,
+        block_kind: "doc_body",
+        block_title: title,
+        location_label: "본문",
+        headers_json: &empty_arr,
+        rows_json: &empty_arr,
+        plain_text: &init_md,
+        period_months: &[],
+        topic_tags: &topics,
+        row_count: 0,
+        block_sha256: &sha_hex,
+    };
+
+    let Ok(asset_id) = state
+        .db
+        .upsert_atlas_asset_with_children(&a_in, &[], &[b_in])
+        .await
+    else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "새 문서 생성 실패");
+    };
+    let pub_id = state
+        .db
+        .get_atlas_asset_public_id(asset_id)
+        .await
+        .ok()
+        .flatten();
+    no_store_json(
+        StatusCode::CREATED,
+        json!({ "ok": true, "public_id": pub_id, "title": title }),
+    )
+}
+
+pub async fn get_atlas_asset_export_xlsx(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Path(id_str): Path<String>,
+    Query(q): Query<RefQuery>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "GET /atlas/api/assets/{id}/export-xlsx",
+        false,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) {
+        return json_err(StatusCode::FORBIDDEN, "권한이 없습니다");
+    }
+    let Ok(public_id) = Uuid::parse_str(id_str.trim()) else {
+        return json_err(StatusCode::BAD_REQUEST, "올바르지 않은 자산 ID입니다");
+    };
+    let viewer = build_viewer(&sess, q.include_reference.as_deref());
+    let Ok(Some((asset, _cols, blocks, _lin))) =
+        state.db.get_atlas_asset_detail(viewer, public_id).await
+    else {
+        return json_err(StatusCode::NOT_FOUND, "자산을 찾을 수 없습니다");
+    };
+    let (saved_payload, _) = state
+        .db
+        .get_atlas_asset_editor_meta(asset.id)
+        .await
+        .unwrap_or((None, 1));
+    let workbook = saved_payload
+        .filter(|v| v.get("sheets").and_then(|s| s.as_array()).is_some_and(|a| !a.is_empty()))
+        .unwrap_or_else(|| blocks_to_default_workbook(&asset, &blocks));
+
+    let bytes = match build_custom_workbook_xlsx_bytes(&workbook) {
+        Ok(b) => b,
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    };
+    let safe_name = format!("moa_workbook_{}.xlsx", asset.public_id.as_simple());
+    (
+        StatusCode::OK,
+        [
+            (
+                CONTENT_TYPE,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ),
+            (CACHE_CONTROL, "no-store"),
+            (
+                CONTENT_DISPOSITION,
+                &format!("attachment; filename=\"{safe_name}\""),
+            ),
+        ],
+        bytes,
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]

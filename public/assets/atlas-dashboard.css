@@ -5,48 +5,48 @@
 
 .adash,
 :root[data-theme="light"] .adash {
-  --adash-bg: #f1f5f9;
-  --adash-surface: #ffffff;
-  --adash-surface-2: #f8fafc;
-  --adash-fg: #0f172a;
-  --adash-muted: #475569;
-  --adash-line: #cbd5e1;
-  --adash-brand: #0f6a5c;
-  --adash-brand-fg: #ffffff;
-  --adash-brand-tint: #e4f4f0;
-  --adash-brand-soft: #99d5c9;
-  --adash-warn: #b45309;
-  --adash-warn-bg: #fef3c7;
-  --adash-miss: #b91c1c;
-  --adash-miss-bg: #fee2e2;
-  --adash-heat-0: #e2e8f0;
-  --adash-heat-1: #ccebe4;
-  --adash-heat-2: #7ecbb9;
-  --adash-heat-3: #2a9582;
-  --adash-heat-4: #0f6a5c;
+  --adash-bg: var(--q-canvas, var(--bg, #f7f8f4));
+  --adash-surface: var(--surface, #ffffff);
+  --adash-surface-2: var(--surface-2, #f3f5ef);
+  --adash-fg: var(--fg, #23372f);
+  --adash-muted: var(--muted, #657268);
+  --adash-line: var(--line, #dfe5dc);
+  --adash-brand: var(--primary, #28624e);
+  --adash-brand-fg: var(--primary-fg, #ffffff);
+  --adash-brand-tint: var(--accent-soft, #edf3ea);
+  --adash-brand-soft: var(--accent-line, #d3e0d3);
+  --adash-warn: var(--warn-fg, #b45309);
+  --adash-warn-bg: var(--warn-bg, #fffbeb);
+  --adash-miss: var(--danger, #dc2626);
+  --adash-miss-bg: var(--danger-soft, #fef2f2);
+  --adash-heat-0: var(--muted-bg, #f4f4f5);
+  --adash-heat-1: var(--accent-soft, #edf3ea);
+  --adash-heat-2: var(--accent-line, #d3e0d3);
+  --adash-heat-3: var(--accent, #28624e);
+  --adash-heat-4: var(--primary, #194b39);
 }
 
 :root[data-theme="dark"] .adash,
 .adash[data-adash-theme="dark"] {
-  --adash-bg: #0b1220;
-  --adash-surface: #111b2e;
-  --adash-surface-2: #18253d;
-  --adash-fg: #f1f5f9;
-  --adash-muted: #94a3b8;
-  --adash-line: #334155;
-  --adash-brand: #5eead4;
-  --adash-brand-fg: #042f2e;
-  --adash-brand-tint: #13352f;
-  --adash-brand-soft: #2dd4bf;
-  --adash-warn: #fcd34d;
-  --adash-warn-bg: rgba(245, 158, 11, 0.2);
-  --adash-miss: #fca5a5;
-  --adash-miss-bg: rgba(248, 113, 113, 0.2);
-  --adash-heat-0: #1e293b;
-  --adash-heat-1: #134e4a;
-  --adash-heat-2: #0f766e;
-  --adash-heat-3: #14b8a6;
-  --adash-heat-4: #5eead4;
+  --adash-bg: var(--q-canvas, var(--bg, #121d18));
+  --adash-surface: var(--surface, #1b2922);
+  --adash-surface-2: var(--surface-2, #23332a);
+  --adash-fg: var(--fg, #eef3eb);
+  --adash-muted: var(--muted, #b0c0b3);
+  --adash-line: var(--line, #38483d);
+  --adash-brand: var(--primary, #a9d7b8);
+  --adash-brand-fg: var(--primary-fg, #173624);
+  --adash-brand-tint: var(--accent-soft, #283e2d);
+  --adash-brand-soft: var(--accent-line, #46614a);
+  --adash-warn: var(--warn-fg, #fcd34d);
+  --adash-warn-bg: var(--warn-bg, rgba(245, 158, 11, 0.16));
+  --adash-miss: var(--danger, #fca5a5);
+  --adash-miss-bg: var(--danger-soft, rgba(248, 113, 113, 0.16));
+  --adash-heat-0: var(--surface-2, #23332a);
+  --adash-heat-1: var(--accent-soft, #283e2d);
+  --adash-heat-2: var(--accent-line, #46614a);
+  --adash-heat-3: var(--accent, #8bdbb8);
+  --adash-heat-4: var(--primary, #a9d7b8);
 }
 
 body.adash-standalone {
@@ -84,8 +84,9 @@ body.adash-standalone {
 .adash-card {
   background: var(--adash-surface);
   border: 1px solid var(--adash-line);
-  border-radius: 14px;
-  padding: 16px 18px;
+  border-radius: var(--r-card, 12px);
+  padding: 20px 24px;
+  box-shadow: var(--shadow-xs, none);
   min-width: 0;
 }
 
@@ -100,15 +101,17 @@ body.adash-standalone {
 .adash-kicker {
   margin: 0 0 4px;
   font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.03em;
+  font-weight: 500;
+  letter-spacing: 0.02em;
   color: var(--adash-brand);
 }
 
 .adash-title {
   margin: 0;
-  font-size: 21px;
-  line-height: 1.3;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.35;
   text-wrap: balance;
 }
 
@@ -126,17 +129,16 @@ body.adash-standalone {
 }
 
 .adash .adash-btn {
-  min-height: 44px;
-  min-width: 44px;
-  height: auto;
-  padding: 6px 14px;
-  border-radius: 10px;
+  height: var(--h-btn, 36px);
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: var(--r-ctl, 8px);
   border: 1px solid var(--adash-line);
   background: var(--adash-surface);
   color: var(--adash-fg);
   font: inherit;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   text-decoration: none;
   display: inline-flex;
   align-items: center;
@@ -144,6 +146,11 @@ body.adash-standalone {
   gap: 6px;
   white-space: nowrap;
   cursor: pointer;
+}
+
+@media (max-width: 720px) {
+  .adash-card { padding: 16px; }
+  .adash .adash-btn { min-height: 44px; min-width: 44px; height: auto; }
 }
 
 .adash .adash-btn--primary {

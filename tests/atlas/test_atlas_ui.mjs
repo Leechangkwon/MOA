@@ -69,4 +69,21 @@ assert.ok(
   "Notion OAuth 2.0 app/start, discover diagnostics, and accessible sync mode must exist"
 );
 
+// 8. Web Excel & Document Editor + Strict-CSP checks
+const wbJs = fs.readFileSync(path.join(root, "public/assets/atlas-workbook-editor.js"), "utf8");
+const fxJs = fs.readFileSync(path.join(root, "public/assets/atlas-excel-formula.js"), "utf8");
+const wbCss = fs.readFileSync(path.join(root, "public/assets/atlas-workbook.css"), "utf8");
+for (const banned of ["innerHTML", "outerHTML", "document.write(", "eval(", ".style."]) {
+  assert.equal(wbJs.includes(banned), false, `atlas-workbook-editor.js must not contain ${banned}`);
+  assert.equal(fxJs.includes(banned), false, `atlas-excel-formula.js must not contain ${banned}`);
+}
+assert.ok(
+  js.includes("loadAssetEditor") &&
+    js.includes("atlas-workbook-editor.js") &&
+    js.includes("/atlas/api/assets/new-workbook") &&
+    js.includes("/export-xlsx"),
+  "Web Excel & Document Editor lazy loader and API wiring must exist in atlas.js"
+);
+assert.ok(wbCss.includes(".wb-editor-root") && wbCss.includes(".wb-doc-textarea"), "atlas-workbook.css must define Web Excel & Doc Editor styles");
+
 console.log("ATLAS_UI_TESTS: ALL PASSED (0 XSS, 0 inline styles, IME & a11y verified)");

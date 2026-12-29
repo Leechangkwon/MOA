@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use std::io::{Cursor, Write as _};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -670,6 +671,220 @@ pub fn build_rag_xlsx_bytes(report: &AtlasRagReportPayload) -> Result<Vec<u8>, S
             &s3_rows,
         ),
     )?;
+
+    zip.finish().map_err(|e| format!("XLSX 마무리 실패: {e}"))?;
+    Ok(cursor.into_inner())
+}
+
+fn sanitize_xlsx_sheet_name(raw: &str, idx: usize, used: &mut std::collections::HashSet<String>) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !matches!(c, '\\' | '/' | '?' | '*' | '[' | ']' | ':') && !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(28)
+        .collect();
+    let base = if cleaned.is_empty() {
+        format!("Sheet{}", idx + 1)
+    } else {
+        cleaned
+    };
+    if used.insert(base.to_ascii_lowercase()) {
+        return base;
+    }
+    for n in 2..=99 {
+        let cand = format!("{}_{n}", base.chars().take(25).collect::<String>());
+        if used.insert(cand.to_ascii_lowercase()) {
+            return cand;
+        }
+    }
+    format!("Sheet{}", idx + 1)
+}
+
+/// Builds a valid multi-sheet OOXML `.xlsx` from the Web Excel Editor `{ sheets: [...] }` JSON.
+pub fn build_custom_workbook_xlsx_bytes(workbook: &Value) -> Result<Vec<u8>, String> {
+    let sheets = workbook
+        .get("sheets")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "시트 데이터가 비어 있습니다".to_string())?;
+    if sheets.is_empty() || sheets.len() > 30 {
+        return Err("시트 개수는 1~30개여야 합니다".to_string());
+    }
+
+    let mut cursor = Cursor::new(Vec::new());
+    let mut zip = ZipWriter::new(&mut cursor);
+    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+    let mut sheet_names = Vec::with_capacity(sheets.len());
+    let mut used_names = std::collections::HashSet::new();
+    for (idx, sh) in sheets.iter().enumerate() {
+        let raw_name = sh.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        sheet_names.push(sanitize_xlsx_sheet_name(raw_name, idx, &mut used_names));
+    }
+
+    let mut ct_overrides = String::new();
+    let mut wb_sheets = String::new();
+    let mut wb_rels = String::new();
+    for (idx, sname) in sheet_names.iter().enumerate() {
+        let n = idx + 1;
+        let _ = writeln!(
+            ct_overrides,
+            r#"  <Override PartName="/xl/worksheets/sheet{n}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"#
+        );
+        let _ = writeln!(
+            wb_sheets,
+            r#"    <sheet name="{}" sheetId="{n}" r:id="rId{n}"/>"#,
+            xml_escape(sname)
+        );
+        let _ = writeln!(
+            wb_rels,
+            r#"  <Relationship Id="rId{n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{n}.xml"/>"#
+        );
+    }
+    let styles_rid = sheets.len() + 1;
+    let _ = writeln!(
+        wb_rels,
+        r#"  <Relationship Id="rId{styles_rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#
+    );
+
+    let mut write_entry = |name: &str, content: &str| -> Result<(), String> {
+        zip.start_file(name, opts)
+            .map_err(|e| format!("XLSX 엔트리 생성 실패({name}): {e}"))?;
+        zip.write_all(content.as_bytes())
+            .map_err(|e| format!("XLSX 쓰기 실패({name}): {e}"))?;
+        Ok(())
+    };
+
+    write_entry(
+        "[Content_Types].xml",
+        &format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+{ct_overrides}</Types>"#
+        ),
+    )?;
+    write_entry(
+        "_rels/.rels",
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"#,
+    )?;
+    write_entry(
+        "xl/workbook.xml",
+        &format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+{wb_sheets}  </sheets>
+</workbook>"#
+        ),
+    )?;
+    write_entry(
+        "xl/_rels/workbook.xml.rels",
+        &format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+{wb_rels}</Relationships>"#
+        ),
+    )?;
+    write_entry(
+        "xl/styles.xml",
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <fonts count="2">
+    <font><sz val="11"/><name val="Malgun Gothic"/></font>
+    <font><b/><sz val="11"/><name val="Malgun Gothic"/></font>
+  </fonts>
+  <fills count="2">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+  </fills>
+  <borders count="1"><border/></borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="3">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+    <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>
+    <xf numFmtId="3" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+  </cellXfs>
+</styleSheet>"#,
+    )?;
+
+    for (idx, sh) in sheets.iter().enumerate() {
+        let rows = sh
+            .get("rows")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let formulas = sh.get("formulas").and_then(|v| v.as_object());
+        let raw_nums = sh.get("raw_nums").and_then(|v| v.as_object());
+
+        let mut xml = String::from(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>"#,
+        );
+        for (r_idx, row_v) in rows.iter().take(2000).enumerate() {
+            let row_num = r_idx + 1;
+            let Some(cells) = row_v.as_array() else {
+                continue;
+            };
+            let _ = write!(xml, r#"<row r="{row_num}">"#);
+            for (c_idx, cell_v) in cells.iter().take(100).enumerate() {
+                let rref = format!("{}{row_num}", col_letters(c_idx));
+                let ckey = format!("{r_idx},{c_idx}");
+                let formula_opt = formulas
+                    .and_then(|m| m.get(&ckey))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| s.starts_with('=') && s.len() > 1);
+                let num_opt = raw_nums
+                    .and_then(|m| m.get(&ckey))
+                    .and_then(|v| v.as_f64())
+                    .filter(|n| n.is_finite());
+
+                if let Some(f_raw) = formula_opt {
+                    let f_expr = f_raw.trim_start_matches('=');
+                    if let Some(nv) = num_opt {
+                        let _ = write!(
+                            xml,
+                            r#"<c r="{rref}" s="2"><f>{}</f><v>{nv}</v></c>"#,
+                            xml_escape(f_expr)
+                        );
+                    } else {
+                        let _ = write!(
+                            xml,
+                            r#"<c r="{rref}"><f>{}</f></c>"#,
+                            xml_escape(f_expr)
+                        );
+                    }
+                } else if let Some(nv) = num_opt {
+                    let style = if r_idx == 0 { r#" s="1""# } else { r#" s="2""# };
+                    let _ = write!(xml, r#"<c r="{rref}"{style}><v>{nv}</v></c>"#);
+                } else {
+                    let txt = match cell_v {
+                        Value::String(s) => s.clone(),
+                        Value::Number(n) => n.to_string(),
+                        Value::Bool(b) => b.to_string(),
+                        _ => String::new(),
+                    };
+                    let style = if r_idx == 0 { r#" s="1""# } else { "" };
+                    let _ = write!(
+                        xml,
+                        r#"<c r="{rref}" t="inlineStr"{style}><is><t>{}</t></is></c>"#,
+                        xml_escape(&safe_xlsx_text(&txt))
+                    );
+                }
+            }
+            xml.push_str("</row>");
+        }
+        xml.push_str("</sheetData></worksheet>");
+        write_entry(&format!("xl/worksheets/sheet{}.xml", idx + 1), &xml)?;
+    }
 
     zip.finish().map_err(|e| format!("XLSX 마무리 실패: {e}"))?;
     Ok(cursor.into_inner())
@@ -1444,5 +1659,19 @@ mod tests {
         assert!(dash_html.contains("data-run-id=\"run-uuid-test\""));
         assert!(dash_html.contains("id=\"atlas-dashboard-data\""));
         assert!(!dash_html.contains("<script>"));
+
+        let wb = serde_json::json!({
+            "sheets": [
+                {
+                    "name": "기공료 집계",
+                    "rows": [["월", "금액"], ["2026-01", "1000"], ["합계", "1000"]],
+                    "formulas": { "2,1": "=SUM(B2:B2)" },
+                    "raw_nums": { "1,1": 1000, "2,1": 1000 }
+                }
+            ]
+        });
+        let xlsx = build_custom_workbook_xlsx_bytes(&wb).expect("custom xlsx build");
+        assert!(xlsx.starts_with(b"PK"));
+        assert!(xlsx.len() > 200);
     }
 }

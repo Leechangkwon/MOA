@@ -804,6 +804,129 @@ impl Database {
         Ok(asset_id)
     }
 
+    pub async fn get_atlas_asset_public_id(&self, asset_id: i64) -> Result<Option<Uuid>, sqlx::Error> {
+        sqlx::query_scalar::<_, Uuid>("SELECT public_id FROM public.atlas_assets WHERE id = $1")
+            .bind(asset_id)
+            .fetch_optional(self.pool())
+            .await
+    }
+
+    pub async fn get_atlas_asset_editor_meta(
+        &self,
+        asset_id: i64,
+    ) -> Result<(Option<Value>, i32), sqlx::Error> {
+        sqlx::query_as::<_, (Option<Value>, i32)>(
+            "SELECT editor_payload_json, COALESCE(editor_version, 1) \
+             FROM public.atlas_assets WHERE id = $1",
+        )
+        .bind(asset_id)
+        .fetch_one(self.pool())
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn save_atlas_asset_editor_update(
+        &self,
+        asset_id: i64,
+        title: &str,
+        summary: &str,
+        editor_payload_json: Option<&Value>,
+        period_min: &str,
+        period_max: &str,
+        covered_months: &[String],
+        topic_tags: &[String],
+        sheet_or_tab_names: &[String],
+        row_count: i32,
+        block_count: i32,
+        byte_size: i64,
+        content_sha256: &str,
+        columns: &[UpsertAtlasColumnInput<'_>],
+        blocks: &[UpsertAtlasBlockInput<'_>],
+    ) -> Result<i32, sqlx::Error> {
+        let mut tx = self.pool().begin().await?;
+        let next_ver = sqlx::query_scalar::<_, i32>(
+            "UPDATE public.atlas_assets \
+             SET title = $2, summary = $3, editor_payload_json = COALESCE($4, editor_payload_json), \
+                 period_min = $5, period_max = $6, covered_months = $7, topic_tags = $8, \
+                 sheet_or_tab_names = $9, row_count = $10, block_count = $11, byte_size = $12, \
+                 content_sha256 = $13, editor_version = COALESCE(editor_version, 1) + 1, updated_at = now() \
+             WHERE id = $1 \
+             RETURNING editor_version",
+        )
+        .bind(asset_id)
+        .bind(title)
+        .bind(summary)
+        .bind(editor_payload_json)
+        .bind(period_min)
+        .bind(period_max)
+        .bind(covered_months)
+        .bind(topic_tags)
+        .bind(sheet_or_tab_names)
+        .bind(row_count)
+        .bind(block_count)
+        .bind(byte_size)
+        .bind(content_sha256)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        sqlx::query("DELETE FROM public.atlas_columns WHERE asset_id = $1")
+            .bind(asset_id)
+            .execute(&mut *tx)
+            .await?;
+
+        for c in columns {
+            sqlx::query(
+                "INSERT INTO public.atlas_columns (asset_id, sheet_or_section, col_ordinal, col_name, normalized_metric, data_type, unit_hint, sample_values) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+                 ON CONFLICT (asset_id, sheet_or_section, col_ordinal) DO UPDATE SET \
+                    col_name = EXCLUDED.col_name, \
+                    normalized_metric = EXCLUDED.normalized_metric, \
+                    data_type = EXCLUDED.data_type, \
+                    unit_hint = EXCLUDED.unit_hint, \
+                    sample_values = EXCLUDED.sample_values",
+            )
+            .bind(asset_id)
+            .bind(c.sheet_or_section)
+            .bind(c.col_ordinal)
+            .bind(c.col_name)
+            .bind(c.normalized_metric)
+            .bind(c.data_type)
+            .bind(c.unit_hint)
+            .bind(c.sample_values)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        sqlx::query("DELETE FROM public.atlas_blocks WHERE asset_id = $1")
+            .bind(asset_id)
+            .execute(&mut *tx)
+            .await?;
+
+        for b in blocks {
+            sqlx::query(
+                "INSERT INTO public.atlas_blocks (asset_id, block_index, block_kind, block_title, location_label, headers_json, rows_json, plain_text, period_months, topic_tags, row_count, block_sha256, updated_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now())",
+            )
+            .bind(asset_id)
+            .bind(b.block_index)
+            .bind(b.block_kind)
+            .bind(b.block_title)
+            .bind(b.location_label)
+            .bind(b.headers_json)
+            .bind(b.rows_json)
+            .bind(b.plain_text)
+            .bind(b.period_months)
+            .bind(b.topic_tags)
+            .bind(b.row_count)
+            .bind(b.block_sha256)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        tx.commit().await?;
+        Ok(next_ver)
+    }
+
     pub async fn list_atlas_connections(
         &self,
         user_id: i64,

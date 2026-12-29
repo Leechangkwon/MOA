@@ -969,6 +969,7 @@ fn is_allowed_page_css(rel: &str) -> bool {
             | "sql.css"
             | "atlas.css"
             | "atlas-dashboard.css"
+            | "atlas-workbook.css"
             | "mhub.css"
     )
 }
@@ -1607,19 +1608,23 @@ pub fn render_module_shell(
         ShellModule::Atlas => {
             let cls_atlas = nav_cls("atlas");
             format!(
-                r##"    <nav class="nav" aria-label="데이터 지도">
-      <a id="nav-atlas-workboard" class="{cls_atlas}" href="#workboard" data-atlas-tab="workboard" data-tip="고정 업무 보드 (조회 0원)"><span class="icon" data-icon="check"></span><span>업무 보드 (0원)</span></a>
-      <a id="nav-atlas-rag" class="nav__item" href="#rag" data-atlas-tab="rag" data-tip="온디맨드 질의·보고서 (RAG)"><span class="icon" data-icon="assistant"></span><span>질의 · 보고서 (RAG)</span></a>
-      <a id="nav-atlas-departments" class="nav__item" href="#departments" data-atlas-tab="departments" data-tip="부서별 업무·데이터 지도"><span class="icon" data-icon="org"></span><span>부서별 지도</span></a>
-      <a id="nav-atlas-coverage" class="nav__item" href="#coverage" data-atlas-tab="coverage" data-tip="24~26년 커버리지 레이더"><span class="icon" data-icon="fpa"></span><span>'24~'26 커버리지</span></a>
-      <a id="nav-atlas-explorer" class="nav__item" href="#explorer" data-atlas-tab="explorer" data-tip="통합 검색·인스펙터"><span class="icon" data-icon="search"></span><span>통합 검색 · 표</span></a>
-      <a id="nav-atlas-collector" class="nav__item" href="#collector" data-atlas-tab="collector" data-tip="부서별 무중복 수집기"><span class="icon" data-icon="upload"></span><span>데이터 수집기</span></a>
-      <a id="nav-atlas-connectors" class="nav__item" href="#connectors" data-atlas-tab="connectors" data-tip="계보·커넥터 연동"><span class="icon" data-icon="link"></span><span>계보 · 커넥터</span></a>
+                r##"    <p class="nav-title">현황 · 분석</p>
+    <nav class="nav" aria-label="데이터 지도 현황">
+      <a id="nav-atlas-workboard" class="{cls_atlas}" href="#workboard" data-atlas-tab="workboard" data-tip="업무 보드"><span class="icon" data-icon="check"></span><span>업무 보드</span></a>
+      <a id="nav-atlas-rag" class="nav__item" href="#rag" data-atlas-tab="rag" data-tip="질의 · 보고서 (RAG)"><span class="icon" data-icon="assistant"></span><span>질의 · 보고서</span></a>
+      <a id="nav-atlas-departments" class="nav__item" href="#departments" data-atlas-tab="departments" data-tip="부서별 지도"><span class="icon" data-icon="org"></span><span>부서별 지도</span></a>
+      <a id="nav-atlas-coverage" class="nav__item" href="#coverage" data-atlas-tab="coverage" data-tip="'24~'26 커버리지"><span class="icon" data-icon="fpa"></span><span>커버리지</span></a>
+    </nav>
+    <p class="nav-title">문서 · 수집</p>
+    <nav class="nav" aria-label="문서 편집 및 수집">
+      <a id="nav-atlas-explorer" class="nav__item" href="#explorer" data-atlas-tab="explorer" data-tip="문서 · 웹 엑셀 편집"><span class="icon" data-icon="edit"></span><span>문서 · 웹 엑셀</span></a>
+      <a id="nav-atlas-collector" class="nav__item" href="#collector" data-atlas-tab="collector" data-tip="데이터 수집기"><span class="icon" data-icon="upload"></span><span>데이터 수집기</span></a>
+      <a id="nav-atlas-connectors" class="nav__item" href="#connectors" data-atlas-tab="connectors" data-tip="계보 · 커넥터"><span class="icon" data-icon="link"></span><span>계보 · 커넥터</span></a>
     </nav>
     <p class="nav-title">연계 앱</p>
     <nav class="nav" aria-label="데이터 지도 연계">
-      <a class="nav__item" href="/hub/" data-tip="카카오톡·텔레그램 통합 메신저"><span class="icon" data-icon="messages"></span><span>통합 메신저</span></a>
-      <a class="nav__item" href="/sql/" data-tip="DuckDB SQL 분석"><span class="icon" data-icon="sql"></span><span>SQL 워크벤치</span></a>
+      <a class="nav__item" href="/hub/" data-tip="통합 메신저"><span class="icon" data-icon="messages"></span><span>통합 메신저</span></a>
+      <a class="nav__item" href="/sql/" data-tip="SQL 워크벤치"><span class="icon" data-icon="sql"></span><span>SQL 워크벤치</span></a>
       <a class="nav__item" href="/review/" data-tip="문서 리뷰"><span class="icon" data-icon="review"></span><span>문서 리뷰</span></a>
     </nav>"##
             )

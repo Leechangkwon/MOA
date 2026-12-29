@@ -196,8 +196,14 @@ def main():
                     (5, "collector"),
                     (6, "connectors"),
                 ]
+                def click_tab(t_idx: int, t_name: str):
+                    if w >= 960:
+                        page.locator(f'[data-atlas-tab="{t_name}"]').first.click()
+                    else:
+                        page.locator(".atlas-tab").nth(t_idx).click()
+
                 for tab_idx, tab_name in tabs:
-                    page.locator(".atlas-tab").nth(tab_idx).click()
+                    click_tab(tab_idx, tab_name)
                     page.wait_for_timeout(450)
                     if tab_name == "workboard":
                         page.wait_for_selector(".awb-priority-row", timeout=10000)
@@ -216,7 +222,7 @@ def main():
 
                 # Workboard server-persisted checkbox + 0-KRW unchanged refresh check
                 if label == "galaxy_s23_light":
-                    page.locator(".atlas-tab").nth(0).click()
+                    click_tab(0, "workboard")
                     page.wait_for_selector(".awb-check-btn", timeout=8000)
                     first_wb_chk = page.locator(".awb-check-btn").first
                     before_pressed = first_wb_chk.get_attribute("aria-pressed")
@@ -229,12 +235,12 @@ def main():
 
                 # Gemini / New Connector modal on mobile (works whether Gemini key is already active or not)
                 if label in ("galaxy_s23_light", "iphone_se"):
-                    page.locator(".atlas-tab").nth(1).click()
+                    click_tab(1, "rag")
                     page.wait_for_timeout(400)
                     if page.locator("#atlas-open-gemini-dialog").count() > 0:
                         page.locator("#atlas-open-gemini-dialog").click()
                     else:
-                        page.locator(".atlas-tab").nth(5).click()
+                        click_tab(6, "connectors")
                         page.wait_for_selector("button:has-text('새 커넥터')", timeout=8000)
                         page.locator("button:has-text('새 커넥터')").click()
                     page.wait_for_selector("dialog.atlas-dialog[open]", timeout=5000)
@@ -244,11 +250,11 @@ def main():
                     )
                     if label == "iphone_se":
                         page.screenshot(path=str(SHOT_DIR / "atlas_mobile_375_gemini_modal.png"), full_page=False)
-                    page.locator("dialog.atlas-dialog button:has-text('닫기')").click()
+                    page.locator("dialog.atlas-dialog button:has-text('닫기')").first.click()
                     page.wait_for_timeout(200)
 
                 if label in ("galaxy_s23_light", "desktop_1440"):
-                    page.locator(".atlas-tab").nth(1).click()
+                    click_tab(1, "rag")
                     q_input = page.locator('#atlas-app input[type="search"]').first
                     q_input.fill("25~26년 기공료 집계해서 보고해 줘")
                     page.locator('#atlas-app button:has-text("집계 · 인사이트 생성")').click()
