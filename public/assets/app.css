@@ -236,12 +236,26 @@ button.appbar__brand .icon { display: inline-flex; color: var(--muted); }
 .nav__item:hover .icon, .nav__item.is-active .icon { color: var(--fg); }
 
 .sidebar__spacer { flex-grow: 1; min-height: 12px; }
-.sidebar-apps { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--line); }
+/* Google Workspace style: service switching happens via top-right #app-grid launcher so the left sidebar belongs 100% to the current active service. */
+.sidebar-apps { display: none; }
 .sidebar-apps__summary { display: flex; align-items: center; justify-content: space-between; list-style: none; cursor: pointer; }
 .sidebar-apps__summary::-webkit-details-marker { display: none; }
 .sidebar-apps__summary .icon { display: inline-flex; transition: transform .15s ease; }
 .sidebar-apps[open] > .sidebar-apps__summary .icon { transform: rotate(180deg); }
 body[data-sidebar="collapsed"] .sidebar-apps { display: none; }
+/* Sidebar action buttons (e.g., Hub platform/scope items) match .nav__item links seamlessly */
+.sidebar button.nav__item {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.sidebar .nav__item > .badge {
+  margin-left: auto;
+  flex-shrink: 0;
+}
 
 .userchip {
   display: flex;
@@ -1757,7 +1771,7 @@ dialog.modal--upload .upload-status { font-size: 14px; }
 @media (min-width: 960px) {
   #sidebar-collapse { display: inline-flex; flex: none; }
   body[data-sidebar="collapsed"] #sidebar { width: var(--rail-w); align-items: center; padding: 12px 0; overflow-x: hidden; }
-  body[data-sidebar="collapsed"] #sidebar > :not(.brand):not(#nav-new-menu):not(#nav-story-new):not(nav.nav):not(#nav-search):not(dialog):not(template) { display: none; }
+  body[data-sidebar="collapsed"] #sidebar > :not(.brand):not(#nav-new-menu):not(#nav-story-new):not(#nav-atlas-new-wb):not(#nav-hub-sync):not(nav.nav):not(#nav-search):not(dialog):not(template) { display: none; }
   body[data-sidebar="collapsed"] #sidebar > .brand { justify-content: center; padding: 0 0 8px; }
   body[data-sidebar="collapsed"] #sidebar .moa-brand-home,
   body[data-sidebar="collapsed"] #sidebar .nav-search__key,

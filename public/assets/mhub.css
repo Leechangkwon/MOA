@@ -61,14 +61,29 @@
   font-size: 14px;
 }
 
-/* 4-Zone Desktop Workspace matching moa.css calm hairline surface */
+/* Zero-dead-space full-bleed workspace for Unified Messenger (/hub/) */
+body[data-service="hub"] .main {
+  padding: 8px 14px 12px;
+  gap: 6px;
+}
+
+body[data-service="hub"] .shell-tools {
+  margin: 0;
+  height: 38px;
+}
+
+body[data-service="hub"] .mhub-drawer__body {
+  padding-bottom: 56px;
+}
+
+/* Desktop Workspace: Left MOA Sidebar hosts platform/scope/sync/config (Gmail pattern), so .mhub-grid needs zero inner rail */
 .mhub-grid {
   display: grid;
-  grid-template-columns: 74px 308px minmax(0, 1fr) 320px;
-  height: calc(100dvh - 104px);
+  grid-template-columns: 300px minmax(0, 1fr) 310px;
+  height: calc(100dvh - 72px);
   min-height: 540px;
   border: 1px solid var(--line);
-  border-radius: var(--r-card, 12px);
+  border-radius: var(--r-card, 14px);
   background: var(--surface);
   box-shadow: var(--shadow-xs);
   overflow: hidden;
@@ -76,12 +91,12 @@
 }
 
 .mhub-grid--no-drawer {
-  grid-template-columns: 74px 308px minmax(0, 1fr);
+  grid-template-columns: 300px minmax(0, 1fr);
 }
 
-/* Zone 1: Platform Rail */
+/* Zone 1: Platform Rail — hidden on desktop (lives in MOA left sidebar), compact single-bar on mobile <= 900px */
 .mhub-rail {
-  display: flex;
+  display: none;
   flex-direction: column;
   justify-content: space-between;
   gap: 8px;
@@ -817,7 +832,7 @@
 
 @media (max-width: 1180px) {
   .mhub-grid {
-    grid-template-columns: 64px 264px minmax(0, 1fr);
+    grid-template-columns: 268px minmax(0, 1fr);
   }
   .mhub-drawer {
     display: none;
@@ -836,15 +851,19 @@
 
 /* Mobile <= 900px: single-pane switch + 44px WCAG touch targets + 16px input guard */
 @media (max-width: 900px) {
+  body[data-service="hub"] .main {
+    padding: 8px 8px 10px;
+  }
   .mhub-grid,
   .mhub-grid--no-drawer {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
-    height: calc(100dvh - 88px);
+    height: calc(100dvh - 76px);
     min-height: 460px;
   }
 
   .mhub-rail {
+    display: flex;
     flex-direction: row;
     align-items: center;
     justify-content: space-between;

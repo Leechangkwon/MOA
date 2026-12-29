@@ -12,10 +12,21 @@
   --atlas-miss-line: var(--danger-line, #fecaca);
 }
 
+/* Zero-dead-space canvas rhythm for Data Atlas (/atlas/) */
+body[data-service="atlas"] .main {
+  padding: 12px 18px 18px;
+  gap: 10px;
+}
+
+body[data-service="atlas"] .shell-tools {
+  margin: 0;
+  height: 38px;
+}
+
 .atlas-app {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 16px;
   min-width: 0;
   max-width: 100%;
   word-break: keep-all;
@@ -455,8 +466,8 @@
 /* Explorer & In-App Web Excel / Document Workspace */
 .atlas-split {
   display: grid;
-  grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: minmax(260px, 310px) minmax(0, 1fr);
+  gap: 14px;
   align-items: start;
 }
 
@@ -468,12 +479,51 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 74vh;
+  max-height: calc(100dvh - 185px);
   overflow-y: auto;
   padding: 8px;
   border-radius: var(--r-card, 12px);
   border: 1px solid var(--line);
   background: var(--surface);
+}
+
+/* Google Sheets-style full-bleed editor canvas on desktop >= 721px (zero dead padding / no duplicate headers) */
+@media (min-width: 721px) {
+  body.atlas-sheet-focus .main {
+    padding: 6px 12px 10px;
+    gap: 6px;
+  }
+  body.atlas-sheet-focus .atlas-app {
+    gap: 6px;
+  }
+  body.atlas-sheet-focus .atlas-header {
+    display: none;
+  }
+  body.atlas-sheet-focus .atlas-inspector {
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    gap: 6px;
+  }
+  body.atlas-sheet-focus .atlas-inspector__head {
+    padding: 2px 2px 6px;
+    margin: 0;
+    align-items: center;
+  }
+  body.atlas-sheet-focus .atlas-inspector__title {
+    display: none;
+  }
+  body.atlas-sheet-focus .usage-guide-launch {
+    display: none;
+  }
+}
+
+@media (max-width: 959.98px) {
+  .atlas-desktop-only {
+    display: none;
+  }
 }
 
 .atlas-asset-item {

@@ -1770,15 +1770,15 @@
       const blocks = state.selectedAsset.blocks || [];
 
       const iHead = el("div", "atlas-inspector__head");
-      const iTitleWrap = el("div");
-      iTitleWrap.appendChild(el("h2", "atlas-dept-card__title", a.title));
+      const iTitleWrap = el("div", "atlas-inspector__meta-wrap");
+      iTitleWrap.appendChild(el("h2", "atlas-dept-card__title atlas-inspector__title", a.title));
       iTitleWrap.appendChild(
         el("div", "atlas-dept-card__meta", (a.folder_trail || a.source_system) + " · " + a.block_count + "개 영역")
       );
       iHead.appendChild(iTitleWrap);
 
       const iActions = el("div", "atlas-badges");
-      const wideBtn = el("button", "btn btn--quiet btn--small", state.editorWide ? "목록 보기" : "넓게 보기");
+      const wideBtn = el("button", "btn btn--quiet btn--small", state.editorWide ? "← 목록 보기" : "넓게 보기");
       wideBtn.type = "button";
       wideBtn.addEventListener("click", function () {
         state.editorWide = !state.editorWide;
@@ -1813,6 +1813,23 @@
         extA.target = "_blank";
         extA.rel = "noopener noreferrer";
         iActions.appendChild(extA);
+      }
+      if (state.editorMode === "workbook" || state.editorMode === "document") {
+        const sbToggle = el(
+          "button",
+          "btn btn--quiet btn--small atlas-desktop-only",
+          document.body.getAttribute("data-sidebar") === "collapsed" ? "사이드바 펼치기" : "전체 화면"
+        );
+        sbToggle.type = "button";
+        sbToggle.addEventListener("click", function () {
+          const btn = document.getElementById("sidebar-collapse");
+          if (btn) btn.click();
+          window.requestAnimationFrame(function () {
+            sbToggle.textContent =
+              document.body.getAttribute("data-sidebar") === "collapsed" ? "사이드바 펼치기" : "전체 화면";
+          });
+        });
+        iActions.appendChild(sbToggle);
       }
       if (a.source_system === "looker_studio") {
         const snapBtn = el("button", "btn btn--quiet btn--small", "스냅샷 첨부");
@@ -2796,6 +2813,13 @@
   }
 
   function render() {
+    const isSheetFocus =
+      state.tab === "explorer" &&
+      Boolean(state.selectedAsset) &&
+      state.editorWide &&
+      (state.editorMode === "workbook" || state.editorMode === "document");
+    document.body.classList.toggle("atlas-sheet-focus", isSheetFocus);
+
     clearNode(root);
     root.appendChild(renderHeader());
     const statusP = el("p", "atlas-status-line");
@@ -2844,7 +2868,17 @@
     a.addEventListener("click", function (ev) {
       ev.preventDefault();
       const target = a.getAttribute("data-atlas-tab");
+      const dlg = document.getElementById("mobile-nav-dialog");
+      if (dlg && dlg.open && typeof dlg.close === "function") dlg.close();
       if (target) switchTab(target);
+    });
+  });
+
+  document.querySelectorAll('[data-atlas-action="new-workbook"]').forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      const dlg = document.getElementById("mobile-nav-dialog");
+      if (dlg && dlg.open && typeof dlg.close === "function") dlg.close();
+      openCreateAssetDialog("workbook");
     });
   });
 

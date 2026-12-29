@@ -1204,7 +1204,86 @@
     return drawer;
   }
 
+  function closeMobileNavIfOpen() {
+    const dlg = document.getElementById("mobile-nav-dialog");
+    if (dlg && dlg.open && typeof dlg.close === "function") {
+      dlg.close();
+    }
+  }
+
+  function syncSidebarNav() {
+    const platBtns = document.querySelectorAll("[data-hub-platform]");
+    platBtns.forEach(function (btn) {
+      const p = btn.getAttribute("data-hub-platform");
+      const active = state.roomScope === "all" && state.platformFilter === p;
+      btn.classList.toggle("is-active", active);
+      if (active) btn.setAttribute("aria-current", "page");
+      else btn.removeAttribute("aria-current");
+    });
+
+    const scopeBtns = document.querySelectorAll("[data-hub-scope]");
+    scopeBtns.forEach(function (btn) {
+      const sc = btn.getAttribute("data-hub-scope");
+      const active = state.roomScope === sc;
+      btn.classList.toggle("is-active", active);
+      if (active) btn.setAttribute("aria-current", "page");
+      else btn.removeAttribute("aria-current");
+    });
+
+    ["all", "kakao", "telegram"].forEach(function (plat) {
+      const n = unreadForPlatform(plat);
+      document.querySelectorAll('[data-hub-unread="' + plat + '"]').forEach(function (badge) {
+        badge.textContent = n > 99 ? "99+" : String(n);
+        badge.hidden = n <= 0;
+      });
+    });
+
+    const favCount = state.rooms.filter(function (r) { return r.is_favorite; }).length;
+    document.querySelectorAll("[data-hub-fav-count]").forEach(function (badge) {
+      badge.textContent = String(favCount);
+      badge.hidden = favCount <= 0;
+    });
+
+    document.querySelectorAll('[data-hub-action="sync"]').forEach(function (btn) {
+      btn.disabled = Boolean(state.syncing);
+    });
+  }
+
+  function bindSidebarNav() {
+    document.querySelectorAll("[data-hub-platform]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        state.platformFilter = btn.getAttribute("data-hub-platform") || "all";
+        state.roomScope = "all";
+        state.mobileView = "rooms";
+        closeMobileNavIfOpen();
+        render();
+      });
+    });
+    document.querySelectorAll("[data-hub-scope]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        const sc = btn.getAttribute("data-hub-scope") || "all";
+        state.roomScope = state.roomScope === sc ? "all" : sc;
+        state.mobileView = "rooms";
+        closeMobileNavIfOpen();
+        render();
+      });
+    });
+    document.querySelectorAll('[data-hub-action="sync"]').forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        closeMobileNavIfOpen();
+        syncAllRooms();
+      });
+    });
+    document.querySelectorAll('[data-hub-action="config"]').forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        closeMobileNavIfOpen();
+        openConfigDialog();
+      });
+    });
+  }
+
   function render() {
+    syncSidebarNav();
     clearNode(root);
     const bar = el("p", "mhub-status-bar", state.statusText);
     bar.id = "mhub-status-bar";
@@ -1240,5 +1319,6 @@
     root.appendChild(grid);
   }
 
+  bindSidebarNav();
   loadBootstrap();
 })();

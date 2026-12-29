@@ -137,7 +137,7 @@ pub async fn hub_index_page(
         acting: false,
         real_role: &sess.real_role,
         acting_team_name: None,
-        sidebar_collapsed: true,
+        sidebar_collapsed: false,
     };
     let body = format!(
         r##"<section id="mhub-app" class="mhub-app" data-csrf="{csrf}" aria-label="통합 메신저 허브">

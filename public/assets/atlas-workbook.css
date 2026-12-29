@@ -827,6 +827,38 @@
 .wb-col-w-470 { width: 470px; } .wb-col-w-480 { width: 480px; } .wb-col-w-490 { width: 490px; }
 .wb-col-w-500 { width: 500px; } .wb-col-w-510 { width: 510px; } .wb-col-w-520 { width: 520px; }
 
+/* Full-bleed desktop spreadsheet focus mode: fill 100% of remaining viewport with zero dead space */
+@media (min-width: 720px) {
+  body.atlas-sheet-focus .wb-editor-root {
+    gap: 6px;
+  }
+  body.atlas-sheet-focus .wb-save-bar {
+    padding: 6px 10px;
+    gap: 8px;
+    border-radius: 10px;
+    box-shadow: none;
+  }
+  body.atlas-sheet-focus .wb-ribbon {
+    padding: 4px 8px;
+    border-radius: 10px;
+  }
+  body.atlas-sheet-focus .wb-formula-bar {
+    padding: 4px 8px;
+    border-radius: 10px;
+  }
+  body.atlas-sheet-focus .wb-grid-viewport {
+    height: calc(100dvh - 298px);
+    max-height: none;
+    min-height: 360px;
+    border-radius: 10px;
+  }
+  body.atlas-sheet-focus .wb-doc-textarea {
+    height: calc(100dvh - 216px);
+    min-height: 380px;
+    border-radius: 10px;
+  }
+}
+
 @media (max-width: 719.98px) {
   .wb-editor-root { gap: 6px; }
   .wb-save-bar { padding: 8px 10px; gap: 6px; }

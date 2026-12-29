@@ -1041,7 +1041,7 @@ fn render_sidebar_moa_apps(
         );
     }
     format!(
-        r##"    <details id="nav-moa-apps-group" class="sidebar-apps" open>
+        r##"    <details id="nav-moa-apps-group" class="sidebar-apps">
       <summary class="nav-title sidebar-apps__summary"><span>모아 서비스</span><span class="icon" data-icon="chevron"></span></summary>
       <nav class="nav" aria-label="모아 전체 서비스">
 {items}
@@ -1608,7 +1608,8 @@ pub fn render_module_shell(
         ShellModule::Atlas => {
             let cls_atlas = nav_cls("atlas");
             format!(
-                r##"    <p class="nav-title">현황 · 분석</p>
+                r##"    <button id="nav-atlas-new-wb" class="btn" type="button" data-atlas-action="new-workbook" data-tip="새 웹 엑셀"><span class="icon" data-icon="plus"></span><span>새 웹 엑셀</span></button>
+    <p class="nav-title">현황 · 분석</p>
     <nav class="nav" aria-label="데이터 지도 현황">
       <a id="nav-atlas-workboard" class="{cls_atlas}" href="#workboard" data-atlas-tab="workboard" data-tip="업무 보드"><span class="icon" data-icon="check"></span><span>업무 보드</span></a>
       <a id="nav-atlas-rag" class="nav__item" href="#rag" data-atlas-tab="rag" data-tip="질의 · 보고서 (RAG)"><span class="icon" data-icon="assistant"></span><span>질의 · 보고서</span></a>
@@ -1620,22 +1621,27 @@ pub fn render_module_shell(
       <a id="nav-atlas-explorer" class="nav__item" href="#explorer" data-atlas-tab="explorer" data-tip="문서 · 웹 엑셀 편집"><span class="icon" data-icon="edit"></span><span>문서 · 웹 엑셀</span></a>
       <a id="nav-atlas-collector" class="nav__item" href="#collector" data-atlas-tab="collector" data-tip="데이터 수집기"><span class="icon" data-icon="upload"></span><span>데이터 수집기</span></a>
       <a id="nav-atlas-connectors" class="nav__item" href="#connectors" data-atlas-tab="connectors" data-tip="계보 · 커넥터"><span class="icon" data-icon="link"></span><span>계보 · 커넥터</span></a>
-    </nav>
-    <p class="nav-title">연계 앱</p>
-    <nav class="nav" aria-label="데이터 지도 연계">
-      <a class="nav__item" href="/hub/" data-tip="통합 메신저"><span class="icon" data-icon="messages"></span><span>통합 메신저</span></a>
-      <a class="nav__item" href="/sql/" data-tip="SQL 워크벤치"><span class="icon" data-icon="sql"></span><span>SQL 워크벤치</span></a>
-      <a class="nav__item" href="/review/" data-tip="문서 리뷰"><span class="icon" data-icon="review"></span><span>문서 리뷰</span></a>
     </nav>"##
             )
         }
         ShellModule::Hub => {
             let cls_hub = nav_cls("hub");
             format!(
-                r##"    <nav class="nav" aria-label="통합 메신저">
-      <a id="nav-hub-main" class="{cls_hub}" href="/hub/" aria-current="page" data-tip="통합 메신저 허브"><span class="icon" data-icon="messages"></span><span>통합 메신저</span></a>
-      <a class="nav__item" href="/atlas/#collector" data-tip="부서별 무중복 수집기"><span class="icon" data-icon="upload"></span><span>데이터 수집기</span></a>
-      <a class="nav__item" href="/atlas/" data-tip="데이터 지도"><span class="icon" data-icon="atlas"></span><span>데이터 지도</span></a>
+                r##"    <button id="nav-hub-sync" class="btn" type="button" data-hub-action="sync" data-tip="대화방 동기화"><span class="icon" data-icon="restore"></span><span>대화방 동기화</span></button>
+    <p class="nav-title">메신저</p>
+    <nav class="nav" aria-label="메신저 플랫폼">
+      <button id="nav-hub-all" class="{cls_hub}" type="button" data-hub-platform="all" aria-current="page" data-tip="전체 대화"><span class="icon" data-icon="inbox"></span><span>전체 대화</span><span class="badge badge--internal" data-hub-unread="all" hidden></span></button>
+      <button id="nav-hub-kakao" class="nav__item" type="button" data-hub-platform="kakao" data-tip="카카오톡 · Iris"><span class="icon" data-icon="messages"></span><span>카카오톡 · Iris</span><span class="badge badge--internal" data-hub-unread="kakao" hidden></span></button>
+      <button id="nav-hub-telegram" class="nav__item" type="button" data-hub-platform="telegram" data-tip="텔레그램"><span class="icon" data-icon="community"></span><span>텔레그램</span><span class="badge badge--internal" data-hub-unread="telegram" hidden></span></button>
+    </nav>
+    <p class="nav-title">보기</p>
+    <nav class="nav" aria-label="대화방 보기 필터">
+      <button id="nav-hub-fav" class="nav__item" type="button" data-hub-scope="favorite" data-tip="즐겨찾기"><span class="icon" data-icon="check"></span><span>즐겨찾기</span><span class="badge" data-hub-fav-count hidden></span></button>
+      <button id="nav-hub-unread" class="nav__item" type="button" data-hub-scope="unread" data-tip="안읽은 대화"><span class="icon" data-icon="bell"></span><span>안읽은 대화</span></button>
+    </nav>
+    <p class="nav-title">설정</p>
+    <nav class="nav" aria-label="메신저 연결 설정">
+      <button id="nav-hub-config" class="nav__item" type="button" data-hub-action="config" data-tip="연결 · 봇 설정"><span class="icon" data-icon="settings"></span><span>연결 · 봇 설정</span></button>
     </nav>"##
             )
         }
