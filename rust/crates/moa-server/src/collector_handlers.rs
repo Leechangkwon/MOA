@@ -10,7 +10,7 @@ use moa_core::atlas_collector::{
     pseudonymize_speaker, scrub_inline_phi, ParsedUploadDoc, DEFAULT_SECURITY_KEYWORDS,
     MAX_ZIP_TOTAL_BYTES,
 };
-use moa_core::atlas_connectors::sync_notion_workspace;
+use moa_core::atlas_connectors::{sync_notion_subtree, sync_notion_workspace};
 use moa_core::atlas_crypto::decrypt_connector_secret;
 use moa_core::atlas_profiler::{classify_topics, extract_period_months, period_bounds};
 use moa_core::authz::can_admin;
@@ -793,12 +793,42 @@ pub async fn post_collector_notion_sync(
         };
     let token = String::from_utf8_lossy(&token_bytes).trim().to_string();
 
-    let max_items = body.max_items.unwrap_or(50).clamp(5, 120);
-    let collected = match sync_notion_workspace(&token, max_items).await {
-        Ok(c) => c,
-        Err(e) => return json_err(StatusCode::BAD_GATEWAY, &e),
+    let max_items = body.max_items.unwrap_or(60).clamp(5, 150);
+    let collected = if !dept.notion_root_id.trim().is_empty() {
+        match sync_notion_subtree(&token, &dept.notion_root_id, max_items).await {
+            Ok(c) => c,
+            Err(e) => return json_err(StatusCode::BAD_GATEWAY, &e),
+        }
+    } else {
+        match sync_notion_workspace(&token, max_items).await {
+            Ok(c) => c,
+            Err(e) => return json_err(StatusCode::BAD_GATEWAY, &e),
+        }
     };
 
+    let docs = collected_notion_to_parsed(&dept, collected);
+    match ingest_docs_zero_duplicate(&state, &sess, &dept, "notion_api", &docs, &[], 0).await {
+        Ok((counts, run)) => {
+            let _ = state
+                .db
+                .update_atlas_connection_status(
+                    conn_sec.id,
+                    "active",
+                    Some(counts.inserted + counts.updated),
+                    "",
+                    false,
+                )
+                .await;
+            no_store_json(StatusCode::OK, json!({ "ok": true, "counts": counts, "run": run }))
+        }
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+fn collected_notion_to_parsed(
+    dept: &AtlasCollectorDepartmentRow,
+    collected: Vec<moa_core::atlas_connectors::CollectedAsset>,
+) -> Vec<ParsedUploadDoc> {
     let mut docs = Vec::new();
     for item in collected {
         let plain = item
@@ -809,30 +839,182 @@ pub async fn post_collector_notion_sync(
             .join("\n\n");
         let norm_id = normalize_notion_id(&item.external_id).unwrap_or(item.external_id.clone());
         let sha = compute_content_sha256(&plain);
+        let (headers, rows) = item
+            .blocks
+            .first()
+            .map(|b| {
+                let h = b
+                    .headers_json
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let r = b
+                    .rows_json
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|row| {
+                                row.as_array().map(|cells| {
+                                    cells
+                                        .iter()
+                                        .map(|c| c.as_str().unwrap_or("").to_string())
+                                        .collect()
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                (h, r)
+            })
+            .unwrap_or_default();
         docs.push(ParsedUploadDoc {
             canonical_key: format!("notion:{norm_id}"),
             source_system: item.source_system,
             external_id: norm_id,
             title: item.title,
-            folder_trail: format!("Notion API / {}", dept.dept_name),
+            folder_trail: if item.folder_trail.is_empty() {
+                format!("Notion API / {}", dept.dept_name)
+            } else {
+                item.folder_trail
+            },
             file_ext: "md".to_string(),
             doc_genre: item.doc_genre,
             body_text: plain,
             content_sha256: sha,
-            table_headers: Vec::new(),
-            table_rows: Vec::new(),
+            table_headers: headers,
+            table_rows: rows,
             covered_months: item.covered_months,
             period_min: item.period_min,
             period_max: item.period_max,
             topic_tags: item.topic_tags,
-            meta_note: "Notion API 동기화".to_string(),
+            meta_note: "Notion API 부서 루트 동기화".to_string(),
         });
     }
+    docs
+}
 
-    match ingest_docs_zero_duplicate(&state, &sess, &dept, "notion_api", &docs, &[], 0).await {
-        Ok((counts, run)) => no_store_json(StatusCode::OK, json!({ "ok": true, "counts": counts, "run": run })),
-        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+pub async fn post_collector_notion_sync_all(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "POST /atlas/api/collector/notion-sync-all",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_admin(&sess.user.role) || sess.acting {
+        return json_err(StatusCode::FORBIDDEN, "관리자만 전 부서 노션 일괄 동기화를 실행할 수 있습니다");
     }
+    let conns = state
+        .db
+        .list_atlas_connections(sess.user.id, true)
+        .await
+        .unwrap_or_default();
+    let Some(notion_pub) = conns.iter().find(|c| c.provider == "notion" && c.has_secret) else {
+        return json_err(StatusCode::BAD_REQUEST, "등록된 노션 API 토큰이 없습니다");
+    };
+    let Some(conn_sec) = state
+        .db
+        .find_atlas_connection_secret_by_public_id(notion_pub.public_id)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return json_err(StatusCode::NOT_FOUND, "노션 연결을 찾을 수 없습니다");
+    };
+    let (Some(ct), Some(nn)) = (
+        conn_sec.encrypted_secret.as_deref(),
+        conn_sec.secret_nonce.as_deref(),
+    ) else {
+        return json_err(StatusCode::BAD_REQUEST, "노션 API 토큰이 저장되지 않았습니다");
+    };
+    let token_bytes =
+        match decrypt_connector_secret(&state.config.app_secret, "provider:notion", ct, nn) {
+            Ok(b) => b,
+            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+        };
+    let token = String::from_utf8_lossy(&token_bytes).trim().to_string();
+
+    let depts = state
+        .db
+        .list_collector_departments()
+        .await
+        .unwrap_or_default();
+    let mut results = Vec::new();
+    let mut total_inserted = 0i32;
+    let mut total_updated = 0i32;
+
+    for dept in &depts {
+        if dept.notion_root_id.trim().is_empty() {
+            continue;
+        }
+        match sync_notion_subtree(&token, &dept.notion_root_id, 50).await {
+            Ok(collected) => {
+                let docs = collected_notion_to_parsed(dept, collected);
+                match ingest_docs_zero_duplicate(&state, &sess, dept, "notion_api_all", &docs, &[], 0).await {
+                    Ok((counts, _run)) => {
+                        total_inserted += counts.inserted;
+                        total_updated += counts.updated;
+                        results.push(json!({
+                            "dept_code": dept.dept_code,
+                            "dept_name": dept.dept_name,
+                            "ok": true,
+                            "total_seen": counts.total_seen,
+                            "inserted": counts.inserted,
+                            "updated": counts.updated,
+                            "skipped_unchanged": counts.skipped_unchanged,
+                            "skipped_security": counts.skipped_security,
+                        }));
+                    }
+                    Err(e) => results.push(json!({
+                        "dept_code": dept.dept_code,
+                        "dept_name": dept.dept_name,
+                        "ok": false,
+                        "error": e,
+                    })),
+                }
+            }
+            Err(e) => results.push(json!({
+                "dept_code": dept.dept_code,
+                "dept_name": dept.dept_name,
+                "ok": false,
+                "error": e,
+            })),
+        }
+    }
+
+    let _ = state
+        .db
+        .update_atlas_connection_status(
+            conn_sec.id,
+            "active",
+            Some(total_inserted + total_updated),
+            "",
+            false,
+        )
+        .await;
+
+    no_store_json(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "total_inserted": total_inserted,
+            "total_updated": total_updated,
+            "departments": results,
+        }),
+    )
 }
 
 pub async fn post_collector_telegram_sync(

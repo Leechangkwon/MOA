@@ -889,6 +889,44 @@ impl Database {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_atlas_connection(
+        &self,
+        id: i64,
+        label: &str,
+        default_dept_code: &str,
+        account_hint: &str,
+        config_json: &Value,
+        encrypted_secret: Option<&[u8]>,
+        secret_nonce: Option<&[u8]>,
+    ) -> Result<Option<AtlasConnectionPublic>, sqlx::Error> {
+        sqlx::query_as::<_, AtlasConnectionPublic>(
+            "UPDATE public.atlas_connections \
+             SET label = $2, \
+                 default_dept_code = $3, \
+                 account_hint = $4, \
+                 config_json = $5, \
+                 encrypted_secret = COALESCE($6, encrypted_secret), \
+                 secret_nonce = COALESCE($7, secret_nonce), \
+                 last_error = '', \
+                 updated_at = now() \
+             WHERE id = $1 \
+             RETURNING id, public_id, owner_user_id, provider, label, default_dept_code, \
+                       account_hint, config_json, (encrypted_secret IS NOT NULL) AS has_secret, \
+                       status, items_synced, last_tested_at, last_synced_at, last_error, \
+                       created_at, updated_at",
+        )
+        .bind(id)
+        .bind(label)
+        .bind(default_dept_code)
+        .bind(account_hint)
+        .bind(config_json)
+        .bind(encrypted_secret)
+        .bind(secret_nonce)
+        .fetch_optional(self.pool())
+        .await
+    }
+
     pub async fn delete_atlas_connection(&self, id: i64) -> Result<bool, sqlx::Error> {
         let res = sqlx::query("DELETE FROM public.atlas_connections WHERE id = $1")
             .bind(id)

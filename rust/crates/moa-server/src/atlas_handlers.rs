@@ -1065,6 +1065,137 @@ pub async fn post_atlas_connection(
     no_store_json(StatusCode::CREATED, json!({ "connection": created }))
 }
 
+#[derive(Deserialize)]
+pub struct ConnectionUpdateBody {
+    pub label: Option<String>,
+    pub default_dept_code: Option<String>,
+    pub account_hint: Option<String>,
+    pub config_json: Option<Value>,
+    pub secret: Option<String>,
+}
+
+pub async fn patch_atlas_connection(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Path(id_str): Path<String>,
+    Json(body): Json<ConnectionUpdateBody>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "PATCH /atlas/api/connections/{id}",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_access_atlas(&sess.user) || sess.acting {
+        return json_err(StatusCode::FORBIDDEN, "커넥터 수정 권한이 없습니다");
+    }
+    let Ok(pub_id) = Uuid::parse_str(id_str.trim()) else {
+        return json_err(StatusCode::BAD_REQUEST, "올바르지 않은 연결 ID입니다");
+    };
+    let Some(conn) = state
+        .db
+        .find_atlas_connection_secret_by_public_id(pub_id)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return json_err(StatusCode::NOT_FOUND, "연결을 찾을 수 없습니다");
+    };
+    if conn.owner_user_id != sess.user.id && !can_admin(&sess.user.role) {
+        return json_err(StatusCode::FORBIDDEN, "수정 권한이 없습니다");
+    }
+    if conn.provider != "looker_studio" && !can_admin(&sess.user.role) {
+        return json_err(StatusCode::FORBIDDEN, "관리자만 API 커넥터를 수정할 수 있습니다");
+    }
+
+    let label = body
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&conn.label);
+    if label.chars().count() > 120 {
+        return json_err(StatusCode::BAD_REQUEST, "연결 이름은 120자 이하여야 합니다");
+    }
+    let dept = body
+        .default_dept_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&conn.default_dept_code);
+    if !is_valid_dept_code(dept) {
+        return json_err(StatusCode::BAD_REQUEST, "올바르지 않은 부서 코드입니다");
+    }
+    let hint: String = body
+        .account_hint
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or(&conn.account_hint)
+        .chars()
+        .take(120)
+        .collect();
+    let cfg = body.config_json.unwrap_or_else(|| conn.config_json.clone());
+    if !cfg.is_object() || cfg.to_string().len() > 65_536 {
+        return json_err(StatusCode::BAD_REQUEST, "설정 JSON이 올바르지 않습니다");
+    }
+
+    let raw_sec = body.secret.as_deref().map(str::trim).unwrap_or("");
+    let (enc_ct, enc_nn) = if !raw_sec.is_empty() {
+        let effective = if conn.provider == "gemini" {
+            extract_embedded_gemini_key(raw_sec).unwrap_or_else(|| raw_sec.to_string())
+        } else {
+            raw_sec.to_string()
+        };
+        let aad = format!("provider:{}", conn.provider);
+        match encrypt_connector_secret(&state.config.app_secret, &aad, effective.as_bytes()) {
+            Ok((ct, nn)) => (Some(ct), Some(nn)),
+            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+        }
+    } else {
+        (None, None)
+    };
+
+    match state
+        .db
+        .update_atlas_connection(
+            conn.id,
+            label,
+            dept,
+            &hint,
+            &cfg,
+            enc_ct.as_deref(),
+            enc_nn.as_deref(),
+        )
+        .await
+    {
+        Ok(Some(updated)) => {
+            write_atlas_audit(
+                &state,
+                &ctx,
+                &sess.user,
+                "atlas.connection.update",
+                Some("atlas_connection"),
+                Some(conn.id),
+                Some(&updated.label),
+                "allow",
+                Some(&json!({ "provider": updated.provider, "dept": dept, "secret_rotated": !raw_sec.is_empty() })),
+                &format!("데이터 지도 커넥터 수정: {}", updated.label),
+            )
+            .await;
+            no_store_json(StatusCode::OK, json!({ "ok": true, "connection": updated }))
+        }
+        Ok(None) => json_err(StatusCode::NOT_FOUND, "연결을 찾을 수 없습니다"),
+        Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "커넥터 수정 실패"),
+    }
+}
+
 pub async fn delete_atlas_connection(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,

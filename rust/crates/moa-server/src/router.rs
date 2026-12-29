@@ -671,7 +671,8 @@ pub fn build_router(state: AppState) -> Router {
                 )
                 .route(
                     "/atlas/api/connections/{id}",
-                    delete(atlas_handlers::delete_atlas_connection),
+                    patch(atlas_handlers::patch_atlas_connection)
+                        .delete(atlas_handlers::delete_atlas_connection),
                 )
                 .route(
                     "/atlas/api/connections/{id}/test",
@@ -730,6 +731,10 @@ pub fn build_router(state: AppState) -> Router {
                 .route(
                     "/atlas/api/collector/notion-sync",
                     post(collector_handlers::post_collector_notion_sync),
+                )
+                .route(
+                    "/atlas/api/collector/notion-sync-all",
+                    post(collector_handlers::post_collector_notion_sync_all),
                 )
                 .route(
                     "/atlas/api/collector/telegram-sync",

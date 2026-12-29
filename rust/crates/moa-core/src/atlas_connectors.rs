@@ -547,6 +547,240 @@ pub async fn sync_notion_workspace(token: &str, max_items: usize) -> Result<Vec<
     Ok(assets)
 }
 
+fn format_notion_uuid_dashed(raw_id: &str) -> String {
+    let hex_only: String = raw_id
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if hex_only.len() == 32 {
+        format!(
+            "{}-{}-{}-{}-{}",
+            &hex_only[0..8],
+            &hex_only[8..12],
+            &hex_only[12..16],
+            &hex_only[16..20],
+            &hex_only[20..32]
+        )
+    } else {
+        raw_id.trim().to_string()
+    }
+}
+
+/// Crawls a specific Notion root page and its descendant child_page / child_database subtree (read-only BFS).
+pub async fn sync_notion_subtree(
+    token: &str,
+    root_page_id: &str,
+    max_items: usize,
+) -> Result<Vec<CollectedAsset>, String> {
+    let h = notion_headers(token)?;
+    let root_uuid = format_notion_uuid_dashed(root_page_id);
+    let mut assets = Vec::new();
+    let mut visited = std::collections::HashSet::new();
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back((root_uuid.clone(), String::new(), false));
+
+    while let Some((node_id, parent_trail, is_db)) = queue.pop_front() {
+        if assets.len() >= max_items {
+            break;
+        }
+        let norm_key = node_id.replace('-', "").to_ascii_lowercase();
+        if !visited.insert(norm_key) {
+            continue;
+        }
+
+        if is_db {
+            let db_url = format!("https://api.notion.com/v1/databases/{node_id}");
+            let (ds, db_obj) =
+                atlas_https_json(reqwest::Method::GET, &db_url, h.clone(), None).await?;
+            if ds != 200 {
+                continue;
+            }
+            let q_url = format!("https://api.notion.com/v1/databases/{node_id}/query");
+            let (qs, qbody) = atlas_https_json(
+                reqwest::Method::POST,
+                &q_url,
+                h.clone(),
+                Some(&json!({ "page_size": 100 })),
+            )
+            .await?;
+            if qs == 200 {
+                let mut asset = parse_notion_database_query_to_asset(&db_obj, &qbody);
+                if !parent_trail.is_empty() {
+                    asset.folder_trail = parent_trail;
+                }
+                assets.push(asset);
+            }
+            continue;
+        }
+
+        let p_url = format!("https://api.notion.com/v1/pages/{node_id}");
+        let (ps, page_obj) =
+            atlas_https_json(reqwest::Method::GET, &p_url, h.clone(), None).await?;
+        if ps != 200 {
+            if node_id == root_uuid {
+                return Err(format!(
+                    "노션 루트 페이지({root_page_id})에 접근할 수 없습니다 (HTTP {ps}). 노션에서 해당 페이지 우측 상단 '··· → 연결'에 통합 앱을 추가했는지 확인해 주세요."
+                ));
+            }
+            continue;
+        }
+        let title = notion_object_title(&page_obj);
+        let url = page_obj
+            .get("url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let trail = if parent_trail.is_empty() {
+            title.clone()
+        } else {
+            format!("{parent_trail} / {title}")
+        };
+
+        let mut text_lines = Vec::new();
+        let mut blk_cursor: Option<String> = None;
+        for _page_iter in 0..5 {
+            let b_url = match blk_cursor {
+                Some(ref c) => format!(
+                    "https://api.notion.com/v1/blocks/{node_id}/children?page_size=100&start_cursor={c}"
+                ),
+                None => {
+                    format!("https://api.notion.com/v1/blocks/{node_id}/children?page_size=100")
+                }
+            };
+            let (bs, bbody) =
+                atlas_https_json(reqwest::Method::GET, &b_url, h.clone(), None).await?;
+            if bs != 200 {
+                break;
+            }
+            if let Some(blocks) = bbody.get("results").and_then(|v| v.as_array()) {
+                for b in blocks {
+                    let btype = b.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                    let bid = b.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    if btype == "child_page" && !bid.is_empty() {
+                        queue.push_back((bid.to_string(), trail.clone(), false));
+                        if let Some(ct) = b
+                            .get("child_page")
+                            .and_then(|c| c.get("title"))
+                            .and_then(|v| v.as_str())
+                        {
+                            text_lines.push(format!("- [하위 페이지] {ct}"));
+                        }
+                        continue;
+                    }
+                    if btype == "child_database" && !bid.is_empty() {
+                        queue.push_back((bid.to_string(), trail.clone(), true));
+                        if let Some(ct) = b
+                            .get("child_database")
+                            .and_then(|c| c.get("title"))
+                            .and_then(|v| v.as_str())
+                        {
+                            text_lines.push(format!("- [하위 DB] {ct}"));
+                        }
+                        continue;
+                    }
+                    if btype == "table" && !bid.is_empty() {
+                        let t_url = format!(
+                            "https://api.notion.com/v1/blocks/{bid}/children?page_size=100"
+                        );
+                        if let Ok((200, tbody)) =
+                            atlas_https_json(reqwest::Method::GET, &t_url, h.clone(), None).await
+                        {
+                            if let Some(trows) = tbody.get("results").and_then(|v| v.as_array()) {
+                                for (r_idx, tr) in trows.iter().enumerate() {
+                                    if let Some(cells) = tr
+                                        .get("table_row")
+                                        .and_then(|x| x.get("cells"))
+                                        .and_then(|v| v.as_array())
+                                    {
+                                        let vals: Vec<String> = cells
+                                            .iter()
+                                            .map(|c| {
+                                                notion_rich_text_plain(Some(c))
+                                                    .replace('|', "/")
+                                                    .replace('\n', " ")
+                                            })
+                                            .collect();
+                                        text_lines.push(format!("| {} |", vals.join(" | ")));
+                                        if r_idx == 0 {
+                                            let sep = vec!["---"; vals.len()].join(" | ");
+                                            text_lines.push(format!("| {sep} |"));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    if let Some(inner) = b.get(btype) {
+                        let line = notion_rich_text_plain(inner.get("rich_text"));
+                        if !line.is_empty() {
+                            text_lines.push(line);
+                        }
+                    }
+                }
+            }
+            let has_more = bbody
+                .get("has_more")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            blk_cursor = bbody
+                .get("next_cursor")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            if !has_more || blk_cursor.is_none() {
+                break;
+            }
+        }
+
+        let plain = text_lines.join("\n");
+        let combined = format!("{title}\n{plain}");
+        let months = extract_period_months(&combined);
+        let (pmin, pmax) = period_bounds(&months);
+        let topics = classify_topics(&combined);
+        let sens = scan_text_sensitive(&combined);
+        let summary: String = plain.chars().take(180).collect();
+
+        assets.push(CollectedAsset {
+            source_system: "notion_page".to_string(),
+            external_id: node_id,
+            external_url: url,
+            folder_trail: trail,
+            title: title.clone(),
+            summary,
+            doc_genre: "meeting_handover".to_string(),
+            work_status: "active".to_string(),
+            period_min: pmin,
+            period_max: pmax,
+            covered_months: months.clone(),
+            topic_tags: topics.clone(),
+            sheet_or_tab_names: Vec::new(),
+            columns: Vec::new(),
+            blocks: vec![CollectedBlock {
+                block_index: 0,
+                block_kind: "notion_section".to_string(),
+                block_title: title,
+                location_label: "본문".to_string(),
+                headers_json: json!([]),
+                rows_json: json!([]),
+                plain_text: plain,
+                period_months: months,
+                topic_tags: topics,
+                row_count: 0,
+            }],
+            discovered_looker_urls: extract_looker_studio_urls(&combined),
+            discovered_google_refs: extract_google_workspace_urls(&combined)
+                .into_iter()
+                .map(|(k, id)| (k.to_string(), id))
+                .collect(),
+            discovered_bq_sources: Vec::new(),
+            sensitivity_flags: json!(sens),
+        });
+    }
+
+    Ok(assets)
+}
+
 // --- 2. Google OAuth 2.0 PKCE & Service Account ---
 
 pub fn build_google_oauth_authorize_url(

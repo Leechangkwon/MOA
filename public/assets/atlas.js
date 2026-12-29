@@ -39,6 +39,8 @@
     collectorDept: "strategy",
     collectorMode: "auto",
     collectorLastResult: null,
+    collectorMsg: "",
+    collectorErr: false,
     loading: false,
     error: "",
   };
@@ -734,6 +736,78 @@
     dlg.showModal();
   }
 
+  function openEditConnectionDialog(conn) {
+    const dlg = el("dialog", "atlas-dialog");
+    dlg.appendChild(el("h3", "", "외부 커넥터 수정 — " + conn.label + " (" + conn.provider + ")"));
+    const form = el("form", "atlas-form");
+
+    const fLabel = el("label", "atlas-field", "연결 이름");
+    const iLabel = el("input", "atlas-input");
+    iLabel.required = true;
+    iLabel.value = conn.label || "";
+    fLabel.appendChild(iLabel);
+
+    const fDept = el("label", "atlas-field", "기본 부서");
+    const sDept = el("select", "atlas-select");
+    const depts = (state.bootstrap && state.bootstrap.departments) || [];
+    depts.forEach(function (d) {
+      const o = el("option", "", d.dept_name + " (" + d.dept_code + ")");
+      o.value = d.dept_code;
+      if (conn.default_dept_code === d.dept_code) o.selected = true;
+      sDept.appendChild(o);
+    });
+    fDept.appendChild(sDept);
+
+    const fSec = el("label", "atlas-field", "새 API 키 / 토큰 (변경 시에만 입력, 비워두면 기존 키 유지)");
+    const iSec = el("textarea", "atlas-textarea");
+    iSec.rows = 3;
+    iSec.placeholder = conn.provider === "notion"
+      ? "새 Notion 통합 시크릿 (ntn_... 또는 secret_...)"
+      : "새 API 키 또는 JSON (미입력 시 기존 유지)";
+    fSec.appendChild(iSec);
+
+    const foot = el("div", "atlas-dialog__foot");
+    const cancelBtn = el("button", "btn btn--quiet", "닫기");
+    cancelBtn.type = "button";
+    cancelBtn.addEventListener("click", function () { dlg.close(); dlg.remove(); });
+    const saveBtn = el("button", "btn", "변경 저장");
+    saveBtn.type = "submit";
+    foot.appendChild(cancelBtn);
+    foot.appendChild(saveBtn);
+
+    form.appendChild(fLabel);
+    form.appendChild(fDept);
+    form.appendChild(fSec);
+    form.appendChild(foot);
+
+    form.addEventListener("submit", async function (ev) {
+      ev.preventDefault();
+      saveBtn.disabled = true;
+      try {
+        await apiJson("/atlas/api/connections/" + encodeURIComponent(conn.public_id), {
+          method: "PATCH",
+          body: JSON.stringify({
+            label: iLabel.value.trim(),
+            default_dept_code: sDept.value,
+            secret: iSec.value.trim(),
+          }),
+        });
+        dlg.close();
+        dlg.remove();
+        setStatus("커넥터 '" + iLabel.value.trim() + "' 정보를 수정했습니다.", false);
+        await loadBootstrap();
+        if (state.tab === "collector") await loadCollectorStatus();
+      } catch (err) {
+        saveBtn.disabled = false;
+        setStatus(err.message, true);
+      }
+    });
+
+    dlg.appendChild(form);
+    document.body.appendChild(dlg);
+    dlg.showModal();
+  }
+
   function renderHeader() {
     const header = el("header", "atlas-header");
     const left = el("div");
@@ -1296,6 +1370,11 @@
             setStatus(err.message, true);
           }
         });
+        const eBtn = el("button", "btn btn--quiet btn--small", "수정");
+        eBtn.type = "button";
+        eBtn.addEventListener("click", function () {
+          openEditConnectionDialog(c);
+        });
         const dBtn = el("button", "btn btn--quiet btn--small", "삭제");
         dBtn.type = "button";
         dBtn.addEventListener("click", async function () {
@@ -1308,6 +1387,7 @@
         });
         acts.appendChild(tBtn);
         acts.appendChild(sBtn);
+        acts.appendChild(eBtn);
         acts.appendChild(dBtn);
         card.appendChild(acts);
         cGrid.appendChild(card);
@@ -1564,117 +1644,128 @@
     }
     wrap.appendChild(readyBar);
 
-    const inlineMsg = el("div", "atlas-notice", "");
+    const inlineMsg = el("div", "atlas-notice", state.collectorMsg || "");
     inlineMsg.id = "atlas-collector-inline-msg";
-    inlineMsg.hidden = true;
+    inlineMsg.hidden = !state.collectorMsg;
+    inlineMsg.setAttribute("data-error", state.collectorErr ? "1" : "0");
     wrap.appendChild(inlineMsg);
 
     function showCollectorMsg(txt, isErr) {
+      state.collectorMsg = txt || "";
+      state.collectorErr = Boolean(isErr);
       setStatus(txt, isErr);
       const box = document.getElementById("atlas-collector-inline-msg");
       if (box) {
-        box.textContent = txt;
-        box.hidden = !txt;
-        box.setAttribute("data-error", isErr ? "1" : "0");
+        box.textContent = state.collectorMsg;
+        box.hidden = !state.collectorMsg;
+        box.setAttribute("data-error", state.collectorErr ? "1" : "0");
       }
     }
 
-    // 1. Multi-Source Zero-Duplicate Uploader + Manual Paste Grid
-    const topGrid = el("div", "atlas-collector-grid");
+    async function runDeptNotionSync(deptCode) {
+      if (!cData.notion_ready) {
+        openNewConnectionDialog("notion");
+        return;
+      }
+      state.collectorDept = deptCode;
+      state.collectorBusy = true;
+      showCollectorMsg("'" + deptCode + "' 부서 노션 루트 하위 문서를 API로 수집하는 중… (잠시만 기다려 주세요)", false);
+      render();
+      try {
+        const res = await apiJson("/atlas/api/collector/notion-sync", {
+          method: "POST",
+          body: JSON.stringify({ dept_code: deptCode }),
+        });
+        state.collectorLastResult = res;
+        state.collectorBusy = false;
+        const c = res.counts || {};
+        showCollectorMsg(
+          "노션 API 수집 완료 (" + deptCode + "): 총 " + (c.total_seen || 0) +
+          "건 스캔 · 신규 " + (c.inserted || 0) + " · 갱신 " + (c.updated || 0) +
+          " · 변경없음 " + (c.skipped_unchanged || 0) + " · 보안제외 " + (c.skipped_security || 0),
+          false
+        );
+        await loadBootstrap();
+        await loadCollectorStatus();
+      } catch (err) {
+        state.collectorBusy = false;
+        showCollectorMsg("노션 API 수집 실패: " + err.message, true);
+        render();
+      }
+    }
 
-    const upCard = el("article", "atlas-dept-card");
-    upCard.appendChild(el("h2", "atlas-dept-card__title", "부서별 무중복 파일 수집기"));
-    upCard.appendChild(
+    // 1. Primary Card: Live API Collector (Notion API + Telegram Bot)
+    const apiCard = el("article", "atlas-dept-card");
+    apiCard.appendChild(el("h2", "atlas-dept-card__title", "실시간 API 수집 (노션 부서 루트 · 텔레그램 봇)"));
+    apiCard.appendChild(
       el(
         "p",
         "atlas-dept-card__summary",
-        "노션 내보내기(.zip · 중첩 ZIP 지원), 카카오톡 대화 내보내기(.txt · 화자 자동 가명화), 텔레그램 내보내기(.json/.zip), 마크다운·CSV를 중복·보안 키워드 검사 후 즉시 데이터 지도와 업무 보드에 반영합니다."
+        "등록된 노션 API로 각 부서에 배정된 노션 루트 페이지 하위 문서·데이터베이스를 중복/보안 키워드 검사 후 즉시 수집합니다."
       )
     );
-
-    const upForm = el("form", "atlas-form");
-    const fDept = el("label", "atlas-field", "대상 부서");
-    const sDept = el("select", "atlas-select");
+    const apiBar = el("div", "atlas-toolbar");
+    const apiDeptSel = el("select", "atlas-select");
     depts.forEach(function (d) {
-      const o = el("option", "", d.dept_name + " (" + d.dept_code + ")");
+      const o = el("option", "", d.dept_name + " (" + d.dept_code + ")" + (d.notion_root_id ? "" : " · 루트 미배정"));
       o.value = d.dept_code;
       if (state.collectorDept === d.dept_code) o.selected = true;
-      sDept.appendChild(o);
+      apiDeptSel.appendChild(o);
     });
-    sDept.addEventListener("change", function () { state.collectorDept = sDept.value; });
-    fDept.appendChild(sDept);
-
-    const fMode = el("label", "atlas-field", "수집 유형");
-    const sMode = el("select", "atlas-select");
-    [
-      ["auto", "자동 감지 (.zip · .md · .csv · 카톡 .txt · 텔레그램 .json)"],
-      ["notion_zip", "노션 내보내기 ZIP (중첩 Export 지원)"],
-      ["kakao_txt", "카카오톡 내보내기 .txt (PC/모바일 · 화자 가명화)"],
-      ["telegram_json", "텔레그램 데스크톱 내보내기 (.json / .zip)"],
-    ].forEach(function (pair) {
-      const o = el("option", "", pair[1]);
-      o.value = pair[0];
-      if (state.collectorMode === pair[0]) o.selected = true;
-      sMode.appendChild(o);
-    });
-    sMode.addEventListener("change", function () { state.collectorMode = sMode.value; });
-    fMode.appendChild(sMode);
-
-    const fFiles = el("label", "atlas-field", "파일 선택 (최대 50MB · 매크로·경로탈출 자동 차단)");
-    const iFiles = el("input", "atlas-input");
-    iFiles.type = "file";
-    iFiles.multiple = true;
-    iFiles.accept = ".zip,.md,.markdown,.txt,.csv,.json";
-    fFiles.appendChild(iFiles);
-
-    const upActions = el("div", "atlas-badges");
-    const upBtn = el("button", "btn", state.collectorBusy ? "수집 처리 중…" : "무중복 수집 실행");
-    upBtn.type = "submit";
-    upBtn.disabled = state.collectorBusy;
-    upActions.appendChild(upBtn);
+    apiDeptSel.addEventListener("change", function () { state.collectorDept = apiDeptSel.value; });
+    apiBar.appendChild(apiDeptSel);
 
     if (isAdmin) {
-      const notionSyncBtn = el(
+      const nOneBtn = el(
         "button",
-        "btn btn--quiet",
-        cData.notion_ready ? "노션 API 동기화" : "노션 API 토큰 등록"
+        "btn",
+        state.collectorBusy ? "노션 수집 중…" : (cData.notion_ready ? "선택 부서 노션 API 수집" : "노션 API 토큰 등록")
       );
-      notionSyncBtn.type = "button";
-      notionSyncBtn.disabled = state.collectorBusy;
-      notionSyncBtn.addEventListener("click", async function () {
-        if (!cData.notion_ready) {
-          openNewConnectionDialog("notion");
-          return;
-        }
-        state.collectorBusy = true;
-        showCollectorMsg("선택 부서로 노션 API 동기화를 실행하는 중…", false);
-        render();
-        try {
-          const res = await apiJson("/atlas/api/collector/notion-sync", {
-            method: "POST",
-            body: JSON.stringify({ dept_code: state.collectorDept }),
-          });
-          state.collectorLastResult = res;
-          state.collectorBusy = false;
-          showCollectorMsg("노션 API 수집 완료: 신규 " + res.counts.inserted + " · 갱신 " + res.counts.updated, false);
-          await loadBootstrap();
-          await loadCollectorStatus();
-        } catch (err) {
-          state.collectorBusy = false;
-          showCollectorMsg(err.message, true);
-          render();
-        }
-      });
-      upActions.appendChild(notionSyncBtn);
+      nOneBtn.type = "button";
+      nOneBtn.disabled = state.collectorBusy;
+      nOneBtn.addEventListener("click", function () { runDeptNotionSync(state.collectorDept); });
+      apiBar.appendChild(nOneBtn);
 
-      const tgSyncBtn = el(
+      if (cData.notion_ready) {
+        const nAllBtn = el("button", "btn btn--quiet", state.collectorBusy ? "수집 중…" : "전 부서 노션 일괄 수집");
+        nAllBtn.type = "button";
+        nAllBtn.disabled = state.collectorBusy;
+        nAllBtn.addEventListener("click", async function () {
+          state.collectorBusy = true;
+          showCollectorMsg("전 부서(노션 루트 배정 부서 전체) 노션 API 일괄 수집을 진행 중입니다…", false);
+          render();
+          try {
+            const res = await apiJson("/atlas/api/collector/notion-sync-all", { method: "POST" });
+            state.collectorBusy = false;
+            const okList = (res.departments || []).filter(function (x) { return x.ok; });
+            const errList = (res.departments || []).filter(function (x) { return !x.ok; });
+            const errHint = errList.length > 0
+              ? " | 권한 미연결/실패 " + errList.length + "개 부서(" + errList.map(function (x) { return x.dept_name; }).join(", ") + ")"
+              : "";
+            showCollectorMsg(
+              "전 부서 노션 일괄 수집 완료: 성공 " + okList.length + "개 부서 · 신규 " + (res.total_inserted || 0) +
+              " · 갱신 " + (res.total_updated || 0) + errHint,
+              errList.length > 0 && okList.length === 0
+            );
+            await loadBootstrap();
+            await loadCollectorStatus();
+          } catch (err) {
+            state.collectorBusy = false;
+            showCollectorMsg("일괄 수집 실패: " + err.message, true);
+            render();
+          }
+        });
+        apiBar.appendChild(nAllBtn);
+      }
+
+      const tgBtn = el(
         "button",
         "btn btn--quiet",
-        cData.telegram_ready ? "텔레그램 봇 동기화" : "텔레그램 연결 설정 (/hub/)"
+        cData.telegram_ready ? "텔레그램 봇 수집" : "텔레그램 연결 설정 (/hub/)"
       );
-      tgSyncBtn.type = "button";
-      tgSyncBtn.disabled = state.collectorBusy;
-      tgSyncBtn.addEventListener("click", async function () {
+      tgBtn.type = "button";
+      tgBtn.disabled = state.collectorBusy;
+      tgBtn.addEventListener("click", async function () {
         if (!cData.telegram_ready) {
           window.location.href = "/hub/";
           return;
@@ -1698,8 +1789,64 @@
           render();
         }
       });
-      upActions.appendChild(tgSyncBtn);
+      apiBar.appendChild(tgBtn);
     }
+    apiCard.appendChild(apiBar);
+    wrap.appendChild(apiCard);
+
+    // 2. Multi-Source File Uploader + Manual Paste Grid
+    const topGrid = el("div", "atlas-collector-grid");
+
+    const upCard = el("article", "atlas-dept-card");
+    upCard.appendChild(el("h2", "atlas-dept-card__title", "파일 업로드 수집 (.zip · 카톡 .txt · .csv · .md)"));
+    upCard.appendChild(
+      el(
+        "p",
+        "atlas-dept-card__summary",
+        "노션 내보내기(.zip · 중첩 ZIP 지원), 카카오톡 대화 내보내기(.txt · 화자 자동 가명화), 텔레그램 내보내기(.json/.zip), 마크다운·CSV 파일을 올리면 중복·보안 검사 후 적재됩니다."
+      )
+    );
+
+    const upForm = el("form", "atlas-form");
+    const fDept = el("label", "atlas-field", "대상 부서");
+    const sDept = el("select", "atlas-select");
+    depts.forEach(function (d) {
+      const o = el("option", "", d.dept_name + " (" + d.dept_code + ")");
+      o.value = d.dept_code;
+      if (state.collectorDept === d.dept_code) o.selected = true;
+      sDept.appendChild(o);
+    });
+    sDept.addEventListener("change", function () { state.collectorDept = sDept.value; });
+    fDept.appendChild(sDept);
+
+    const fMode = el("label", "atlas-field", "파일 유형");
+    const sMode = el("select", "atlas-select");
+    [
+      ["auto", "자동 감지 (.zip · .md · .csv · 카톡 .txt · 텔레그램 .json)"],
+      ["notion_zip", "노션 내보내기 ZIP (중첩 Export 지원)"],
+      ["kakao_txt", "카카오톡 내보내기 .txt (PC/모바일 · 화자 가명화)"],
+      ["telegram_json", "텔레그램 데스크톱 내보내기 (.json / .zip)"],
+    ].forEach(function (pair) {
+      const o = el("option", "", pair[1]);
+      o.value = pair[0];
+      if (state.collectorMode === pair[0]) o.selected = true;
+      sMode.appendChild(o);
+    });
+    sMode.addEventListener("change", function () { state.collectorMode = sMode.value; });
+    fMode.appendChild(sMode);
+
+    const fFiles = el("label", "atlas-field", "파일 선택 (최대 50MB · 매크로·경로탈출 자동 차단)");
+    const iFiles = el("input", "atlas-input");
+    iFiles.type = "file";
+    iFiles.multiple = true;
+    iFiles.accept = ".zip,.md,.markdown,.txt,.csv,.json";
+    fFiles.appendChild(iFiles);
+
+    const upActions = el("div", "atlas-badges");
+    const upBtn = el("button", "btn btn--quiet", state.collectorBusy ? "업로드 처리 중…" : "선택 파일 업로드 수집");
+    upBtn.type = "submit";
+    upBtn.disabled = state.collectorBusy;
+    upActions.appendChild(upBtn);
 
     upForm.appendChild(fDept);
     upForm.appendChild(fMode);
@@ -1861,10 +2008,19 @@
       tr.appendChild(el("td", "", String(d.asset_count || 0) + "건 (레지스트리 " + String(d.registry_count || 0) + ")"));
       const tdAct = el("td");
       if (isAdmin) {
+        const actWrap = el("div", "atlas-badges");
+        if (cData.notion_ready && d.notion_root_id) {
+          const sb = el("button", "btn btn--small", "노션 수집");
+          sb.type = "button";
+          sb.disabled = state.collectorBusy;
+          sb.addEventListener("click", function () { runDeptNotionSync(d.dept_code); });
+          actWrap.appendChild(sb);
+        }
         const eb = el("button", "btn btn--quiet btn--small", "규칙 편집");
         eb.type = "button";
         eb.addEventListener("click", function () { openCollectorDeptDialog(d); });
-        tdAct.appendChild(eb);
+        actWrap.appendChild(eb);
+        tdAct.appendChild(actWrap);
       } else {
         tdAct.textContent = "-";
       }
