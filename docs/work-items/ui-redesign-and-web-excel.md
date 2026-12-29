@@ -21,6 +21,12 @@
    - `질의 · 보고서` 상단 이중 박스 제거 및 `최근 실행 이력`을 알약 벽에서 차분한 헤어라인 리스트(`.atlas-history-list`)로 전환.
    - `atlas-dashboard.css` 하드코딩 슬레이트/틸 헥스 색상을 MOA CSS 토큰(`--surface`, `--surface-2`, `--fg`, `--line`, `--primary`, `--accent-soft`)으로 전환(독립 `/report.html` 폴백 유지).
    - `/hub/` (`mhub.css`) 전면 재작성: MOA 토큰·차분한 `.moa-messenger` 버블 및 헤어라인 행 적용, 좌측/모바일 플랫폼 레일 `99+` 배지가 라벨(`ALL`/`카톡`)과 절대 겹치지 않도록 플렉스 흐름 배치.
+3. **모바일 전용(360px · 390px) UI/UX 집중 개선 (`atlas.css`, `atlas.js`, `atlas-dashboard.css`, `atlas-dashboard.js`, `atlas-workbook.css`, `mhub.css`, `mhub.js`)**:
+   - 모바일 탭을 숨겨진 가로 스크롤 대신 **균일 4열 2행 그리드**(7개 전체 탭 1탭 접근: `업무 보드`·`질의·보고`·`부서 지도`·`커버리지` / `웹 엑셀`·`수집기`·`커넥터`)로 개편.
+   - 모바일 헤더 압축(부제 숨김, `업무 보드` 1줄 헤더) 및 업무 보드 상단 정리(2등분 AI 버튼·압축 배너·장황한 설명문 숨김)로 `360x780` 첫 화면에 **1순위 긴급 과업 즉시 노출**.
+   - `질의 · 보고서` 추천 질문 버튼(`.atlas-preset-btn`)과 보고서 내 추가 질의 칩(`.adash-followup-prompts`) 줄바꿈 허용으로 좌우 텍스트 잘림 버그 완전 해결, 모바일 집계표 최소폭 완화.
+   - 모바일 웹 엑셀 저장 바 압축(선택 메모 필드 숨김, 저장·엑셀 받기 1줄 병렬 배치, 그리드 `min-height: 280px`)으로 첫 화면에서 전체 시트·수식줄·하단 시트 탭까지 동시 표시.
+   - `/hub/` 모바일 상단 레일을 1줄 5버튼(`전체 99+` · `카톡 99+` · `TG` · `↻` · `⚙`, `aria-label` 포함)으로 정리해 오른쪽 잘림 없이 모든 컨트롤 한 화면 표시.
 
 ### 변경 및 신규 파일
 - DB 마이그레이션 (추가형 · 멱등):
@@ -53,7 +59,7 @@
    - `cargo build --release -p moa-server` + `systemctl restart moa-rust` + `/api/health` (`{"status":"ok","db":"ok"}`).
 4. **실서버 API E2E + Playwright 다중 뷰포트 시각 검증** (`verify_editor_and_redesign.py`):
    - 웹 엑셀·문서 편집기 API 6종 E2E 통과 (`new-workbook` -> `editor` -> `PUT workbook` -> `export-xlsx` ZIP 내 `<f>SUM(C2:C3)</f>` 확인 -> `new-document` -> `PUT document`), 테스트 레코드 정리 후 기존 운영 자산 100% 보존 (`company=189`, `reference_vault=798`).
-   - 13개 화면 캡처(`Desktop 1440px` 라이트/다크, `Mobile 360px`, 실도메인 HTTPS `https://moa.qaredi.com` `390px`) 전부 **가로 넘침 `0px`, 콘솔/페이지 오류 `0건`** 확인 및 전 화면 스크린샷 직접 육안 검수 완료(초기 검수에서 발견된 `/hub/` 레일 `99+` 배지 겹침, 수집기 행 다중 Primary 버튼, RAG 이력 알약 벽, 모바일 활성 탭 스크롤 위치 4건 즉시 수정 후 재캡처 확인).
+   - 15개 화면 캡처(`Desktop 1440px` 라이트/다크, `Mobile 360px` 전 탭·웹 엑셀·허브, 실도메인 HTTPS `https://moa.qaredi.com` `390px`) 전부 **가로 넘침 `0px`, 콘솔/페이지 오류 `0건`** 확인 및 전 화면 스크린샷 직접 육안 검수 완료(초기 검수 및 모바일 추가 검수에서 발견된 `/hub/` 레일 잘림·배지 겹침, 수집기 행 다중 Primary 버튼, RAG 추천 질문/추가 질의 칩 잘림, 모바일 숨겨진 4개 탭·과밀 상단·웹 엑셀 1행 노출 문제를 전부 수정 후 재캡처 확인).
 5. **전체 6뷰포트 모바일·데스크톱 회귀 스위트 (`python E:\MOA\tests\atlas\test_atlas_mobile_browser.py`)**:
    - `galaxy_s23_light (360x800)`, `galaxy_s23_dark (360x800)`, `iphone_se (375x667)`, `iphone_14 (390x844)`, `ipad_mini (768x1024)`, `desktop_1440 (1440x900)`, `HTTPS_MOBILE_390_OK` 전부 통과 (`44px` 터치 타깃·`16px` 입력 폰트·모달 뷰포트 경계·7탭 전환·RAG 가변 블록·4컷 전환·독립 `/report.html`·4슬라이드 `review_static`·기준 DB 건수 보존 `BASELINE_COUNTS: 11,156,1,4,189,798` 확인).
 6. **미검증 항목**:

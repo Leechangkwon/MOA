@@ -828,12 +828,21 @@
 .wb-col-w-500 { width: 500px; } .wb-col-w-510 { width: 510px; } .wb-col-w-520 { width: 520px; }
 
 @media (max-width: 719.98px) {
-  .wb-ribbon { flex-wrap: nowrap; overflow-x: auto; }
+  .wb-editor-root { gap: 6px; }
+  .wb-save-bar { padding: 8px 10px; gap: 6px; }
+  .wb-title-field { flex: 1 1 100%; }
+  .wb-note-field { display: none; }
+  .wb-save-bar .wb-status-meta { width: 100%; font-size: 12px; }
+  .wb-save-bar .btn,
+  .wb-save-bar a.btn { flex: 1 1 auto; }
+  .wb-ribbon { flex-wrap: nowrap; overflow-x: auto; padding: 4px 6px; }
   .wb-tool-group { flex-shrink: 0; }
+  .wb-formula-bar { padding: 4px 6px; gap: 6px; }
+  .wb-grid-viewport { min-height: 280px; max-height: 55dvh; }
   .wb-status-dock { display: none; }
   .wb-formula-input,
   .wb-save-bar input[type="text"],
   .wb-find-bar input[type="text"],
-  .wb-doc-textarea { font-size: 16px; }
+  .wb-doc-textarea { font-size: 16px; min-height: 44px; }
   .wb-cell, .wb-col-hdr { min-width: 88px; }
 }

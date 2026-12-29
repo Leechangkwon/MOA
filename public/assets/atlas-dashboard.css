@@ -1303,19 +1303,76 @@ body.adash-standalone {
 }
 
 @media (max-width: 640px) {
+  .awb-wrap {
+    gap: 12px;
+  }
+  .awb-topbar {
+    border-top: 0;
+    padding-top: 2px;
+    padding-bottom: 8px;
+    gap: 8px;
+  }
+  .awb-topbar .adash-actions {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .awb-topbar .adash-actions .adash-btn {
+    padding: 0 10px;
+    font-size: 13px;
+  }
+  .adash-notice {
+    padding: 8px 12px;
+    font-size: 12px;
+    line-height: 1.45;
+    font-weight: 500;
+  }
+  .awb-verdict {
+    padding-bottom: 10px;
+    gap: 4px;
+  }
   .awb-verdict__headline {
-    font-size: 19px;
+    font-size: 18px;
+    line-height: 1.32;
+  }
+  .awb-verdict__sub {
+    display: none;
   }
   .awb-block {
-    padding: 14px;
+    padding: 13px 14px;
+    gap: 10px;
   }
   .awb-priority-row {
     grid-template-columns: minmax(0, 1fr);
-    gap: 6px;
+    gap: 4px;
+    padding: 8px 0 8px 12px;
   }
   .awb-kv-row {
     grid-template-columns: minmax(0, 1fr);
     gap: 2px;
+  }
+  .awb-table {
+    min-width: 0;
+    font-size: 12px;
+  }
+  .awb-table th,
+  .awb-table td {
+    padding: 8px 6px 8px 0;
+  }
+  .adash-followup-prompts {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+  .adash-followup-prompts .adash-pill-btn {
+    width: 100%;
+    white-space: normal;
+    text-align: left;
+    justify-content: flex-start;
+    border-radius: var(--r-ctl, 8px);
+    padding: 9px 12px;
+    line-height: 1.4;
+    font-weight: 500;
   }
 }
 

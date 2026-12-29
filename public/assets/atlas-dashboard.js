@@ -1687,7 +1687,7 @@
         card.appendChild(focusRow);
       }
 
-      const quickRow = el("div", "adash-pill-row");
+      const quickRow = el("div", "adash-pill-row adash-followup-prompts");
       [
         "Q1 최우선 과업만 실행 순서와 담당자 기준으로 정리해 줘",
         "선행 일정(~1/3) 미완료 시 지연 리스크와 대안을 알려 줘",

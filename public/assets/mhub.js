@@ -685,6 +685,7 @@
     const syncBtn = el("button", "mhub-rail-btn");
     syncBtn.type = "button";
     syncBtn.disabled = state.syncing;
+    syncBtn.setAttribute("aria-label", "대화방 동기화");
     syncBtn.appendChild(el("span", "mhub-rail-btn__code", "↻"));
     syncBtn.appendChild(el("span", "mhub-rail-btn__label", state.syncing ? "중…" : "동기화"));
     syncBtn.addEventListener("click", syncAllRooms);
@@ -692,6 +693,7 @@
 
     const cfgBtn = el("button", "mhub-rail-btn");
     cfgBtn.type = "button";
+    cfgBtn.setAttribute("aria-label", "메신저 연결 설정");
     cfgBtn.appendChild(el("span", "mhub-rail-btn__code", "⚙"));
     cfgBtn.appendChild(el("span", "mhub-rail-btn__label", "연결"));
     cfgBtn.addEventListener("click", openConfigDialog);

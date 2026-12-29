@@ -1329,7 +1329,7 @@
       const sw = el(
         "button",
         "atlas-ref-switch",
-        (state.includeReference ? "이전 직장 자료 표시 중 (" : "이전 직장 자료 (") +
+        (state.includeReference ? "이전 자료 ON (" : "이전 자료 (") +
           state.referenceTotalCount +
           "건)"
       );
@@ -1384,7 +1384,7 @@
       addBtn.type = "button";
       addBtn.addEventListener("click", function () { openNewConnectionDialog(); });
       ctrls.appendChild(addBtn);
-    } else {
+    } else if (state.tab !== "workboard") {
       const refreshBtn = el("button", "btn btn--quiet", "새로고침");
       refreshBtn.type = "button";
       refreshBtn.addEventListener("click", loadBootstrap);
@@ -1424,12 +1424,12 @@
     let activeBtn = null;
     [
       ["workboard", "업무 보드"],
-      ["rag", "질의 · 보고서"],
-      ["departments", "부서별 지도"],
+      ["rag", "질의·보고"],
+      ["departments", "부서 지도"],
       ["coverage", "커버리지"],
-      ["explorer", "문서 · 웹 엑셀"],
-      ["collector", "데이터 수집기"],
-      ["connectors", "계보 · 커넥터"],
+      ["explorer", "웹 엑셀"],
+      ["collector", "수집기"],
+      ["connectors", "커넥터"],
     ].forEach(function (pair) {
       const btn = el("button", "atlas-tab", pair[1]);
       btn.type = "button";
@@ -2271,14 +2271,14 @@
     bar.appendChild(briefBtn);
     wrap.appendChild(bar);
 
-    const presets = el("div", "atlas-badges");
+    const presets = el("div", "atlas-presets");
     [
       "25~26년 기공료 집계해서 보고해 줘",
       "돈패닉 AI PoC 계약 조건과 1월 4일 미팅 확인 사항 정리해 줘",
       "본기공소 제로랩 운영 구조 현행 유지안과 전액 부담안 비교해 줘",
       "전략기획실 1월 4일 이후 예정 일정과 이전 연관 일정 정리해 줘",
     ].forEach(function (pq) {
-      const pb = el("button", "btn btn--quiet btn--small", pq);
+      const pb = el("button", "btn btn--quiet btn--small atlas-preset-btn", pq);
       pb.type = "button";
       pb.disabled = state.ragBusy;
       pb.addEventListener("click", function () { runRagQuery(pq); });

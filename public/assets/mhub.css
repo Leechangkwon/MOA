@@ -726,6 +726,7 @@
   font-size: 14px;
   font-weight: 600;
   color: var(--fg);
+  overflow-wrap: anywhere;
 }
 
 .mhub-card__sub {
@@ -846,25 +847,44 @@
   .mhub-rail {
     flex-direction: row;
     align-items: center;
+    justify-content: space-between;
     overflow-x: auto;
     overflow-y: hidden;
     border-right: none;
     border-bottom: 1px solid var(--line);
-    padding: 6px;
+    padding: 6px 8px;
+    gap: 4px;
   }
 
   .mhub-rail__group {
     flex-direction: row;
     flex-shrink: 0;
+    gap: 4px;
+    align-items: center;
   }
 
   .mhub-rail-btn {
     width: auto;
-    min-width: 52px;
+    min-width: 44px;
     min-height: 44px;
-    padding: 4px 10px;
+    padding: 4px 9px;
     flex-direction: row;
-    gap: 5px;
+    gap: 4px;
+  }
+
+  /* Compact single-bar mobile rail: show '전체 99+', '카톡 99+', 'TG' + icon actions ↻ / ⚙ without horizontal clipping */
+  .mhub-rail__group:first-child .mhub-rail-btn:first-child .mhub-rail-btn__code {
+    display: none;
+  }
+  .mhub-rail__group:first-child .mhub-rail-btn:not(:first-child) .mhub-rail-btn__label {
+    display: none;
+  }
+  .mhub-rail__group:last-child .mhub-rail-btn {
+    padding: 4px;
+    width: 44px;
+  }
+  .mhub-rail__group:last-child .mhub-rail-btn__label {
+    display: none;
   }
 
   .mhub-rail-badge {
