@@ -73,7 +73,12 @@ body[data-service="hub"] .shell-tools {
 }
 
 body[data-service="hub"] .mhub-drawer__body {
-  padding-bottom: 56px;
+  padding-bottom: 16px;
+}
+
+/* Never let the floating help pill cover the messenger Send button when the right drawer is collapsed */
+body[data-service="hub"] .usage-guide-launch {
+  display: none;
 }
 
 /* Desktop Workspace: Left MOA Sidebar hosts platform/scope/sync/config (Gmail pattern), so .mhub-grid needs zero inner rail */
