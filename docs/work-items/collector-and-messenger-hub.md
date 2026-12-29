@@ -66,3 +66,22 @@
 ## 배포 결과 (서버에서만 작성)
 
 - WSL2 `Ubuntu-24.04` (`/srv/moa`, `https://moa.qaredi.com`) 반영 및 라이브/브라우저 검증 완료 (`2026-12-29`, `deploy/production-state.json` 미수정 유지).
+
+---
+
+## 추가 이관 (2026-12-29): Notion OAuth 2.0 · 접근 가능 페이지 수집 · 진단 UI
+
+- **목적**: `moa-mini`에서 사용하던 Notion OAuth 2.0 공개 통합(`[POC]오케스트레이션_노션`) 로그인 흐름과 `POST /v1/search` 기반 접근 가능 페이지 전체 수집을 MOA 본서버에 이관하고, 루트 권한 미연결(`404`)을 `502` 대신 `422` + 실시간 접근 가능 페이지 진단 UI로 개선한다.
+- **변경 파일**:
+  - `db/migrations/2026-12-29_atlas_notion_oauth_app.sql` (`atlas_oauth_apps` 추가형 멱등 마이그레이션, `tbox_app`/`tbox_backup` 권한 부여)
+  - `rust/crates/moa-db/src/atlas.rs` (`AtlasOAuthAppRow`, `get/upsert/delete_atlas_oauth_app`)
+  - `rust/crates/moa-core/src/atlas_connectors.rs` (`validate_oauth_redirect_uri`, `build_notion_oauth_authorize_url`, `exchange_notion_oauth_code`, `discover_notion_accessible_items`, `sync_notion_subtree` DB 루트 폴백·중첩 컬럼/토글 블록 탐색·`NOTION_ROOT_ACCESS_DENIED` 분류)
+  - `rust/crates/moa-server/src/{atlas_handlers.rs,collector_handlers.rs,router.rs}` (`GET/POST /atlas/api/oauth/notion/app`, `POST /atlas/api/oauth/notion/start`, `GET /atlas/oauth/notion/callback`, `GET /atlas/api/collector/notion-discover`, `POST /atlas/api/collector/notion-sync` `sync_mode=accessible|auto` 및 루트 404 → `422` 응답)
+  - `public/assets/{atlas.js,atlas.css}`, `tests/atlas/test_atlas_ui.mjs`
+- **실행한 검사**:
+  - DB 마이그레이션 2회 멱등 적용 확인, 기준 데이터 건수 보존(`company=175`, `ref=798`, `registry=175`, `runs=0`)
+  - `node --check`, `tests/atlas/test_atlas_ui.mjs`, `tests/mhub/test_mhub_ui.mjs`, `scripts/security_lint.sh`: 통과 (금지 패턴 0건)
+  - `cargo test -p moa-core atlas_` (23 passed), `cargo test -p moa-server atlas_` (2 passed), `cargo build --release -p moa-server`: 통과
+  - 라이브 API E2E: OAuth 앱 암호화 저장/미노출, 잘못된 redirect URI `400`, `/start` authorize URL 생성, 위조 state `400`, 비관리자 `403`, `/notion-discover` `200`, 루트 404 → `422` 확인
+  - Playwright 데스크톱(`1440px`), 모바일(`360px`), 실제 HTTPS(`https://moa.qaredi.com`, `390px`): 가로 넘침 `0px`, 앱 콘솔/페이지 에러 `0건`, 모달 redirect URI 정상 표시 확인
+- **미검증 항목**: 실제 노션 개발자 포털에 `https://moa.qaredi.com/atlas/oauth/notion/callback` 등록 후 실계정 OAuth 팝업 승인 왕복 (사용자 노션 계정 승인 필요)

@@ -11,11 +11,12 @@ use axum::response::{IntoResponse, Json, Response};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use moa_core::atlas_connectors::{
-    build_google_oauth_authorize_url, exchange_google_oauth_code, exchange_service_account_token,
-    fetch_bigquery_processed_assets, fetch_google_document, fetch_google_presentation,
-    fetch_google_spreadsheet, list_drive_files, parse_looker_snapshot_bytes,
-    refresh_google_oauth_token, sync_notion_workspace, test_notion_connection, CollectedAsset,
-    DEFAULT_MAX_BQ_SCAN_BYTES, GOOGLE_READONLY_SCOPES,
+    build_google_oauth_authorize_url, build_notion_oauth_authorize_url, exchange_google_oauth_code,
+    exchange_notion_oauth_code, exchange_service_account_token, fetch_bigquery_processed_assets,
+    fetch_google_document, fetch_google_presentation, fetch_google_spreadsheet, list_drive_files,
+    parse_looker_snapshot_bytes, refresh_google_oauth_token, sync_notion_workspace,
+    test_notion_connection, validate_oauth_redirect_uri, CollectedAsset, DEFAULT_MAX_BQ_SCAN_BYTES,
+    GOOGLE_READONLY_SCOPES,
 };
 use moa_core::atlas_crypto::{
     decrypt_connector_secret, encrypt_connector_secret, generate_pkce_pair,
@@ -330,6 +331,12 @@ pub async fn get_atlas_bootstrap(
         .ok()
         .map(|s| !s.trim().is_empty())
         .unwrap_or(false);
+    let notion_oauth_app = load_notion_oauth_app_resolved(&state).await;
+    let notion_oauth_ready = notion_oauth_app.is_some();
+    let notion_oauth_redirect_uri = notion_oauth_app
+        .as_ref()
+        .map(|a| a.redirect_uri.clone())
+        .unwrap_or_else(|| default_notion_oauth_redirect_uri(&state));
 
     no_store_json(
         StatusCode::OK,
@@ -346,6 +353,8 @@ pub async fn get_atlas_bootstrap(
             "include_reference": viewer.include_reference,
             "reference_total_count": ref_count,
             "google_oauth_ready": google_oauth_ready,
+            "notion_oauth_ready": notion_oauth_ready,
+            "notion_oauth_redirect_uri": notion_oauth_redirect_uri,
             "summary": {
                 "total_assets": total_assets,
                 "sheet_bq_assets": sheet_bq_assets,
@@ -1945,6 +1954,461 @@ pub async fn get_atlas_oauth_google_callback(
         .await;
 
     redirect_found("/atlas/#connectors")
+}
+
+pub struct ResolvedNotionOAuthApp {
+    pub source: &'static str,
+    pub client_id: String,
+    pub client_secret: String,
+    pub redirect_uri: String,
+}
+
+pub fn default_notion_oauth_redirect_uri(state: &AppState) -> String {
+    format!(
+        "{}/atlas/oauth/notion/callback",
+        state.config.app_url.trim_end_matches('/')
+    )
+}
+
+pub async fn load_notion_oauth_app_resolved(state: &AppState) -> Option<ResolvedNotionOAuthApp> {
+    let default_redir = default_notion_oauth_redirect_uri(state);
+    if let Ok(Some(row)) = state.db.get_atlas_oauth_app("notion").await {
+        if !row.client_id.trim().is_empty() {
+            if let Ok(sec_bytes) = decrypt_connector_secret(
+                &state.config.app_secret,
+                "oauth_app:notion",
+                &row.encrypted_secret,
+                &row.secret_nonce,
+            ) {
+                let sec = String::from_utf8_lossy(&sec_bytes).trim().to_string();
+                if !sec.is_empty() {
+                    let redir = if row.redirect_uri.trim().is_empty() {
+                        default_redir
+                    } else {
+                        row.redirect_uri.trim().to_string()
+                    };
+                    return Some(ResolvedNotionOAuthApp {
+                        source: "db",
+                        client_id: row.client_id.trim().to_string(),
+                        client_secret: sec,
+                        redirect_uri: redir,
+                    });
+                }
+            }
+        }
+    }
+    let env_id = std::env::var("MOA_NOTION_OAUTH_CLIENT_ID")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let env_sec = std::env::var("MOA_NOTION_OAUTH_CLIENT_SECRET")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    if !env_id.is_empty() && !env_sec.is_empty() {
+        let env_redir = std::env::var("MOA_NOTION_OAUTH_REDIRECT_URI")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default_redir);
+        return Some(ResolvedNotionOAuthApp {
+            source: "env",
+            client_id: env_id,
+            client_secret: env_sec,
+            redirect_uri: env_redir,
+        });
+    }
+    None
+}
+
+pub async fn get_atlas_oauth_notion_app(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "GET /atlas/api/oauth/notion/app",
+        false,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_admin(&sess.user.role) || sess.acting {
+        return json_err(StatusCode::FORBIDDEN, "관리자만 Notion OAuth 앱 설정을 조회할 수 있습니다");
+    }
+    let default_redir = default_notion_oauth_redirect_uri(&state);
+    match load_notion_oauth_app_resolved(&state).await {
+        Some(cfg) => no_store_json(
+            StatusCode::OK,
+            json!({
+                "configured": true,
+                "source": cfg.source,
+                "client_id": cfg.client_id,
+                "redirect_uri": cfg.redirect_uri,
+                "default_redirect_uri": default_redir,
+                "has_secret": true,
+            }),
+        ),
+        None => no_store_json(
+            StatusCode::OK,
+            json!({
+                "configured": false,
+                "source": "none",
+                "client_id": "",
+                "redirect_uri": default_redir,
+                "default_redirect_uri": default_redir,
+                "has_secret": false,
+            }),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct NotionOAuthAppSaveBody {
+    pub client_id: String,
+    pub client_secret: Option<String>,
+    pub redirect_uri: Option<String>,
+    pub clear: Option<bool>,
+}
+
+pub async fn post_atlas_oauth_notion_app(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Json(body): Json<NotionOAuthAppSaveBody>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "POST /atlas/api/oauth/notion/app",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_admin(&sess.user.role) || sess.acting {
+        return json_err(StatusCode::FORBIDDEN, "관리자만 Notion OAuth 앱 설정을 변경할 수 있습니다");
+    }
+    if body.clear.unwrap_or(false) {
+        let _ = state.db.delete_atlas_oauth_app("notion").await;
+        write_atlas_audit(
+            &state,
+            &ctx,
+            &sess.user,
+            "atlas.notion_oauth_app.clear",
+            Some("atlas_oauth_app"),
+            None,
+            Some("notion"),
+            "allow",
+            None,
+            "Notion OAuth 앱 설정 초기화",
+        )
+        .await;
+        return no_store_json(StatusCode::OK, json!({ "ok": true, "configured": false }));
+    }
+
+    let cid = body.client_id.trim();
+    if cid.is_empty() || cid.len() > 160 {
+        return json_err(StatusCode::BAD_REQUEST, "Notion OAuth 클라이언트 ID를 입력해 주세요");
+    }
+    let default_redir = default_notion_oauth_redirect_uri(&state);
+    let raw_redir = body
+        .redirect_uri
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&default_redir);
+    let redir = match validate_oauth_redirect_uri(raw_redir) {
+        Ok(u) => u,
+        Err(e) => return json_err(StatusCode::BAD_REQUEST, &e),
+    };
+
+    let raw_sec = body.client_secret.as_deref().map(str::trim).unwrap_or("");
+    let (enc_ct, enc_nn) = if !raw_sec.is_empty() {
+        match encrypt_connector_secret(&state.config.app_secret, "oauth_app:notion", raw_sec.as_bytes()) {
+            Ok(pair) => pair,
+            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+        }
+    } else if let Ok(Some(existing)) = state.db.get_atlas_oauth_app("notion").await {
+        (existing.encrypted_secret, existing.secret_nonce)
+    } else {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "최초 등록 시 Notion OAuth 클라이언트 시크릿을 반드시 입력해 주세요",
+        );
+    };
+
+    if state
+        .db
+        .upsert_atlas_oauth_app("notion", cid, &redir, &enc_ct, &enc_nn, sess.user.id)
+        .await
+        .is_err()
+    {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Notion OAuth 앱 설정 저장 실패");
+    }
+
+    write_atlas_audit(
+        &state,
+        &ctx,
+        &sess.user,
+        "atlas.notion_oauth_app.save",
+        Some("atlas_oauth_app"),
+        None,
+        Some("notion"),
+        "allow",
+        Some(&json!({ "redirect_uri": redir, "secret_updated": !raw_sec.is_empty() })),
+        "Notion OAuth 앱 설정 저장",
+    )
+    .await;
+
+    no_store_json(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "configured": true,
+            "client_id": cid,
+            "redirect_uri": redir,
+            "has_secret": true,
+        }),
+    )
+}
+
+#[derive(Deserialize)]
+pub struct NotionOAuthStartBody {
+    pub label: Option<String>,
+    pub default_dept_code: Option<String>,
+    pub root_resource_id: Option<String>,
+    pub max_pages: Option<usize>,
+}
+
+pub async fn post_atlas_oauth_notion_start(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Json(body): Json<NotionOAuthStartBody>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "POST /atlas/api/oauth/notion/start",
+        true,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_admin(&sess.user.role) || sess.acting {
+        return json_err(StatusCode::FORBIDDEN, "관리자만 Notion OAuth를 연결할 수 있습니다");
+    }
+    let Some(app_cfg) = load_notion_oauth_app_resolved(&state).await else {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "먼저 'Notion OAuth 앱 설정'에서 클라이언트 ID와 시크릿을 등록해 주세요.",
+        );
+    };
+    let dept = body
+        .default_dept_code
+        .as_deref()
+        .unwrap_or("strategy")
+        .trim();
+    if !is_valid_dept_code(dept) {
+        return json_err(StatusCode::BAD_REQUEST, "올바르지 않은 부서 코드입니다");
+    }
+    let label = body
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Notion Workspace (OAuth)");
+    let max_pages = body.max_pages.unwrap_or(60).clamp(5, 150);
+    let raw_root = body.root_resource_id.as_deref().unwrap_or("").trim();
+
+    let raw_state = random_hex_token(24);
+    let state_hash = sha256_hex(raw_state.as_bytes());
+    let aad = format!("oauth_state:{}", sess.user.id);
+    let Ok((enc_v, v_nonce)) =
+        encrypt_connector_secret(&state.config.app_secret, &aad, b"notion_oauth_v1")
+    else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "OAuth 상태 암호화 실패");
+    };
+    let cfg = json!({
+        "redirect_uri": app_cfg.redirect_uri,
+        "root_resource_id": raw_root,
+        "max_pages": max_pages,
+    });
+    if state
+        .db
+        .create_atlas_oauth_state(
+            &state_hash,
+            sess.user.id,
+            "notion_oauth",
+            label,
+            dept,
+            &cfg,
+            &enc_v,
+            &v_nonce,
+        )
+        .await
+        .is_err()
+    {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "OAuth 상태 저장 실패");
+    }
+
+    let auth_url =
+        build_notion_oauth_authorize_url(&app_cfg.client_id, &app_cfg.redirect_uri, &raw_state);
+    no_store_json(
+        StatusCode::OK,
+        json!({
+            "authorize_url": auth_url,
+            "redirect_uri": app_cfg.redirect_uri,
+        }),
+    )
+}
+
+pub async fn get_atlas_oauth_notion_callback(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Query(q): Query<GoogleOAuthCallbackQuery>,
+) -> Response {
+    let Some(sess) = resolve_session_with_ip(&state, &headers, ctx.client_ip.as_deref()).await
+    else {
+        return redirect_found("/tbox/login?to=/atlas/%23collector");
+    };
+    if !can_admin(&sess.user.role) || sess.acting {
+        return no_store_html(StatusCode::FORBIDDEN, "권한이 없습니다".to_string());
+    }
+    if let Some(err) = q.error.as_deref() {
+        return no_store_html(
+            StatusCode::BAD_REQUEST,
+            format!("Notion OAuth 인증이 취소되었거나 거부되었습니다: {}", escape_html(err)),
+        );
+    }
+    let (Some(raw_state), Some(code)) = (q.state.as_deref(), q.code.as_deref()) else {
+        return no_store_html(StatusCode::BAD_REQUEST, "state 또는 code 누락".to_string());
+    };
+    let state_hash = sha256_hex(raw_state.as_bytes());
+    let Ok(Some(st)) = state
+        .db
+        .consume_atlas_oauth_state(&state_hash, sess.user.id)
+        .await
+    else {
+        return no_store_html(
+            StatusCode::BAD_REQUEST,
+            "만료되었거나 유효하지 않은 Notion OAuth state입니다. MOA에서 다시 시도해 주세요.".to_string(),
+        );
+    };
+    if st.provider != "notion_oauth" {
+        return no_store_html(StatusCode::BAD_REQUEST, "OAuth 제공자 불일치".to_string());
+    }
+
+    let Some(app_cfg) = load_notion_oauth_app_resolved(&state).await else {
+        return no_store_html(
+            StatusCode::BAD_REQUEST,
+            "Notion OAuth 앱 설정이 누락되어 토큰 교환을 진행할 수 없습니다.".to_string(),
+        );
+    };
+    let redirect_uri = st
+        .config_json
+        .get("redirect_uri")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&app_cfg.redirect_uri)
+        .to_string();
+
+    let tok_res = match exchange_notion_oauth_code(
+        &app_cfg.client_id,
+        &app_cfg.client_secret,
+        code,
+        &redirect_uri,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => return no_store_html(StatusCode::BAD_GATEWAY, escape_html(&e)),
+    };
+
+    let Ok((ct, nonce)) = encrypt_connector_secret(
+        &state.config.app_secret,
+        "provider:notion",
+        tok_res.access_token.as_bytes(),
+    ) else {
+        return no_store_html(StatusCode::INTERNAL_SERVER_ERROR, "토큰 암호화 실패".to_string());
+    };
+
+    let ws_name = if tok_res.workspace_name.trim().is_empty() {
+        "Notion".to_string()
+    } else {
+        tok_res.workspace_name.trim().to_string()
+    };
+    let owner_tag = if !tok_res.owner_email.trim().is_empty() {
+        tok_res.owner_email.trim()
+    } else {
+        tok_res.owner_name.trim()
+    };
+    let account_hint = if owner_tag.is_empty() {
+        format!("{ws_name} (OAuth)")
+    } else {
+        format!("{ws_name} (OAuth: {owner_tag})")
+    };
+    let final_label = if st.label.trim().is_empty() || st.label == "Notion Workspace (OAuth)" {
+        format!("Notion OAuth ({ws_name})")
+    } else {
+        st.label.clone()
+    };
+    let conn_cfg = json!({
+        "auth_mode": "oauth",
+        "workspace_name": ws_name,
+        "workspace_id": tok_res.workspace_id,
+        "bot_id": tok_res.bot_id,
+        "root_resource_id": st.config_json.get("root_resource_id").and_then(|v| v.as_str()).unwrap_or(""),
+        "max_pages": st.config_json.get("max_pages").and_then(|v| v.as_u64()).unwrap_or(60),
+    });
+
+    if let Ok(created) = state
+        .db
+        .create_atlas_connection(
+            sess.user.id,
+            "notion",
+            &final_label,
+            &st.default_dept_code,
+            &account_hint,
+            &conn_cfg,
+            Some(&ct),
+            Some(&nonce),
+        )
+        .await
+    {
+        let _ = state
+            .db
+            .update_atlas_connection_status(created.id, "active", None, "", true)
+            .await;
+        write_atlas_audit(
+            &state,
+            &ctx,
+            &sess.user,
+            "atlas.notion_oauth.connected",
+            Some("atlas_connection"),
+            Some(created.id),
+            Some(&final_label),
+            "allow",
+            Some(&json!({ "workspace_name": ws_name, "dept": st.default_dept_code })),
+            &format!("Notion OAuth 연결 완료: {ws_name}"),
+        )
+        .await;
+    }
+
+    redirect_found("/atlas/?notion_oauth=ok#collector")
 }
 
 #[derive(Deserialize)]

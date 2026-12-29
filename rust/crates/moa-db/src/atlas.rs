@@ -160,6 +160,17 @@ pub struct AtlasOAuthStateRow {
     pub verifier_nonce: Vec<u8>,
 }
 
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct AtlasOAuthAppRow {
+    pub provider: String,
+    pub client_id: String,
+    pub redirect_uri: String,
+    pub encrypted_secret: Vec<u8>,
+    pub secret_nonce: Vec<u8>,
+    pub updated_by: Option<i64>,
+    pub updated_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct AtlasCoverageCell {
     pub month: String,
@@ -998,6 +1009,59 @@ impl Database {
         .bind(user_id)
         .fetch_optional(self.pool())
         .await
+    }
+
+    pub async fn get_atlas_oauth_app(
+        &self,
+        provider: &str,
+    ) -> Result<Option<AtlasOAuthAppRow>, sqlx::Error> {
+        sqlx::query_as::<_, AtlasOAuthAppRow>(
+            "SELECT provider, client_id, redirect_uri, encrypted_secret, secret_nonce, updated_by, updated_at \
+             FROM public.atlas_oauth_apps \
+             WHERE provider = $1",
+        )
+        .bind(provider)
+        .fetch_optional(self.pool())
+        .await
+    }
+
+    pub async fn upsert_atlas_oauth_app(
+        &self,
+        provider: &str,
+        client_id: &str,
+        redirect_uri: &str,
+        encrypted_secret: &[u8],
+        secret_nonce: &[u8],
+        updated_by: i64,
+    ) -> Result<AtlasOAuthAppRow, sqlx::Error> {
+        sqlx::query_as::<_, AtlasOAuthAppRow>(
+            "INSERT INTO public.atlas_oauth_apps (provider, client_id, redirect_uri, encrypted_secret, secret_nonce, updated_by, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, now()) \
+             ON CONFLICT (provider) DO UPDATE SET \
+               client_id = EXCLUDED.client_id, \
+               redirect_uri = EXCLUDED.redirect_uri, \
+               encrypted_secret = EXCLUDED.encrypted_secret, \
+               secret_nonce = EXCLUDED.secret_nonce, \
+               updated_by = EXCLUDED.updated_by, \
+               updated_at = now() \
+             RETURNING provider, client_id, redirect_uri, encrypted_secret, secret_nonce, updated_by, updated_at",
+        )
+        .bind(provider)
+        .bind(client_id)
+        .bind(redirect_uri)
+        .bind(encrypted_secret)
+        .bind(secret_nonce)
+        .bind(updated_by)
+        .fetch_one(self.pool())
+        .await
+    }
+
+    pub async fn delete_atlas_oauth_app(&self, provider: &str) -> Result<bool, sqlx::Error> {
+        let res = sqlx::query("DELETE FROM public.atlas_oauth_apps WHERE provider = $1")
+            .bind(provider)
+            .execute(self.pool())
+            .await?;
+        Ok(res.rows_affected() > 0)
     }
 
     pub async fn find_latest_atlas_gemini_connection(

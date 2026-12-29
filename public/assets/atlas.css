@@ -523,6 +523,35 @@
   color: var(--atlas-warn);
   font-size: 13px;
   font-weight: 600;
+  word-break: keep-all;
+}
+
+.atlas-notice[data-error="0"] {
+  border-color: var(--atlas-ok, #0f766e);
+  background: var(--atlas-ok-bg, rgba(15, 118, 110, 0.08));
+  color: var(--atlas-ok, #0f766e);
+}
+
+.atlas-discover-box {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line, rgba(100, 116, 139, 0.25));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.atlas-inline-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.atlas-inline-row .atlas-input {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .atlas-pill-nowrap {

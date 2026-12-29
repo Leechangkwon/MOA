@@ -4,6 +4,8 @@ use std::net::SocketAddr;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
 use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
@@ -399,6 +401,167 @@ pub fn parse_notion_database_query_to_asset(db_obj: &Value, rows_resp: &Value) -
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotionOAuthTokenResult {
+    pub access_token: String,
+    pub workspace_name: String,
+    pub workspace_id: String,
+    pub bot_id: String,
+    pub owner_name: String,
+    pub owner_email: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotionAccessibleItem {
+    pub id: String,
+    pub id_compact: String,
+    pub object_type: String,
+    pub title: String,
+    pub url: String,
+    pub last_edited_time: String,
+    pub parent_type: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotionDiscoverReport {
+    pub bot_name: String,
+    pub workspace_name: String,
+    pub owner_email: String,
+    pub accessible_count: usize,
+    pub items: Vec<NotionAccessibleItem>,
+}
+
+pub const NOTION_ROOT_ACCESS_DENIED_PREFIX: &str = "NOTION_ROOT_ACCESS_DENIED:";
+
+pub fn validate_oauth_redirect_uri(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 512 {
+        return Err("리디렉션 URI 길이가 올바르지 않습니다".to_string());
+    }
+    if trimmed.contains('#')
+        || trimmed.contains('*')
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err("리디렉션 URI에 공백, 프래그먼트(#), 와일드카드(*)를 포함할 수 없습니다".to_string());
+    }
+    if let Some(rest) = trimmed.strip_prefix("https://") {
+        let host_port = rest.split('/').next().unwrap_or("");
+        if host_port.is_empty() || !host_port.contains('.') {
+            return Err("HTTPS 리디렉션 URI의 도메인이 올바르지 않습니다".to_string());
+        }
+        return Ok(trimmed.to_string());
+    }
+    if let Some(rest) = trimmed.strip_prefix("http://") {
+        let host_port = rest.split('/').next().unwrap_or("");
+        let host = host_port.split(':').next().unwrap_or("").to_ascii_lowercase();
+        if host == "localhost" || host == "127.0.0.1" {
+            return Ok(trimmed.to_string());
+        }
+    }
+    Err("리디렉션 URI는 https:// 도메인 또는 로컬 테스트용 http://localhost / http://127.0.0.1 만 허용됩니다".to_string())
+}
+
+pub fn build_notion_oauth_authorize_url(
+    client_id: &str,
+    redirect_uri: &str,
+    state: &str,
+) -> String {
+    format!(
+        "https://api.notion.com/v1/oauth/authorize?client_id={}&response_type=code&owner=user&redirect_uri={}&state={}",
+        pct_encode(client_id.trim()),
+        pct_encode(redirect_uri.trim()),
+        pct_encode(state.trim()),
+    )
+}
+
+pub async fn exchange_notion_oauth_code(
+    client_id: &str,
+    client_secret: &str,
+    code: &str,
+    redirect_uri: &str,
+) -> Result<NotionOAuthTokenResult, String> {
+    let basic_raw = format!("{}:{}", client_id.trim(), client_secret.trim());
+    let basic_b64 = BASE64_STANDARD.encode(basic_raw.as_bytes());
+    let mut h = HeaderMap::new();
+    let hv = HeaderValue::from_str(&format!("Basic {basic_b64}"))
+        .map_err(|_| "올바르지 않은 OAuth 클라이언트 헤더".to_string())?;
+    h.insert(AUTHORIZATION, hv);
+    h.insert(
+        HeaderName::from_static("notion-version"),
+        HeaderValue::from_static("2022-06-28"),
+    );
+
+    let payload = json!({
+        "grant_type": "authorization_code",
+        "code": code.trim(),
+        "redirect_uri": redirect_uri.trim(),
+    });
+    let (status, body) = atlas_https_json(
+        reqwest::Method::POST,
+        "https://api.notion.com/v1/oauth/token",
+        h,
+        Some(&payload),
+    )
+    .await?;
+    if status != 200 {
+        let code_str = body
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("oauth_error");
+        let desc = body
+            .get("error_description")
+            .and_then(|v| v.as_str())
+            .or_else(|| body.get("message").and_then(|v| v.as_str()))
+            .unwrap_or("토큰 교환 실패");
+        return Err(format!("Notion OAuth 토큰 교환 실패 (HTTP {status} · {code_str}: {desc})"));
+    }
+
+    let access_token = body
+        .get("access_token")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if access_token.is_empty() {
+        return Err("Notion OAuth 응답에 access_token이 없습니다".to_string());
+    }
+    let owner_user = body
+        .get("owner")
+        .and_then(|o| o.get("user"));
+    let owner_name = owner_user
+        .and_then(|u| u.get("name"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let owner_email = owner_user
+        .and_then(|u| u.get("person"))
+        .and_then(|p| p.get("email"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    Ok(NotionOAuthTokenResult {
+        access_token,
+        workspace_name: body
+            .get("workspace_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        workspace_id: body
+            .get("workspace_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        bot_id: body
+            .get("bot_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        owner_name,
+        owner_email,
+    })
+}
+
 pub async fn test_notion_connection(token: &str) -> Result<String, String> {
     let h = notion_headers(token)?;
     let (status, body) = atlas_https_json(
@@ -415,7 +578,346 @@ pub async fn test_notion_connection(token: &str) -> Result<String, String> {
         .get("name")
         .and_then(|v| v.as_str())
         .unwrap_or("Notion Bot");
-    Ok(name.to_string())
+    let ws = body
+        .get("bot")
+        .and_then(|b| b.get("workspace_name"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if ws.is_empty() {
+        Ok(name.to_string())
+    } else {
+        Ok(format!("{name} ({ws})"))
+    }
+}
+
+pub async fn discover_notion_accessible_items(
+    token: &str,
+    max_items: usize,
+) -> Result<NotionDiscoverReport, String> {
+    let h = notion_headers(token)?;
+    let (me_status, me_body) = atlas_https_json(
+        reqwest::Method::GET,
+        "https://api.notion.com/v1/users/me",
+        h.clone(),
+        None,
+    )
+    .await?;
+    if me_status != 200 {
+        return Err(format!("Notion 토큰 인증 실패 (HTTP {me_status})"));
+    }
+    let bot_name = me_body
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Notion Integration")
+        .to_string();
+    let workspace_name = me_body
+        .get("bot")
+        .and_then(|b| b.get("workspace_name"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let owner_email = me_body
+        .get("bot")
+        .and_then(|b| b.get("owner"))
+        .and_then(|o| o.get("user"))
+        .and_then(|u| u.get("person"))
+        .and_then(|p| p.get("email"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let cap = max_items.clamp(1, 100);
+    let req_body = json!({
+        "page_size": cap.min(50),
+        "sort": { "direction": "descending", "timestamp": "last_edited_time" }
+    });
+    let (s_status, s_body) = atlas_https_json(
+        reqwest::Method::POST,
+        "https://api.notion.com/v1/search",
+        h,
+        Some(&req_body),
+    )
+    .await?;
+    if s_status != 200 {
+        return Err(format!("Notion 페이지 목록 조회 실패 (HTTP {s_status})"));
+    }
+    let mut items = Vec::new();
+    if let Some(arr) = s_body.get("results").and_then(|v| v.as_array()) {
+        for obj in arr.iter().take(cap) {
+            let ext_id = obj
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if ext_id.is_empty() {
+                continue;
+            }
+            let id_compact: String = ext_id
+                .chars()
+                .filter(|c| c.is_ascii_hexdigit())
+                .map(|c| c.to_ascii_lowercase())
+                .collect();
+            let object_type = obj
+                .get("object")
+                .and_then(|v| v.as_str())
+                .unwrap_or("page")
+                .to_string();
+            let title = notion_object_title(obj);
+            let url = obj
+                .get("url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let last_edited_time = obj
+                .get("last_edited_time")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let parent_type = obj
+                .get("parent")
+                .and_then(|p| p.get("type"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            items.push(NotionAccessibleItem {
+                id: ext_id,
+                id_compact,
+                object_type,
+                title,
+                url,
+                last_edited_time,
+                parent_type,
+            });
+        }
+    }
+    Ok(NotionDiscoverReport {
+        bot_name,
+        workspace_name,
+        owner_email,
+        accessible_count: items.len(),
+        items,
+    })
+}
+
+fn extract_notion_page_props_summary(page_obj: &Value) -> String {
+    let Some(props) = page_obj.get("properties").and_then(|v| v.as_object()) else {
+        return String::new();
+    };
+    let mut lines = Vec::new();
+    for (k, v) in props {
+        let ptype = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+        if ptype == "title" {
+            continue;
+        }
+        let low = k.to_ascii_lowercase();
+        if ["phone", "email", "연락처", "이메일", "전화", "주민", "환자"]
+            .iter()
+            .any(|p| low.contains(p))
+        {
+            continue;
+        }
+        let val = parse_notion_property_value(v);
+        if !val.trim().is_empty() {
+            lines.push(format!("- {k}: {}", val.trim()));
+        }
+        if lines.len() >= 10 {
+            break;
+        }
+    }
+    lines.join("\n")
+}
+
+async fn collect_notion_page_blocks(
+    h: &HeaderMap,
+    page_id: &str,
+    trail: &str,
+    queue: &mut std::collections::VecDeque<(String, String, bool)>,
+) -> Vec<String> {
+    let mut text_lines = Vec::new();
+    let mut blk_cursor: Option<String> = None;
+    let mut nested_budget: usize = 20;
+    for _page_iter in 0..5 {
+        let b_url = match blk_cursor {
+            Some(ref c) => format!(
+                "https://api.notion.com/v1/blocks/{page_id}/children?page_size=100&start_cursor={c}"
+            ),
+            None => format!("https://api.notion.com/v1/blocks/{page_id}/children?page_size=100"),
+        };
+        let Ok((bs, bbody)) = atlas_https_json(reqwest::Method::GET, &b_url, h.clone(), None).await
+        else {
+            break;
+        };
+        if bs != 200 {
+            break;
+        }
+        if let Some(blocks) = bbody.get("results").and_then(|v| v.as_array()) {
+            for b in blocks {
+                let btype = b.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                let bid = b.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                if btype == "child_page" && !bid.is_empty() {
+                    queue.push_back((bid.to_string(), trail.to_string(), false));
+                    if let Some(ct) = b
+                        .get("child_page")
+                        .and_then(|c| c.get("title"))
+                        .and_then(|v| v.as_str())
+                    {
+                        text_lines.push(format!("- [하위 페이지] {ct}"));
+                    }
+                    continue;
+                }
+                if btype == "child_database" && !bid.is_empty() {
+                    queue.push_back((bid.to_string(), trail.to_string(), true));
+                    if let Some(ct) = b
+                        .get("child_database")
+                        .and_then(|c| c.get("title"))
+                        .and_then(|v| v.as_str())
+                    {
+                        text_lines.push(format!("- [하위 DB] {ct}"));
+                    }
+                    continue;
+                }
+                if btype == "table" && !bid.is_empty() && nested_budget > 0 {
+                    nested_budget -= 1;
+                    let t_url = format!(
+                        "https://api.notion.com/v1/blocks/{bid}/children?page_size=100"
+                    );
+                    if let Ok((200, tbody)) =
+                        atlas_https_json(reqwest::Method::GET, &t_url, h.clone(), None).await
+                    {
+                        if let Some(trows) = tbody.get("results").and_then(|v| v.as_array()) {
+                            for (r_idx, tr) in trows.iter().enumerate() {
+                                if let Some(cells) = tr
+                                    .get("table_row")
+                                    .and_then(|x| x.get("cells"))
+                                    .and_then(|v| v.as_array())
+                                {
+                                    let vals: Vec<String> = cells
+                                        .iter()
+                                        .map(|c| {
+                                            notion_rich_text_plain(Some(c))
+                                                .replace('|', "/")
+                                                .replace('\n', " ")
+                                        })
+                                        .collect();
+                                    text_lines.push(format!("| {} |", vals.join(" | ")));
+                                    if r_idx == 0 {
+                                        let sep = vec!["---"; vals.len()].join(" | ");
+                                        text_lines.push(format!("| {sep} |"));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let has_children = b
+                    .get("has_children")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if let Some(inner) = b.get(btype) {
+                    let line = notion_rich_text_plain(inner.get("rich_text"));
+                    if !line.is_empty() {
+                        text_lines.push(line);
+                    }
+                }
+                if has_children
+                    && !bid.is_empty()
+                    && nested_budget > 0
+                    && matches!(
+                        btype,
+                        "column_list" | "column" | "synced_block" | "toggle" | "callout"
+                    )
+                {
+                    nested_budget -= 1;
+                    let n_url = format!(
+                        "https://api.notion.com/v1/blocks/{bid}/children?page_size=50"
+                    );
+                    if let Ok((200, nbody)) =
+                        atlas_https_json(reqwest::Method::GET, &n_url, h.clone(), None).await
+                    {
+                        if let Some(nblocks) = nbody.get("results").and_then(|v| v.as_array()) {
+                            for nb in nblocks {
+                                let nbtype = nb.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                                let nbid = nb.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                                if nbtype == "child_page" && !nbid.is_empty() {
+                                    queue.push_back((nbid.to_string(), trail.to_string(), false));
+                                } else if nbtype == "child_database" && !nbid.is_empty() {
+                                    queue.push_back((nbid.to_string(), trail.to_string(), true));
+                                } else if nbtype == "column" && !nbid.is_empty() && nested_budget > 0 {
+                                    nested_budget -= 1;
+                                    let c_url = format!(
+                                        "https://api.notion.com/v1/blocks/{nbid}/children?page_size=50"
+                                    );
+                                    if let Ok((200, cbody)) = atlas_https_json(
+                                        reqwest::Method::GET,
+                                        &c_url,
+                                        h.clone(),
+                                        None,
+                                    )
+                                    .await
+                                    {
+                                        if let Some(cblocks) =
+                                            cbody.get("results").and_then(|v| v.as_array())
+                                        {
+                                            for cb in cblocks {
+                                                let cbtype = cb
+                                                    .get("type")
+                                                    .and_then(|v| v.as_str())
+                                                    .unwrap_or("");
+                                                let cbid = cb
+                                                    .get("id")
+                                                    .and_then(|v| v.as_str())
+                                                    .unwrap_or("");
+                                                if cbtype == "child_page" && !cbid.is_empty() {
+                                                    queue.push_back((
+                                                        cbid.to_string(),
+                                                        trail.to_string(),
+                                                        false,
+                                                    ));
+                                                } else if cbtype == "child_database"
+                                                    && !cbid.is_empty()
+                                                {
+                                                    queue.push_back((
+                                                        cbid.to_string(),
+                                                        trail.to_string(),
+                                                        true,
+                                                    ));
+                                                } else if let Some(cinner) = cb.get(cbtype) {
+                                                    let cl = notion_rich_text_plain(
+                                                        cinner.get("rich_text"),
+                                                    );
+                                                    if !cl.is_empty() {
+                                                        text_lines.push(cl);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else if let Some(ninner) = nb.get(nbtype) {
+                                    let nl = notion_rich_text_plain(ninner.get("rich_text"));
+                                    if !nl.is_empty() {
+                                        text_lines.push(nl);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let has_more = bbody
+            .get("has_more")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        blk_cursor = bbody
+            .get("next_cursor")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        if !has_more || blk_cursor.is_none() {
+            break;
+        }
+    }
+    text_lines
 }
 
 pub async fn sync_notion_workspace(token: &str, max_items: usize) -> Result<Vec<CollectedAsset>, String> {
@@ -471,26 +973,24 @@ pub async fn sync_notion_workspace(token: &str, max_items: usize) -> Result<Vec<
                     assets.push(parse_notion_database_query_to_asset(obj, &qbody));
                 }
             } else if kind == "page" {
-                let b_url = format!("https://api.notion.com/v1/blocks/{ext_id}/children?page_size=100");
-                let (bs, bbody) =
-                    atlas_https_json(reqwest::Method::GET, &b_url, h.clone(), None).await?;
-                let mut text_lines = Vec::new();
-                if bs == 200 {
-                    if let Some(blocks) = bbody.get("results").and_then(|v| v.as_array()) {
-                        for b in blocks {
-                            let btype = b.get("type").and_then(|v| v.as_str()).unwrap_or("");
-                            if let Some(inner) = b.get(btype) {
-                                let line = notion_rich_text_plain(inner.get("rich_text"));
-                                if !line.is_empty() {
-                                    text_lines.push(line);
-                                }
-                            }
-                        }
-                    }
-                }
+                let mut dummy_q = std::collections::VecDeque::new();
                 let title = notion_object_title(obj);
                 let url = obj.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let plain = text_lines.join("\n");
+                let props_md = extract_notion_page_props_summary(obj);
+                let text_lines = collect_notion_page_blocks(&h, &ext_id, &title, &mut dummy_q).await;
+                let mut parts = Vec::new();
+                if !props_md.is_empty() {
+                    parts.push(format!("## 속성 요약\n{props_md}"));
+                }
+                let body_joined = text_lines.join("\n");
+                if !body_joined.trim().is_empty() {
+                    parts.push(body_joined);
+                }
+                let plain = if parts.is_empty() {
+                    format!("{title} (내용 블록 없음)")
+                } else {
+                    parts.join("\n\n")
+                };
                 let combined = format!("{title}\n{plain}");
                 let months = extract_period_months(&combined);
                 let (pmin, pmax) = period_bounds(&months);
@@ -502,7 +1002,7 @@ pub async fn sync_notion_workspace(token: &str, max_items: usize) -> Result<Vec<
                     source_system: "notion_page".to_string(),
                     external_id: ext_id,
                     external_url: url,
-                    folder_trail: "Notion Workspace".to_string(),
+                    folder_trail: "Notion 접근 가능 페이지".to_string(),
                     title: title.clone(),
                     summary,
                     doc_genre: "meeting_handover".to_string(),
@@ -619,8 +1119,36 @@ pub async fn sync_notion_subtree(
             atlas_https_json(reqwest::Method::GET, &p_url, h.clone(), None).await?;
         if ps != 200 {
             if node_id == root_uuid {
+                // If root ID is actually a Notion Database (400/404 on /pages), try /databases/{id} transparently
+                let db_url = format!("https://api.notion.com/v1/databases/{node_id}");
+                if let Ok((200, db_obj)) =
+                    atlas_https_json(reqwest::Method::GET, &db_url, h.clone(), None).await
+                {
+                    let q_url = format!("https://api.notion.com/v1/databases/{node_id}/query");
+                    if let Ok((200, qbody)) = atlas_https_json(
+                        reqwest::Method::POST,
+                        &q_url,
+                        h.clone(),
+                        Some(&json!({ "page_size": 100 })),
+                    )
+                    .await
+                    {
+                        let db_title = notion_object_title(&db_obj);
+                        let mut asset = parse_notion_database_query_to_asset(&db_obj, &qbody);
+                        asset.folder_trail = db_title.clone();
+                        assets.push(asset);
+                        if let Some(rows) = qbody.get("results").and_then(|v| v.as_array()) {
+                            for r in rows {
+                                if let Some(rid) = r.get("id").and_then(|v| v.as_str()) {
+                                    queue.push_back((rid.to_string(), db_title.clone(), false));
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                }
                 return Err(format!(
-                    "노션 루트 페이지({root_page_id})에 접근할 수 없습니다 (HTTP {ps}). 노션에서 해당 페이지 우측 상단 '··· → 연결'에 통합 앱을 추가했는지 확인해 주세요."
+                    "{NOTION_ROOT_ACCESS_DENIED_PREFIX}노션 루트 페이지({root_page_id})에 접근할 수 없습니다 (HTTP {ps}). 노션 OAuth로 해당 페이지를 허용하거나, 페이지 우측 상단 '··· → 연결'에 통합 앱을 추가하거나, '접근 가능 페이지 전체 수집'을 사용하세요."
                 ));
             }
             continue;
@@ -637,103 +1165,21 @@ pub async fn sync_notion_subtree(
             format!("{parent_trail} / {title}")
         };
 
-        let mut text_lines = Vec::new();
-        let mut blk_cursor: Option<String> = None;
-        for _page_iter in 0..5 {
-            let b_url = match blk_cursor {
-                Some(ref c) => format!(
-                    "https://api.notion.com/v1/blocks/{node_id}/children?page_size=100&start_cursor={c}"
-                ),
-                None => {
-                    format!("https://api.notion.com/v1/blocks/{node_id}/children?page_size=100")
-                }
-            };
-            let (bs, bbody) =
-                atlas_https_json(reqwest::Method::GET, &b_url, h.clone(), None).await?;
-            if bs != 200 {
-                break;
-            }
-            if let Some(blocks) = bbody.get("results").and_then(|v| v.as_array()) {
-                for b in blocks {
-                    let btype = b.get("type").and_then(|v| v.as_str()).unwrap_or("");
-                    let bid = b.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                    if btype == "child_page" && !bid.is_empty() {
-                        queue.push_back((bid.to_string(), trail.clone(), false));
-                        if let Some(ct) = b
-                            .get("child_page")
-                            .and_then(|c| c.get("title"))
-                            .and_then(|v| v.as_str())
-                        {
-                            text_lines.push(format!("- [하위 페이지] {ct}"));
-                        }
-                        continue;
-                    }
-                    if btype == "child_database" && !bid.is_empty() {
-                        queue.push_back((bid.to_string(), trail.clone(), true));
-                        if let Some(ct) = b
-                            .get("child_database")
-                            .and_then(|c| c.get("title"))
-                            .and_then(|v| v.as_str())
-                        {
-                            text_lines.push(format!("- [하위 DB] {ct}"));
-                        }
-                        continue;
-                    }
-                    if btype == "table" && !bid.is_empty() {
-                        let t_url = format!(
-                            "https://api.notion.com/v1/blocks/{bid}/children?page_size=100"
-                        );
-                        if let Ok((200, tbody)) =
-                            atlas_https_json(reqwest::Method::GET, &t_url, h.clone(), None).await
-                        {
-                            if let Some(trows) = tbody.get("results").and_then(|v| v.as_array()) {
-                                for (r_idx, tr) in trows.iter().enumerate() {
-                                    if let Some(cells) = tr
-                                        .get("table_row")
-                                        .and_then(|x| x.get("cells"))
-                                        .and_then(|v| v.as_array())
-                                    {
-                                        let vals: Vec<String> = cells
-                                            .iter()
-                                            .map(|c| {
-                                                notion_rich_text_plain(Some(c))
-                                                    .replace('|', "/")
-                                                    .replace('\n', " ")
-                                            })
-                                            .collect();
-                                        text_lines.push(format!("| {} |", vals.join(" | ")));
-                                        if r_idx == 0 {
-                                            let sep = vec!["---"; vals.len()].join(" | ");
-                                            text_lines.push(format!("| {sep} |"));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        continue;
-                    }
-                    if let Some(inner) = b.get(btype) {
-                        let line = notion_rich_text_plain(inner.get("rich_text"));
-                        if !line.is_empty() {
-                            text_lines.push(line);
-                        }
-                    }
-                }
-            }
-            let has_more = bbody
-                .get("has_more")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            blk_cursor = bbody
-                .get("next_cursor")
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
-            if !has_more || blk_cursor.is_none() {
-                break;
-            }
+        let props_md = extract_notion_page_props_summary(&page_obj);
+        let text_lines = collect_notion_page_blocks(&h, &node_id, &trail, &mut queue).await;
+        let mut parts = Vec::new();
+        if !props_md.is_empty() {
+            parts.push(format!("## 속성 요약\n{props_md}"));
         }
-
-        let plain = text_lines.join("\n");
+        let body_joined = text_lines.join("\n");
+        if !body_joined.trim().is_empty() {
+            parts.push(body_joined);
+        }
+        let plain = if parts.is_empty() {
+            format!("{title} (내용 블록 없음)")
+        } else {
+            parts.join("\n\n")
+        };
         let combined = format!("{title}\n{plain}");
         let months = extract_period_months(&combined);
         let (pmin, pmax) = period_bounds(&months);
@@ -1880,5 +2326,24 @@ mod tests {
         let rows = parse_csv_rows("\u{feff}월,기공료\n2025-05,\"1,200,000\"\n");
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1][1], "1,200,000");
+    }
+
+    #[test]
+    fn builds_notion_oauth_url_and_validates_redirect_uri() {
+        let u = build_notion_oauth_authorize_url(
+            "438d872b-594c-8154-9e47-003705a06cb3",
+            "https://moa.qaredi.com/atlas/oauth/notion/callback",
+            "st_abc123",
+        );
+        assert!(u.starts_with("https://api.notion.com/v1/oauth/authorize?"));
+        assert!(u.contains("client_id=438d872b-594c-8154-9e47-003705a06cb3"));
+        assert!(u.contains("owner=user"));
+        assert!(u.contains("response_type=code"));
+        assert!(u.contains("state=st_abc123"));
+        assert!(validate_oauth_redirect_uri("https://moa.qaredi.com/atlas/oauth/notion/callback").is_ok());
+        assert!(validate_oauth_redirect_uri("http://localhost:8080/atlas/oauth/notion/callback").is_ok());
+        assert!(validate_oauth_redirect_uri("http://evil.example.com/cb").is_err());
+        assert!(validate_oauth_redirect_uri("https://moa.qaredi.com/cb#frag").is_err());
+        assert!(validate_oauth_redirect_uri("javascript:alert(1)").is_err());
     }
 }

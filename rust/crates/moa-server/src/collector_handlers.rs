@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use axum::extract::{Extension, Multipart, State};
+use axum::extract::{Extension, Multipart, Query, State};
 use axum::http::header::CACHE_CONTROL;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
@@ -10,7 +10,10 @@ use moa_core::atlas_collector::{
     pseudonymize_speaker, scrub_inline_phi, ParsedUploadDoc, DEFAULT_SECURITY_KEYWORDS,
     MAX_ZIP_TOTAL_BYTES,
 };
-use moa_core::atlas_connectors::{sync_notion_subtree, sync_notion_workspace};
+use moa_core::atlas_connectors::{
+    discover_notion_accessible_items, sync_notion_subtree, sync_notion_workspace,
+    NOTION_ROOT_ACCESS_DENIED_PREFIX,
+};
 use moa_core::atlas_crypto::decrypt_connector_secret;
 use moa_core::atlas_profiler::{classify_topics, extract_period_months, period_bounds};
 use moa_core::authz::can_admin;
@@ -18,13 +21,16 @@ use moa_core::mhub::{build_telegram_archive_markdown, parse_telegram_update, Tel
 use moa_core::sensitive::scan_text_sensitive;
 use moa_core::RequestContext;
 use moa_db::atlas::{
-    AtlasCollectorDepartmentRow, UpsertAtlasAssetInput, UpsertAtlasBlockInput,
+    AtlasCollectorDepartmentRow, AtlasConnectionPublic, AtlasConnectionSecretRow,
+    UpsertAtlasAssetInput, UpsertAtlasBlockInput,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use uuid::Uuid;
 
 use crate::atlas_handlers::{
-    can_access_atlas, is_valid_dept_code, refresh_company_workboard_internal, write_atlas_audit,
+    can_access_atlas, default_notion_oauth_redirect_uri, is_valid_dept_code,
+    load_notion_oauth_app_resolved, refresh_company_workboard_internal, write_atlas_audit,
 };
 use crate::middleware::require_gated_api_session;
 use crate::router::AppState;
@@ -335,9 +341,48 @@ pub async fn get_collector_status(
         .list_atlas_connections(sess.user.id, can_admin(&sess.user.role))
         .await
         .unwrap_or_default();
-    let notion_ready = conns
+    let notion_conns: Vec<Value> = conns
         .iter()
-        .any(|c| c.provider == "notion" && c.has_secret);
+        .filter(|c| c.provider == "notion" && c.has_secret)
+        .map(|c| {
+            let auth_mode = c
+                .config_json
+                .get("auth_mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("internal");
+            json!({
+                "public_id": c.public_id,
+                "label": c.label,
+                "account_hint": c.account_hint,
+                "auth_mode": auth_mode,
+                "status": c.status,
+                "updated_at": c.updated_at,
+            })
+        })
+        .collect();
+    let notion_ready = !notion_conns.is_empty();
+    let notion_oauth_resolved = if can_admin(&sess.user.role) {
+        load_notion_oauth_app_resolved(&state).await
+    } else {
+        None
+    };
+    let default_redir = default_notion_oauth_redirect_uri(&state);
+    let notion_oauth_app = match notion_oauth_resolved {
+        Some(cfg) => json!({
+            "configured": true,
+            "source": cfg.source,
+            "client_id": cfg.client_id,
+            "redirect_uri": cfg.redirect_uri,
+            "default_redirect_uri": default_redir,
+        }),
+        None => json!({
+            "configured": false,
+            "source": "none",
+            "client_id": "",
+            "redirect_uri": default_redir,
+            "default_redirect_uri": default_redir,
+        }),
+    };
     let tg_plat = state.db.get_mhub_platform("telegram").await.ok().flatten();
     let telegram_ready = tg_plat
         .as_ref()
@@ -351,6 +396,8 @@ pub async fn get_collector_status(
             "registry": registry,
             "default_security_keywords": DEFAULT_SECURITY_KEYWORDS,
             "notion_ready": notion_ready,
+            "notion_connections": notion_conns,
+            "notion_oauth_app": notion_oauth_app,
             "telegram_ready": telegram_ready,
             "is_admin": can_admin(&sess.user.role),
         }),
@@ -726,6 +773,138 @@ pub async fn post_collector_manual(
 pub struct CollectorSyncDeptBody {
     pub dept_code: String,
     pub max_items: Option<usize>,
+    pub connection_id: Option<String>,
+    pub sync_mode: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct CollectorDiscoverQuery {
+    pub connection_id: Option<String>,
+    pub max_items: Option<usize>,
+}
+
+#[derive(Deserialize, Default)]
+pub struct CollectorSyncAllBody {
+    pub connection_id: Option<String>,
+}
+
+fn pick_best_notion_connection<'a>(
+    conns: &'a [AtlasConnectionPublic],
+    preferred_id: Option<&str>,
+) -> Option<&'a AtlasConnectionPublic> {
+    if let Some(raw) = preferred_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(uid) = Uuid::parse_str(raw) {
+            if let Some(found) = conns
+                .iter()
+                .find(|c| c.provider == "notion" && c.has_secret && c.public_id == uid)
+            {
+                return Some(found);
+            }
+        }
+    }
+    // Prefer newest OAuth Notion connection over legacy internal token when multiple exist
+    if let Some(oauth_conn) = conns.iter().find(|c| {
+        c.provider == "notion"
+            && c.has_secret
+            && c.config_json
+                .get("auth_mode")
+                .and_then(|v| v.as_str())
+                == Some("oauth")
+    }) {
+        return Some(oauth_conn);
+    }
+    conns.iter().find(|c| c.provider == "notion" && c.has_secret)
+}
+
+async fn resolve_active_notion_token(
+    state: &AppState,
+    user_id: i64,
+    preferred_id: Option<&str>,
+) -> Result<(AtlasConnectionSecretRow, String), Response> {
+    let conns = state
+        .db
+        .list_atlas_connections(user_id, true)
+        .await
+        .unwrap_or_default();
+    let Some(notion_pub) = pick_best_notion_connection(&conns, preferred_id) else {
+        return Err(json_err(
+            StatusCode::BAD_REQUEST,
+            "연동된 노션 연결이 없습니다. '노션 OAuth 연결' 또는 '계보 · 커넥터'에서 노션을 먼저 연결해 주세요.",
+        ));
+    };
+    let Some(conn_sec) = state
+        .db
+        .find_atlas_connection_secret_by_public_id(notion_pub.public_id)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return Err(json_err(StatusCode::NOT_FOUND, "노션 연결 비밀키를 찾을 수 없습니다"));
+    };
+    let (Some(ct), Some(nn)) = (
+        conn_sec.encrypted_secret.as_deref(),
+        conn_sec.secret_nonce.as_deref(),
+    ) else {
+        return Err(json_err(StatusCode::BAD_REQUEST, "노션 API 토큰이 저장되지 않았습니다"));
+    };
+    let token_bytes =
+        decrypt_connector_secret(&state.config.app_secret, "provider:notion", ct, nn)
+            .map_err(|e| json_err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+    let token = String::from_utf8_lossy(&token_bytes).trim().to_string();
+    Ok((conn_sec, token))
+}
+
+pub async fn get_collector_notion_discover(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    headers: HeaderMap,
+    Query(q): Query<CollectorDiscoverQuery>,
+) -> Response {
+    let sess = match require_gated_api_session(
+        &state,
+        &ctx,
+        &headers,
+        "GET /atlas/api/collector/notion-discover",
+        false,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    if !can_admin(&sess.user.role) || sess.acting {
+        return json_err(StatusCode::FORBIDDEN, "관리자만 노션 접근 가능 페이지를 진단할 수 있습니다");
+    }
+    let (conn_sec, token) =
+        match resolve_active_notion_token(&state, sess.user.id, q.connection_id.as_deref()).await {
+            Ok(v) => v,
+            Err(res) => return res,
+        };
+    let cap = q.max_items.unwrap_or(50).clamp(5, 100);
+    match discover_notion_accessible_items(&token, cap).await {
+        Ok(rep) => {
+            let auth_mode = conn_sec
+                .config_json
+                .get("auth_mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("internal");
+            no_store_json(
+                StatusCode::OK,
+                json!({
+                    "ok": true,
+                    "connection_id": conn_sec.public_id,
+                    "connection_label": conn_sec.label,
+                    "auth_mode": auth_mode,
+                    "bot_name": rep.bot_name,
+                    "workspace_name": rep.workspace_name,
+                    "owner_email": rep.owner_email,
+                    "accessible_count": rep.accessible_count,
+                    "items": rep.items,
+                }),
+            )
+        }
+        Err(e) => json_err(StatusCode::UNPROCESSABLE_ENTITY, &e),
+    }
 }
 
 pub async fn post_collector_notion_sync(
@@ -760,54 +939,40 @@ pub async fn post_collector_notion_sync(
         return json_err(StatusCode::NOT_FOUND, "등록되지 않은 부서입니다");
     };
 
-    let conns = state
-        .db
-        .list_atlas_connections(sess.user.id, true)
-        .await
-        .unwrap_or_default();
-    let Some(notion_pub) = conns.iter().find(|c| c.provider == "notion" && c.has_secret) else {
-        return json_err(
-            StatusCode::BAD_REQUEST,
-            "연동된 노션 API 토큰이 없습니다. '계보 · 커넥터' 탭에서 노션 연결을 먼저 등록하거나 .zip 내보내기를 업로드하세요.",
-        );
-    };
-    let Some(conn_sec) = state
-        .db
-        .find_atlas_connection_secret_by_public_id(notion_pub.public_id)
-        .await
-        .ok()
-        .flatten()
-    else {
-        return json_err(StatusCode::NOT_FOUND, "노션 연결 비밀키를 찾을 수 없습니다");
-    };
-    let (Some(ct), Some(nn)) = (
-        conn_sec.encrypted_secret.as_deref(),
-        conn_sec.secret_nonce.as_deref(),
-    ) else {
-        return json_err(StatusCode::BAD_REQUEST, "노션 API 토큰이 저장되지 않았습니다");
-    };
-    let token_bytes =
-        match decrypt_connector_secret(&state.config.app_secret, "provider:notion", ct, nn) {
-            Ok(b) => b,
-            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    let (conn_sec, token) =
+        match resolve_active_notion_token(&state, sess.user.id, body.connection_id.as_deref()).await
+        {
+            Ok(v) => v,
+            Err(res) => return res,
         };
-    let token = String::from_utf8_lossy(&token_bytes).trim().to_string();
 
     let max_items = body.max_items.unwrap_or(60).clamp(5, 150);
-    let collected = if !dept.notion_root_id.trim().is_empty() {
-        match sync_notion_subtree(&token, &dept.notion_root_id, max_items).await {
-            Ok(c) => c,
-            Err(e) => return json_err(StatusCode::BAD_GATEWAY, &e),
-        }
-    } else {
-        match sync_notion_workspace(&token, max_items).await {
-            Ok(c) => c,
-            Err(e) => return json_err(StatusCode::BAD_GATEWAY, &e),
-        }
-    };
+    let sync_mode = body
+        .sync_mode
+        .as_deref()
+        .unwrap_or("auto")
+        .trim()
+        .to_ascii_lowercase();
+    let (collected, effective_mode) =
+        if sync_mode == "accessible" || dept.notion_root_id.trim().is_empty() {
+            match sync_notion_workspace(&token, max_items).await {
+                Ok(c) => (c, "notion_accessible"),
+                Err(e) => return json_err(StatusCode::BAD_GATEWAY, &e),
+            }
+        } else {
+            match sync_notion_subtree(&token, &dept.notion_root_id, max_items).await {
+                Ok(c) => (c, "notion_root"),
+                Err(e) => {
+                    if let Some(clean_msg) = e.strip_prefix(NOTION_ROOT_ACCESS_DENIED_PREFIX) {
+                        return json_err(StatusCode::UNPROCESSABLE_ENTITY, clean_msg);
+                    }
+                    return json_err(StatusCode::BAD_GATEWAY, &e);
+                }
+            }
+        };
 
     let docs = collected_notion_to_parsed(&dept, collected);
-    match ingest_docs_zero_duplicate(&state, &sess, &dept, "notion_api", &docs, &[], 0).await {
+    match ingest_docs_zero_duplicate(&state, &sess, &dept, effective_mode, &docs, &[], 0).await {
         Ok((counts, run)) => {
             let _ = state
                 .db
@@ -819,7 +984,16 @@ pub async fn post_collector_notion_sync(
                     false,
                 )
                 .await;
-            no_store_json(StatusCode::OK, json!({ "ok": true, "counts": counts, "run": run }))
+            no_store_json(
+                StatusCode::OK,
+                json!({
+                    "ok": true,
+                    "sync_mode": effective_mode,
+                    "connection_label": conn_sec.label,
+                    "counts": counts,
+                    "run": run,
+                }),
+            )
         }
         Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, &e),
     }
@@ -901,6 +1075,7 @@ pub async fn post_collector_notion_sync_all(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
     headers: HeaderMap,
+    body: Option<Json<CollectorSyncAllBody>>,
 ) -> Response {
     let sess = match require_gated_api_session(
         &state,
@@ -917,35 +1092,12 @@ pub async fn post_collector_notion_sync_all(
     if !can_admin(&sess.user.role) || sess.acting {
         return json_err(StatusCode::FORBIDDEN, "관리자만 전 부서 노션 일괄 동기화를 실행할 수 있습니다");
     }
-    let conns = state
-        .db
-        .list_atlas_connections(sess.user.id, true)
-        .await
-        .unwrap_or_default();
-    let Some(notion_pub) = conns.iter().find(|c| c.provider == "notion" && c.has_secret) else {
-        return json_err(StatusCode::BAD_REQUEST, "등록된 노션 API 토큰이 없습니다");
-    };
-    let Some(conn_sec) = state
-        .db
-        .find_atlas_connection_secret_by_public_id(notion_pub.public_id)
-        .await
-        .ok()
-        .flatten()
-    else {
-        return json_err(StatusCode::NOT_FOUND, "노션 연결을 찾을 수 없습니다");
-    };
-    let (Some(ct), Some(nn)) = (
-        conn_sec.encrypted_secret.as_deref(),
-        conn_sec.secret_nonce.as_deref(),
-    ) else {
-        return json_err(StatusCode::BAD_REQUEST, "노션 API 토큰이 저장되지 않았습니다");
-    };
-    let token_bytes =
-        match decrypt_connector_secret(&state.config.app_secret, "provider:notion", ct, nn) {
-            Ok(b) => b,
-            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    let pref_conn = body.and_then(|Json(b)| b.connection_id);
+    let (conn_sec, token) =
+        match resolve_active_notion_token(&state, sess.user.id, pref_conn.as_deref()).await {
+            Ok(v) => v,
+            Err(res) => return res,
         };
-    let token = String::from_utf8_lossy(&token_bytes).trim().to_string();
 
     let depts = state
         .db
@@ -986,12 +1138,17 @@ pub async fn post_collector_notion_sync_all(
                     })),
                 }
             }
-            Err(e) => results.push(json!({
-                "dept_code": dept.dept_code,
-                "dept_name": dept.dept_name,
-                "ok": false,
-                "error": e,
-            })),
+            Err(e) => {
+                let clean = e
+                    .strip_prefix(NOTION_ROOT_ACCESS_DENIED_PREFIX)
+                    .unwrap_or(&e);
+                results.push(json!({
+                    "dept_code": dept.dept_code,
+                    "dept_name": dept.dept_name,
+                    "ok": false,
+                    "error": clean,
+                }));
+            }
         }
     }
 

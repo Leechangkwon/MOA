@@ -59,4 +59,14 @@ assert.ok(dashJs.includes("renderQuadrantMatrix") && dashJs.includes("renderImpo
 assert.ok(js.includes("/atlas/api/workboard") && js.includes("renderWorkboardTab") && dashJs.includes("mountWorkboard"), "Track A zero-KRW Workboard tab and mountWorkboard must exist");
 assert.ok(dashJs.includes("renderAdaptiveView") && dashJs.includes("awb-dock"), "Track B situation-aware modular block canvas and 0-KRW block dock must exist");
 
+// 7. Notion OAuth 2.0, Accessible Sync & Diagnostics checks
+assert.ok(
+  js.includes("/atlas/api/oauth/notion/app") &&
+    js.includes("/atlas/api/oauth/notion/start") &&
+    js.includes("/atlas/api/collector/notion-discover") &&
+    js.includes('sync_mode: mode') &&
+    js.includes('"accessible"'),
+  "Notion OAuth 2.0 app/start, discover diagnostics, and accessible sync mode must exist"
+);
+
 console.log("ATLAS_UI_TESTS: ALL PASSED (0 XSS, 0 inline styles, IME & a11y verified)");

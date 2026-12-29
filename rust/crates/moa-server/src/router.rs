@@ -567,6 +567,10 @@ pub fn build_router(state: AppState) -> Router {
             "/atlas/oauth/google/callback",
             get(atlas_handlers::get_atlas_oauth_google_callback),
         )
+        .route(
+            "/atlas/oauth/notion/callback",
+            get(atlas_handlers::get_atlas_oauth_notion_callback),
+        )
         // P5.5: Unified Messenger Hub HTML shell & local-only Iris webhooks
         .route("/hub", get(mhub_handlers::hub_root_redirect))
         .route("/hub/", get(mhub_handlers::hub_index_page))
@@ -686,6 +690,15 @@ pub fn build_router(state: AppState) -> Router {
                     "/atlas/api/oauth/google/start",
                     post(atlas_handlers::post_atlas_oauth_google_start),
                 )
+                .route(
+                    "/atlas/api/oauth/notion/app",
+                    get(atlas_handlers::get_atlas_oauth_notion_app)
+                        .post(atlas_handlers::post_atlas_oauth_notion_app),
+                )
+                .route(
+                    "/atlas/api/oauth/notion/start",
+                    post(atlas_handlers::post_atlas_oauth_notion_start),
+                )
                 .route("/atlas/api/rag/status", get(atlas_handlers::get_atlas_rag_status))
                 .route(
                     "/atlas/api/rag/embed-sync",
@@ -727,6 +740,10 @@ pub fn build_router(state: AppState) -> Router {
                 .route(
                     "/atlas/api/collector/manual",
                     post(collector_handlers::post_collector_manual),
+                )
+                .route(
+                    "/atlas/api/collector/notion-discover",
+                    get(collector_handlers::get_collector_notion_discover),
                 )
                 .route(
                     "/atlas/api/collector/notion-sync",
